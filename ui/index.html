@@ -1,0 +1,3320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>琉璃看图</title>
+<style>
+  :root {
+    --pill-alpha: 0.85;
+    --font-ui: "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+    --accent: #0ea5e9;
+    --accent-bright: #38bdf8;
+    --accent-grad: linear-gradient(135deg, #38bdf8 0%, #2563eb 100%);
+    --danger: #f43f5e;
+    --focus-ring: #38bdf8;
+  }
+  body.light { --focus-ring: #0284c7; }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .num {
+    font-family: var(--font-ui);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Keyboard accessibility: crisp 2px focus ring for every interactive control */
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  .icon-btn:focus-visible,
+  .detach-circle:focus-visible,
+  .color-dot:focus-visible { border-radius: 999px; }
+
+  /* =========================================================================
+     LAYER 0: Subtle 1px Architectural Inner Window Rim (crisp window framing)
+     ========================================================================= */
+  .window-rim {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 60;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+  body.light .window-rim {
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.10);
+  }
+
+  /* =========================================================================
+     LAYER 2: Calibrated Apple Liquid Glass — Clear Variant (Smoked / Pearl)
+     M1b-4: the frosted backdrop is real GPU blur again — every visible
+     .glass-clear / .glass-regular surface is reported to the host (reportGlassRegions)
+     and the canvas frame itself composites a single D2D gaussian blur of its own
+     backdrop under those rounded rects before Present (no compositor effect involved).
+     CSS backdrop-filter is gone: inside the WebView it can only sample the transparent
+     WebView itself and never the D2D canvas, so it was a silent no-op.
+     The tint alpha below is calibrated so the blurred canvas reads through (the glass
+     shows through at 1 - alpha ≈ 32–41% at the default 85% pill opacity) while text keeps
+     ≥4.5:1 measured on a pure #FFFFFF image (dark theme) and a pure #000000 image
+     (light theme) — the two worst cases for each theme.
+     ========================================================================= */
+  .glass-clear {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(
+      160deg,
+      rgba(22, 27, 40, calc(0.78 * var(--pill-alpha))) 0%,
+      rgba(12, 16, 26, calc(0.72 * var(--pill-alpha))) 100%
+    );
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.34),
+      0 2px 6px rgba(0, 0, 0, 0.22),
+      0 0 0 0.75px rgba(0, 0, 0, 0.42),
+      inset 0 0.75px 0 rgba(255, 255, 255, 0.34),
+      inset 0 -0.75px 0 rgba(255, 255, 255, 0.08),
+      inset 0.75px 0 0 rgba(186, 230, 253, 0.16);
+    color: rgba(248, 250, 252, 0.96);
+  }
+  body.light .glass-clear {
+    background: linear-gradient(
+      160deg,
+      rgba(252, 253, 255, calc(0.80 * var(--pill-alpha))) 0%,
+      rgba(238, 243, 250, calc(0.72 * var(--pill-alpha))) 100%
+    );
+    box-shadow:
+      0 10px 26px rgba(15, 23, 42, 0.14),
+      0 2px 5px rgba(15, 23, 42, 0.07),
+      0 0 0 0.75px rgba(15, 23, 42, 0.11),
+      inset 0 1px 0 rgba(255, 255, 255, 0.98),
+      inset 0 -0.75px 0 rgba(148, 163, 184, 0.20);
+    color: rgba(15, 23, 42, 0.94);
+  }
+
+  /* =========================================================================
+     LAYER 3: Elevated Apple Liquid Glass — Regular Variant (Popovers & Docks)
+     Slightly denser tint than .glass-clear because these large surfaces carry dense
+     text (settings popover, modal card, annotation docks): 25–32% of the blurred
+     canvas still shows through at the default pill opacity.
+     ========================================================================= */
+  .glass-regular {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(
+      165deg,
+      rgba(24, 29, 42, calc(0.86 * var(--pill-alpha))) 0%,
+      rgba(14, 18, 28, calc(0.80 * var(--pill-alpha))) 100%
+    );
+    box-shadow:
+      0 24px 56px rgba(0, 0, 0, 0.50),
+      0 4px 12px rgba(0, 0, 0, 0.28),
+      0 0 0 0.75px rgba(0, 0, 0, 0.48),
+      inset 0 0.75px 0 rgba(255, 255, 255, 0.36),
+      inset 0 -0.75px 0 rgba(255, 255, 255, 0.08),
+      inset 0.75px 0 0 rgba(186, 230, 253, 0.14);
+    color: rgba(248, 250, 252, 0.96);
+  }
+  body.light .glass-regular {
+    background: linear-gradient(
+      165deg,
+      rgba(255, 255, 255, calc(0.88 * var(--pill-alpha))) 0%,
+      rgba(240, 245, 252, calc(0.82 * var(--pill-alpha))) 100%
+    );
+    box-shadow:
+      0 22px 50px rgba(15, 23, 42, 0.18),
+      0 4px 10px rgba(15, 23, 42, 0.08),
+      0 0 0 0.75px rgba(15, 23, 42, 0.12),
+      inset 0 1px 0 rgba(255, 255, 255, 1),
+      inset 0 -0.75px 0 rgba(148, 163, 184, 0.22);
+    color: rgba(15, 23, 42, 0.94);
+  }
+
+  /* Live cursor-tracked optical specular rim catch */
+  .lensing::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: var(--glint-o, 0);
+    transition: opacity 200ms ease;
+    background: radial-gradient(
+      120px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(255, 255, 255, 0.18) 0%,
+      rgba(255, 255, 255, 0.04) 48%,
+      transparent 76%
+    );
+  }
+  body.light .lensing::before {
+    background: radial-gradient(
+      120px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(255, 255, 255, 0.55) 0%,
+      rgba(255, 255, 255, 0.12) 48%,
+      transparent 76%
+    );
+  }
+
+  /* Gentle edge scrims only when viewing chrome is visible */
+  .scrim-top, .scrim-bottom {
+    position: fixed;
+    left: 0; right: 0;
+    pointer-events: none;
+    transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .scrim-top { top: 0; height: 68px; background: linear-gradient(180deg, rgba(0,0,0,0.22) 0%, transparent 100%); }
+  .scrim-bottom { bottom: 0; height: 76px; background: linear-gradient(0deg, rgba(0,0,0,0.24) 0%, transparent 100%); }
+  body.light .scrim-top { background: linear-gradient(180deg, rgba(15,23,42,0.06) 0%, transparent 100%); }
+  body.light .scrim-bottom { background: linear-gradient(0deg, rgba(15,23,42,0.07) 0%, transparent 100%); }
+
+  .chrome { transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+  body.chrome-hidden .chrome,
+  body.chrome-hidden .scrim-top,
+  body.chrome-hidden .scrim-bottom { opacity: 0; pointer-events: none !important; }
+  body.chrome-hidden .chrome-top { transform: translateY(-6px); }
+  body.chrome-hidden .chrome-bottom { transform: translate(-50%, 8px); }
+
+  /* =========================================================================
+     UNIFIED SF-SYMBOLS OPTICAL ICON SYSTEM (20x20 grid, 1.55px round stroke)
+     ========================================================================= */
+  svg.ic {
+    width: 17px;
+    height: 17px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.55;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex-shrink: 0;
+  }
+  svg.ic-sm { width: 14px; height: 14px; stroke-width: 1.6; }
+
+  /* =========================================================================
+     TOP FLOATING HEADER BAR (12px concentric inset, 36px height)
+     ========================================================================= */
+  .top-bar {
+    position: fixed;
+    top: 12px; left: 12px; right: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    pointer-events: none;
+    z-index: 20;
+  }
+  .meta-pill {
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 58vw;
+    min-width: 0;
+    flex: 0 1 auto;
+    pointer-events: auto;
+    cursor: grab;
+  }
+  .meta-pill:active { cursor: grabbing; }
+  .dirty-dot {
+    width: 7px; height: 7px; border-radius: 999px;
+    background: #fbbf24; box-shadow: 0 0 8px rgba(251, 191, 36, 0.75); flex-shrink: 0;
+  }
+  .meta-name {
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .fmt-tag {
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    background: rgba(56, 189, 248, 0.18);
+    color: #7dd3fc;
+    white-space: nowrap;
+  }
+  body.light .fmt-tag { background: rgba(14, 165, 233, 0.13); color: #0284c7; }
+  .meta-dim {
+    font-size: 11.5px;
+    font-weight: 400;
+    /* M1b-4: raised from 0.68 (measured 2.81:1 on light+black, 3.55:1 on dark+white) so the
+       secondary meta text clears 3:1 on the worst single-colour backdrops of both themes. */
+    opacity: 0.80;
+    white-space: nowrap;
+  }
+  body.light .meta-dim { opacity: 0.82; }
+  .meta-dot { opacity: 0.35; font-size: 11px; }
+
+  .win-cluster { display: flex; align-items: center; gap: 8px; pointer-events: auto; flex-shrink: 0; }
+  .win-capsule {
+    height: 36px;
+    padding: 0 4px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .win-sep { width: 1px; height: 14px; background: currentColor; opacity: 0.14; margin: 0 3px; }
+
+  .icon-btn {
+    border: none;
+    background: transparent;
+    color: inherit;
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease, color 140ms ease;
+  }
+  .icon-btn:hover { background: rgba(255, 255, 255, 0.14); }
+  body.light .icon-btn:hover { background: rgba(15, 23, 42, 0.08); }
+  .icon-btn:active { transform: scale(0.92); }
+  .icon-btn.close-btn:hover { background: var(--danger); color: #fff; }
+  .icon-btn.active {
+    background: rgba(14, 165, 233, 0.30);
+    color: #7dd3fc;
+    box-shadow: inset 0 0.75px 0 rgba(255, 255, 255, 0.35);
+  }
+  body.light .icon-btn.active {
+    background: rgba(14, 165, 233, 0.16);
+    color: #0284c7;
+    box-shadow: inset 0 0.75px 0 rgba(255, 255, 255, 0.85);
+  }
+  .icon-btn:disabled { opacity: 0.30; pointer-events: none; }
+
+  /* =========================================================================
+     SETTINGS POPOVER (Structured 3-Card macOS Tahoe Hierarchy)
+     ========================================================================= */
+  .settings-popover {
+    position: fixed;
+    top: 56px; right: 12px;
+    width: 304px;
+    max-width: calc(100vw - 24px);
+    /* 124px leaves room for the bottom dock (14px inset + 44px capsule + gap)
+       so the popover never covers #dock-view at 400x600. */
+    max-height: calc(100vh - 124px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 14px;
+    border-radius: 20px;
+    pointer-events: auto;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    /* No standard scrollbar-width/scrollbar-color here: in Chromium 121+ setting
+       either one disables the ::-webkit-scrollbar rules below, which are the only
+       way to get the 6px rounded thumb. Keep the custom scrollbar exclusively. */
+  }
+  .settings-popover::-webkit-scrollbar { width: 6px; }
+  .settings-popover::-webkit-scrollbar-track { background: transparent; }
+  .settings-popover::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+  }
+  .settings-popover::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.30); }
+  body.light .settings-popover::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.16); }
+  body.light .settings-popover::-webkit-scrollbar-thumb:hover { background: rgba(15, 23, 42, 0.26); }
+  /* Settings popover children must keep their natural height inside the scroller */
+  .settings-popover > * { flex-shrink: 0; }
+  .settings-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 2px 2px;
+  }
+  .settings-title { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; }
+  .link-btn {
+    border: none;
+    background: transparent;
+    color: var(--accent-bright);
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 3px 8px;
+    border-radius: 999px;
+    transition: background-color 140ms ease;
+  }
+  body.light .link-btn { color: #0284c7; }
+  .link-btn:hover { background: rgba(56, 189, 248, 0.14); }
+
+  .s-card {
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 14px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  body.light .s-card {
+    background: rgba(15, 23, 42, 0.035);
+    border: 1px solid rgba(15, 23, 42, 0.06);
+  }
+  .s-section-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    /* M1b-4: raised from 0.50 (measured 2.86:1 on light / 3.45:1 on dark) — keeps the
+       section hierarchy while staying readable on busy glass. */
+    opacity: 0.70;
+    margin-bottom: -4px;
+  }
+  body.light .s-section-label { opacity: 0.72; }
+  .setting-item { display: flex; flex-direction: column; gap: 6px; }
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .setting-val {
+    font-size: 11.5px;
+    font-weight: 500;
+    opacity: 0.68;
+  }
+  /* P2-3: small caption under the JPEG quality slider (WebP/PNG are lossless). */
+  .setting-note {
+    font-size: 10.5px;
+    font-weight: 500;
+    opacity: 0.74;
+    line-height: 1.4;
+  }
+
+  /* Active-fill Apple hairline range slider */
+  input[type="range"].glass-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: linear-gradient(to right, #38bdf8 0%, #38bdf8 var(--pct, 50%), rgba(255,255,255,0.18) var(--pct, 50%), rgba(255,255,255,0.18) 100%);
+    outline: none;
+    cursor: pointer;
+  }
+  body.light input[type="range"].glass-slider {
+    background: linear-gradient(to right, #0ea5e9 0%, #0ea5e9 var(--pct, 50%), rgba(15,23,42,0.13) var(--pct, 50%), rgba(15,23,42,0.13) 100%);
+  }
+  input[type="range"].glass-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 15px;
+    height: 15px;
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), 0 0 0 0.75px rgba(15, 23, 42, 0.14);
+    cursor: pointer;
+    transition: transform 120ms ease;
+  }
+  input[type="range"].glass-slider::-webkit-slider-thumb:hover { transform: scale(1.12); }
+
+  /* Segmented Theme Control */
+  .seg-control {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 3px;
+    padding: 3px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.24);
+  }
+  body.light .seg-control { background: rgba(15, 23, 42, 0.07); }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: var(--font-ui);
+    height: 26px;
+    border-radius: 7.5px;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    opacity: 0.70;
+    transition: all 140ms ease;
+  }
+  .seg-btn.active {
+    background: rgba(255, 255, 255, 0.18);
+    opacity: 1;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24), inset 0 0.75px 0 rgba(255, 255, 255, 0.25);
+  }
+  body.light .seg-btn.active {
+    background: #ffffff;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+  }
+
+  /* Toggle Switch */
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .switch {
+    position: relative;
+    width: 34px;
+    height: 19px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.20);
+    border: none;
+    cursor: pointer;
+    transition: background-color 180ms ease;
+    flex-shrink: 0;
+  }
+  body.light .switch { background: rgba(15, 23, 42, 0.16); }
+  .switch.on { background: #0ea5e9; }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 15px; height: 15px;
+    border-radius: 999px;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .switch.on::after { transform: translateX(15px); }
+
+  .update-url-input {
+    width: 100%;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(0, 0, 0, 0.26);
+    color: inherit;
+    font-size: 11px;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+    transition: border-color 140ms ease;
+  }
+  .update-url-input:focus { border-color: var(--accent-bright); }
+  body.light .update-url-input {
+    border-color: rgba(15, 23, 42, 0.12);
+    background: rgba(255, 255, 255, 0.85);
+  }
+
+  /* Update Pill & Card */
+  .update-pill {
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .update-dot { width: 7px; height: 7px; border-radius: 999px; background: #34d399; box-shadow: 0 0 8px #34d399; }
+  .update-popover {
+    position: fixed;
+    top: 56px; right: 12px;
+    width: 296px;
+    padding: 16px;
+    border-radius: 20px;
+    pointer-events: auto;
+    z-index: 42;
+  }
+  .update-notes { font-size: 12px; opacity: 0.80; line-height: 1.6; white-space: pre-line; margin: 10px 0 14px; max-height: 120px; overflow-y: auto; }
+  .progress-track { width: 100%; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.16); overflow: hidden; margin-bottom: 8px; }
+  .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #38bdf8, #34d399); transition: width 140ms ease; }
+
+  /* Missing Codec Banner (sits above the bottom dock so it never collides with the toast) */
+  .codec-banner {
+    position: fixed;
+    bottom: 70px; left: 50%; transform: translateX(-50%);
+    /* A fixed element with left:50% only gets 50vw of shrink-to-fit width; ask for
+       max-content so the banner stays on one line, then clamp to the viewport. */
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    padding: 8px 14px;
+    border-radius: 999px;
+    display: flex; align-items: center; gap: 10px;
+    font-size: 12px; pointer-events: auto; z-index: 35;
+  }
+  .codec-btn {
+    border: none; height: 26px; padding: 0 12px; border-radius: 999px;
+    background: var(--accent-grad); color: #fff; font-family: var(--font-ui);
+    font-size: 11.5px; font-weight: 500; cursor: pointer;
+  }
+
+  /* Left/Right Navigation Chevrons */
+  .nav-btn {
+    position: fixed;
+    top: 50%; transform: translateY(-50%);
+    width: 40px; height: 40px;
+    border-radius: 999px; border: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; pointer-events: auto;
+    transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
+  }
+  .nav-btn:hover { transform: translateY(-50%) scale(1.07); }
+  .nav-btn:active { transform: translateY(-50%) scale(0.94); }
+  .nav-prev { left: 14px; }
+  .nav-next { right: 14px; }
+  /* M1b-4: an open popover (settings / update card) sits right over the chevron zone at
+     narrow widths (400px). Hide both chevrons while it is open so they can neither ghost
+     through the panel edge nor stay in the hit-region / glass rect lists. */
+  body.popover-open .nav-btn { display: none !important; }
+  .hidden { display: none !important; }
+
+  /* =========================================================================
+     BOTTOM FLOATING CAPSULE DOCKS (Unified 44px height, balanced split rhythm)
+     ========================================================================= */
+  .bottom-dock {
+    position: fixed;
+    bottom: 14px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 10px;
+    pointer-events: none; z-index: 25;
+  }
+  .bottom-stack {
+    position: fixed;
+    bottom: 14px; left: 50%; transform: translateX(-50%);
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+    pointer-events: none; z-index: 25; max-width: calc(100vw - 16px);
+  }
+  .dock-row { display: flex; align-items: center; gap: 8px; pointer-events: none; }
+  .dock-capsule {
+    height: 44px;
+    padding: 0 6px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    pointer-events: auto;
+  }
+  .sub-capsule {
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    pointer-events: auto;
+  }
+  .dock-capsule .icon-btn { width: 34px; height: 34px; }
+  .dock-sep { width: 1px; height: 16px; background: currentColor; opacity: 0.14; margin: 0 4px; flex-shrink: 0; }
+
+  /* =========================================================================
+     P2-1 FILMSTRIP — bottom thumbnail strip, sits 8px above #dock-view
+     (14px dock inset + 44px capsule + 8px gap = 66px from the bottom edge)
+     ========================================================================= */
+  .filmstrip {
+    position: fixed;
+    bottom: 66px; left: 50%; transform: translateX(-50%);
+    height: 56px;
+    max-width: calc(100vw - 24px);
+    padding: 0 8px;
+    border-radius: 18px;
+    display: flex; align-items: center;
+    gap: 6px;
+    overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none;
+    pointer-events: auto;
+    z-index: 24;
+  }
+  .filmstrip::-webkit-scrollbar { height: 0; }
+  .filmstrip-track { display: flex; align-items: center; gap: 6px; }
+  .filmstrip-tile {
+    flex: 0 0 auto;
+    width: 56px; height: 44px;
+    border-radius: 10px;
+    border: 2px solid transparent;
+    background: rgba(255, 255, 255, 0.07);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+    cursor: pointer;
+    transition: border-color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  body.light .filmstrip-tile { background: rgba(15, 23, 42, 0.06); }
+  .filmstrip-tile:hover { transform: scale(1.05); }
+  .filmstrip-tile img {
+    max-width: 100%; max-height: 100%;
+    display: block; pointer-events: none;
+  }
+  /* Current image marker: a 2px accent ring, no layout shift (the border is always there) */
+  .filmstrip-tile.current { border-color: #38bdf8; }
+
+  /* =========================================================================
+     P2-1 INFO OVERLAY (I) — right-side floating panel, own scroll, never
+     covers the bottom dock (or the filmstrip when it is shown).
+     ========================================================================= */
+  .info-panel {
+    position: fixed;
+    top: 56px; right: 12px;
+    width: 268px;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 124px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 14px;
+    border-radius: 20px;
+    pointer-events: auto;
+    z-index: 44;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  /* The filmstrip adds 64px of chrome above the dock: keep the panel clear of it too.
+     P2-5: the settings popover and the update card sit in the same top-right slot and must
+     stop above the filmstrip as well — at 400x600 the settings panel (now with the export
+     card) used to reach y=532 and let the sharp thumbnails show through its glass. */
+  body.filmstrip-shown .info-panel,
+  body.filmstrip-shown .settings-popover,
+  body.filmstrip-shown .update-popover { max-height: calc(100vh - 190px); }
+  .update-popover { overflow-y: auto; overscroll-behavior: contain; }
+  .info-panel::-webkit-scrollbar { width: 6px; }
+  .info-panel::-webkit-scrollbar-track { background: transparent; }
+  .info-panel::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 999px; }
+  body.light .info-panel::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.16); }
+  .info-panel > * { flex-shrink: 0; }
+  .info-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 2px; }
+  .info-title { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; }
+  .info-group {
+    display: flex; flex-direction: column; gap: 7px;
+    padding-top: 9px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  body.light .info-group { border-top-color: rgba(15, 23, 42, 0.10); }
+  .info-group:first-of-type { border-top: none; padding-top: 0; }
+  .info-group-title { font-size: 11px; font-weight: 600; opacity: 0.62; letter-spacing: 0.02em; }
+  .info-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.45; }
+  .info-label { flex: 0 0 66px; opacity: 0.62; white-space: nowrap; }
+  .info-value {
+    flex: 1 1 auto; min-width: 0;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .info-value.num { font-variant-numeric: tabular-nums; }
+
+  /* =========================================================================
+     P2-1 CANVAS CONTEXT MENU (View mode right-click)
+     ========================================================================= */
+  .context-menu {
+    position: fixed;
+    top: 0; left: 0;
+    min-width: 226px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    padding: 6px;
+    border-radius: 16px;
+    display: flex; flex-direction: column; gap: 2px;
+    pointer-events: auto;
+    z-index: 60;
+  }
+  .context-menu::-webkit-scrollbar { width: 0; }
+  .ctx-item {
+    border: none; background: transparent; color: inherit;
+    font-family: var(--font-ui);
+    height: 30px; padding: 0 9px 0 8px;
+    border-radius: 10px;
+    display: flex; align-items: center; gap: 9px;
+    flex: 0 0 auto;
+    font-size: 12.5px; font-weight: 500;
+    text-align: left; white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  .ctx-item:hover { background: rgba(255, 255, 255, 0.14); }
+  body.light .ctx-item:hover { background: rgba(15, 23, 42, 0.08); }
+  .ctx-item.danger { color: #fb7185; }
+  .ctx-item.danger:hover { background: rgba(244, 63, 94, 0.20); }
+  .ctx-ic { width: 15px; height: 15px; opacity: 0.82; flex: 0 0 auto; }
+  .ctx-label { flex: 1 1 auto; }
+  .ctx-key { font-size: 10.5px; opacity: 0.48; margin-left: 16px; font-variant-numeric: tabular-nums; }
+  .ctx-on { font-size: 10.5px; font-weight: 600; color: #7dd3fc; margin-left: 8px; }
+  body.light .ctx-on { color: #0284c7; }
+  .ctx-item.danger .ctx-key { opacity: 0.66; }
+  .ctx-item[disabled] { opacity: 0.38; cursor: default; }
+  .ctx-item[disabled]:hover { background: transparent; }
+  .ctx-sep { height: 1px; margin: 3px 6px; background: currentColor; opacity: 0.14; flex: 0 0 auto; }
+
+  .zoom-btn {
+    border: none; background: transparent; color: inherit;
+    height: 32px; min-width: 48px; padding: 0 8px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; cursor: pointer;
+    transition: background-color 140ms ease;
+  }
+  .zoom-btn:hover { background: rgba(255, 255, 255, 0.14); }
+  body.light .zoom-btn:hover { background: rgba(15, 23, 42, 0.08); }
+
+  .pill-text-btn {
+    border: none; background: transparent; color: inherit;
+    font-family: var(--font-ui);
+    height: 32px; padding: 0 12px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .pill-text-btn:hover { background: rgba(255, 255, 255, 0.14); }
+  body.light .pill-text-btn:hover { background: rgba(15, 23, 42, 0.08); }
+  .pill-text-btn.active { background: rgba(14, 165, 233, 0.28); color: #7dd3fc; }
+  body.light .pill-text-btn.active { background: rgba(14, 165, 233, 0.15); color: #0284c7; }
+
+  .pill-save-btn {
+    border: none; height: 32px; padding: 0 15px; border-radius: 999px;
+    background: var(--accent-grad); color: #fff;
+    font-family: var(--font-ui); font-size: 12px; font-weight: 500;
+    cursor: pointer; white-space: nowrap;
+    box-shadow: 0 4px 14px rgba(37, 99, 235, 0.36), inset 0 0.75px 0 rgba(255, 255, 255, 0.35);
+    transition: filter 140ms ease, transform 140ms ease;
+  }
+  .pill-save-btn:hover { filter: brightness(1.08); }
+  .pill-save-btn:active { transform: scale(0.96); }
+
+  .detach-circle {
+    width: 44px; height: 44px;
+    border-radius: 999px; border: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; pointer-events: auto;
+    transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .detach-circle:hover { transform: scale(1.07); }
+  .detach-circle:active { transform: scale(0.94); }
+
+  /* Color Swatches & Tool Sub-Chips */
+  .sub-label { font-size: 11px; font-weight: 500; opacity: 0.62; margin-right: 1px; }
+  .swatch-row { display: inline-flex; align-items: center; gap: 6px; }
+  .color-dot {
+    width: 15px; height: 15px; border-radius: 999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.36);
+    cursor: pointer; transition: transform 130ms ease, box-shadow 130ms ease;
+    position: relative;
+  }
+  body.light .color-dot { border-color: rgba(15, 23, 42, 0.22); }
+  .color-dot:hover { transform: scale(1.16); }
+  .color-dot.active { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px #0ea5e9; transform: scale(1.10); }
+  .bg-dot-transparent {
+    background: linear-gradient(135deg, transparent 43%, #f43f5e 43%, #f43f5e 57%, transparent 57%), rgba(255, 255, 255, 0.16);
+  }
+  body.light .bg-dot-transparent {
+    background: linear-gradient(135deg, transparent 43%, #f43f5e 43%, #f43f5e 57%, transparent 57%), rgba(15, 23, 42, 0.08);
+  }
+
+  /* =========================================================================
+     P2-2 CUSTOM COLOR PICKER — rainbow-ring swatch at the end of the preset row
+     + a glass popover (saturation/value square, hue slider, #RRGGBB field).
+     ========================================================================= */
+  .color-dot.custom-dot {
+    background: conic-gradient(from 0deg, #f43f5e, #f59e0b, #fde047, #10b981, #38bdf8, #6366f1, #a855f7, #f43f5e);
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 0;
+  }
+  .color-dot.custom-dot::after {
+    content: "";
+    width: 6px; height: 6px; border-radius: 999px;
+    background: var(--custom-color, #F43F5E);
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.50);
+  }
+  body.light .color-dot.custom-dot::after { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.88); }
+  .color-popover {
+    position: fixed; top: 0; left: 0;
+    width: 216px;
+    padding: 12px;
+    border-radius: 18px;
+    display: flex; flex-direction: column; gap: 9px;
+    pointer-events: auto;
+    z-index: 46;
+  }
+  .cp-title { font-size: 11px; font-weight: 600; opacity: 0.68; letter-spacing: 0.02em; }
+  .cp-sv-wrap {
+    position: relative;
+    height: 112px;
+    border-radius: 10px;
+    overflow: hidden;
+    cursor: crosshair;
+    touch-action: none;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+  }
+  body.light .cp-sv-wrap { box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14); }
+  #cp-sv { display: block; width: 100%; height: 100%; }
+  .cp-sv-marker {
+    position: absolute; left: 0; top: 0;
+    width: 14px; height: 14px; margin: -7px 0 0 -7px;
+    border-radius: 999px;
+    border: 2px solid #fff;
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.60), 0 1px 4px rgba(0, 0, 0, 0.45);
+    pointer-events: none;
+  }
+  .cp-hue {
+    -webkit-appearance: none; appearance: none;
+    width: 100%; height: 12px; border-radius: 999px;
+    background: linear-gradient(90deg, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%);
+    outline: none; cursor: pointer; margin: 0;
+  }
+  .cp-hue::-webkit-slider-runnable-track { height: 12px; background: transparent; border-radius: 999px; }
+  .cp-hue::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 16px; height: 16px; margin-top: -2px;
+    border-radius: 999px;
+    background: #fff;
+    border: 2px solid rgba(15, 23, 42, 0.35);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.40);
+    cursor: pointer;
+  }
+  body.light .cp-hue::-webkit-slider-thumb { border-color: rgba(15, 23, 42, 0.28); }
+  .cp-row { display: flex; align-items: center; gap: 8px; }
+  .cp-preview {
+    width: 26px; height: 26px; border-radius: 9px; flex: 0 0 auto;
+    border: 1.5px solid rgba(255, 255, 255, 0.42);
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.20);
+  }
+  body.light .cp-preview { border-color: rgba(15, 23, 42, 0.18); }
+  .cp-hex {
+    flex: 1 1 auto; min-width: 0; height: 28px;
+    padding: 0 8px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(0, 0, 0, 0.22);
+    color: inherit;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 12px; letter-spacing: 0.02em;
+    outline: none;
+    user-select: text; -webkit-user-select: text;
+  }
+  body.light .cp-hex { border-color: rgba(15, 23, 42, 0.14); background: rgba(15, 23, 42, 0.05); }
+  .cp-hex:focus { border-color: var(--accent-bright); }
+  body.light .cp-hex:focus { border-color: #0284c7; }
+
+  /* P2-2: independent font-size stepper (`− 24px +`) and callout size chips */
+  .fs-val {
+    display: inline-block; min-width: 38px; text-align: center;
+    font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums;
+    white-space: nowrap; opacity: 0.92;
+  }
+  .chip-btn.fs-step { padding: 0 7px; font-size: 13px; line-height: 1; }
+  .chip-btn:disabled { opacity: 0.30; cursor: default; }
+  .chip-btn:disabled:hover { background: transparent; }
+  #prop-fontsize, #prop-callout-size { flex: 0 0 auto; white-space: nowrap; }
+
+  .chip-group { display: inline-flex; align-items: center; gap: 2px; }
+  .chip-btn {
+    border: none; background: transparent; color: inherit;
+    font-family: var(--font-ui);
+    height: 24px; padding: 0 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 500; cursor: pointer; opacity: 0.72;
+    transition: all 130ms ease;
+  }
+  .chip-btn:hover { background: rgba(255, 255, 255, 0.12); opacity: 1; }
+  body.light .chip-btn:hover { background: rgba(15, 23, 42, 0.07); opacity: 1; }
+  .chip-btn.active { background: rgba(255, 255, 255, 0.20); opacity: 1; }
+  body.light .chip-btn.active { background: rgba(15, 23, 42, 0.11); opacity: 1; }
+
+  /* Custom Apple-style Frosted Micro-Tooltip (replaces ugly native Windows yellow tooltips) */
+  .glass-tooltip {
+    position: fixed;
+    z-index: 70;
+    pointer-events: none;
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    background: rgba(15, 19, 28, 0.90);
+    color: #f8fafc;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36), inset 0 0.75px 0 rgba(255, 255, 255, 0.22);
+    opacity: 0;
+    transform: translate(-50%, 3px);
+    transition: opacity 120ms ease, transform 120ms ease;
+  }
+  body.light .glass-tooltip {
+    background: rgba(255, 255, 255, 0.96);
+    color: #0f172a;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.16), 0 0 0 0.75px rgba(15, 23, 42, 0.10);
+  }
+  .glass-tooltip.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* Floating Native Chinese IME Text Input (WYSIWYG transparent default) */
+  .ime-box {
+    position: fixed;
+    z-index: 45;
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ime-input {
+    min-width: 160px;
+    min-height: 36px;
+    padding: 0;
+    border-radius: 8px;
+    /* P2-2: the dashed frame is an OUTLINE (offset -1px), not a border, so it adds zero
+       layout box: the textarea's padding is exactly the D2D text inset the host passes
+       in (pad_x / pad_y × zoom), keeping the live input aligned with the glyphs the
+       canvas draws at any zoom. Double layer: inner light dash + outer adaptive scrim so
+       the transparent textarea stays readable over dark-red or busy images. */
+    border: none;
+    outline: 1.5px dashed rgba(255, 255, 255, 0.86);
+    outline-offset: -1px;
+    box-shadow:
+      0 0 0 1px rgba(15, 23, 42, 0.34),
+      0 2px 10px rgba(15, 23, 42, 0.26);
+    background: transparent;
+    color: #F43F5E;
+    font-family: "Microsoft YaHei UI", var(--font-ui);
+    font-weight: 600;
+    line-height: 1.32;
+    text-shadow: 0 0 2px rgba(0, 0, 0, 0.80), 0 1px 3px rgba(0, 0, 0, 0.60);
+    resize: both;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .ime-input:focus, .ime-input:focus-visible,
+  body.light .ime-input:focus, body.light .ime-input:focus-visible {
+    outline: 1.5px dashed rgba(14, 165, 233, 0.95);
+    outline-offset: -1px;
+  }
+  /* Light theme: the white dashed frame vanishes on pale glass — flip it to a
+     dark dash with a faint light outer ring so the field stays visible. */
+  body.light .ime-input {
+    outline-color: rgba(15, 23, 42, 0.62);
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.78),
+      0 2px 10px rgba(15, 23, 42, 0.16);
+  }
+  .ime-actions { display: flex; justify-content: flex-end; gap: 6px; }
+  .ime-mini-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14); height: 24px; padding: 0 10px; border-radius: 999px;
+    font-family: var(--font-ui); font-size: 11px; font-weight: 500; cursor: pointer;
+    background: rgba(18, 22, 32, 0.88); color: #f8fafc;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.30), inset 0 0.75px 0 rgba(255, 255, 255, 0.22);
+  }
+  body.light .ime-mini-btn {
+    background: rgba(255, 255, 255, 0.94);
+    color: #0f172a;
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16), inset 0 0.75px 0 rgba(255, 255, 255, 0.90);
+  }
+  .ime-mini-btn.ok { background: var(--accent-grad); color: #fff; border-color: transparent; }
+  body.light .ime-mini-btn.ok {
+    background: var(--accent-grad);
+    color: #fff;
+    border-color: transparent;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28), inset 0 0.75px 0 rgba(255, 255, 255, 0.35);
+  }
+
+  /* Unsaved Changes Modal. No backdrop-filter here either: the scrim only ever sees the
+     transparent WebView, while the frosted blur comes from the .glass-regular modal-card's
+     own DirectComposition glass slot. */
+  .modal-backdrop {
+    position: fixed; inset: 0;
+    background: rgba(0, 0, 0, 0.36);
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: auto; z-index: 50;
+  }
+  .modal-card { width: 344px; padding: 22px; border-radius: 22px; text-align: center; }
+  .modal-title { font-size: 15px; font-weight: 600; letter-spacing: -0.015em; margin-bottom: 7px; }
+  .modal-desc { font-size: 12.5px; opacity: 0.74; line-height: 1.55; margin-bottom: 18px; }
+  .modal-btns { display: flex; justify-content: center; gap: 8px; }
+  .modal-btn {
+    border: none; height: 34px; padding: 0 15px; border-radius: 999px;
+    font-family: var(--font-ui); font-size: 12.5px; font-weight: 500; cursor: pointer;
+    background: rgba(255, 255, 255, 0.14); color: inherit;
+  }
+  /* Neutral pill only: plain `body.light .modal-btn` (0,2,1) outranked
+     `.modal-btn.danger` / `.modal-btn.primary` (0,2,0) and turned the red/blue
+     CTAs into pale grey with white text in light theme. */
+  body.light .modal-btn:not(.danger):not(.primary) { background: rgba(15, 23, 42, 0.08); }
+  .modal-btn.danger { background: rgba(244, 63, 94, 0.90); color: #fff; }
+  .modal-btn.primary { background: var(--accent-grad); color: #fff; }
+  /* P2-3: three-button static-rasterization dialog — the recommended "另存为副本（推荐）"
+     pill is wider than the usual labels, so tighten the padding to keep one row at 400px. */
+  #static-save-modal .modal-btn { padding: 0 12px; white-space: nowrap; }
+
+  /* Welcome Card */
+  .welcome-wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+  .welcome-card { width: 368px; padding: 30px 28px; border-radius: 24px; text-align: center; pointer-events: auto; }
+  .welcome-logo {
+    width: 54px; height: 54px; margin: 0 auto 14px; border-radius: 15px;
+    background: linear-gradient(145deg, #38bdf8 0%, #2563eb 100%);
+    display: flex; align-items: center; justify-content: center; color: #fff;
+    box-shadow: 0 12px 26px rgba(37, 99, 235, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  }
+  .welcome-title { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 6px; }
+  .welcome-sub { font-size: 12.5px; opacity: 0.72; line-height: 1.6; margin-bottom: 20px; }
+  .primary-pill {
+    border: none; height: 38px; padding: 0 24px; border-radius: 999px;
+    background: var(--accent-grad); color: #fff; font-family: var(--font-ui);
+    font-size: 13px; font-weight: 500; cursor: pointer;
+    box-shadow: 0 8px 22px rgba(37, 99, 235, 0.36), inset 0 0.75px 0 rgba(255, 255, 255, 0.42);
+    transition: transform 140ms ease, filter 140ms ease;
+  }
+  .primary-pill:hover { transform: translateY(-1px); filter: brightness(1.07); }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    top: 58px; left: 50%;
+    transform: translateX(-50%) translateY(-6px);
+    /* max-content avoids the 50vw shrink-to-fit squeeze of left:50% fixed elements */
+    width: max-content;
+    max-width: calc(100vw - 24px);
+    padding: 7px 16px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 30;
+    transition: opacity 200ms ease, transform 200ms ease;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* =========================================================================
+     M1a-1 ADDITIONS: welcome hint, drop overlay, advanced details, focus ring
+     ========================================================================= */
+  .welcome-hint {
+    font-size: 11.5px;
+    opacity: 0.58;
+    margin-top: 12px;
+    line-height: 1.5;
+  }
+  .welcome-link-row {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+  }
+  .welcome-link-sep { opacity: 0.35; font-size: 11px; user-select: none; -webkit-user-select: none; }
+
+  /* Full-window drag & drop affordance */
+  .drop-overlay {
+    position: fixed;
+    inset: 12px;
+    border-radius: 16px;
+    border: 2px dashed rgba(56, 189, 248, 0.85);
+    background: rgba(14, 165, 233, 0.08);
+    pointer-events: none;
+    z-index: 65;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 160ms ease, visibility 160ms ease;
+  }
+  .drop-overlay.show { opacity: 1; visibility: visible; }
+  .drop-hint {
+    padding: 10px 22px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+  }
+
+  /* Collapsible advanced update source */
+  details.adv-update {
+    display: block;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    padding: 0 10px;
+  }
+  body.light details.adv-update {
+    background: rgba(15, 23, 42, 0.035);
+    border-color: rgba(15, 23, 42, 0.06);
+  }
+  details.adv-update > summary {
+    list-style: none;
+    cursor: pointer;
+    font-size: 11.5px;
+    font-weight: 500;
+    opacity: 0.70;
+    padding: 7px 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  details.adv-update > summary::-webkit-details-marker { display: none; }
+  details.adv-update > summary::before {
+    content: "›";
+    font-size: 13px;
+    line-height: 1;
+    opacity: 0.8;
+    transition: transform 140ms ease;
+  }
+  details.adv-update[open] > summary::before { transform: rotate(90deg); }
+  details.adv-update > summary:hover { opacity: 1; }
+  details.adv-update[open] > summary { padding-bottom: 6px; }
+  details.adv-update .update-url-input { margin-bottom: 10px; }
+
+  /* Keyboard focus ring — visible on every interactive surface */
+  :focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+    border-radius: inherit;
+  }
+  /* Keep the original rounded silhouette on controls whose parent has no radius */
+  .chip-btn:focus-visible,
+  .color-dot:focus-visible,
+  .switch:focus-visible,
+  .icon-btn:focus-visible,
+  .seg-btn:focus-visible,
+  .pill-text-btn:focus-visible,
+  .pill-save-btn:focus-visible,
+  .link-btn:focus-visible,
+  .zoom-btn:focus-visible { border-radius: 999px; }
+  .update-url-input:focus-visible,
+  .ime-input:focus-visible,
+  .modal-btn:focus-visible,
+  .seg-control:focus-visible { border-radius: 8px; }
+  .modal-btn:focus-visible, .primary-pill:focus-visible { border-radius: 999px; }
+  .primary-pill:focus-visible { border-radius: 999px; }
+
+  /* =========================================================================
+     NARROW WINDOW ADAPTATION (holds down to 400x600)
+     ========================================================================= */
+  @media (max-width: 680px) {
+    .top-bar { left: 8px; right: 8px; gap: 6px; }
+    .meta-pill {
+      max-width: calc(100vw - 196px);
+      min-width: 0;
+      padding: 0 10px;
+      gap: 6px;
+    }
+    .meta-dim { font-size: 11px; }
+    .settings-popover { right: 8px; max-width: calc(100vw - 16px); }
+    .update-popover { right: 8px; max-width: calc(100vw - 16px); }
+    .codec-banner { flex-wrap: wrap; justify-content: center; row-gap: 6px; border-radius: 18px; }
+
+    /* Bottom stacks: never overflow horizontally.
+       `width: max-content` keeps the natural single-line width (a fixed element with
+       `left: 50%` otherwise only gets 50vw of available width), the max-width clamps
+       it and lets the flex-wrap below break the rows only when truly needed. */
+    #dock-view,
+    #dock-crop,
+    .bottom-dock {
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      width: max-content;
+      max-width: calc(100vw - 16px);
+    }
+    .bottom-stack {
+      gap: 6px;
+      width: max-content;
+      max-width: calc(100vw - 16px);
+    }
+    .dock-capsule,
+    .sub-capsule {
+      max-width: calc(100vw - 16px);
+      box-sizing: border-box;
+    }
+
+    /* Annotate dock: tool capsule + action capsule stack into two centered rows */
+    #dock-annotate .dock-row {
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      max-width: calc(100vw - 16px);
+    }
+    #dock-annotate .dock-row > .dock-capsule {
+      flex-wrap: wrap;
+      justify-content: center;
+      height: auto;
+      min-height: 38px;
+      padding: 4px 5px;
+      gap: 2px 2px;
+    }
+    #dock-annotate .sub-capsule {
+      flex-wrap: wrap;
+      justify-content: center;
+      height: auto;
+      min-height: 34px;
+      padding: 5px 10px;
+      gap: 6px;
+    }
+    /* When the property capsule wraps, the leading divider of each sub-option group would
+       hang alone at the left edge of the wrapped row (e.g. "| 圆角 直角 椭圆" for #sub-box
+       once the 7th rainbow swatch pushes it onto row 2 at 400x600) — drop them all on
+       narrow windows. P2-5: #sub-box / #sub-stroke / #sub-mosaic join #sub-text. */
+    #sub-box > .dock-sep,
+    #sub-stroke > .dock-sep,
+    #sub-mosaic > .dock-sep,
+    #sub-text > .dock-sep { display: none; }
+    #dock-annotate .icon-btn { width: 30px; height: 30px; }
+    #dock-annotate .chip-btn { padding: 0 7px; font-size: 11px; }
+    #dock-annotate .chip-btn.fs-step { font-size: 13px; padding: 0 7px; }
+    .fs-val { min-width: 36px; }
+    #dock-annotate .detach-circle { width: 38px; height: 38px; }
+    .dock-capsule .icon-btn { width: 30px; height: 30px; }
+    .detach-circle { width: 38px; height: 38px; }
+    .pill-save-btn { padding: 0 12px; }
+    .pill-text-btn { padding: 0 9px; }
+    .zoom-btn { min-width: 42px; }
+    .nav-btn { width: 34px; height: 34px; }
+    .nav-prev { left: 8px; }
+    .nav-next { right: 8px; }
+    /* P2-1: narrow windows shrink the filmstrip to 48px and the info panel to the
+       full width minus the 8px inset, exactly like the settings popover. */
+    .filmstrip { height: 48px; max-width: calc(100vw - 16px); border-radius: 16px; padding: 0 6px; }
+    .filmstrip-tile { width: 50px; height: 38px; border-radius: 9px; }
+    .info-panel { right: 8px; max-width: calc(100vw - 16px); }
+    .info-label { flex-basis: 60px; }
+    .welcome-card { width: calc(100vw - 32px); max-width: 368px; padding: 26px 20px; }
+  }
+
+  /* Very narrow windows (~400px): compact the top bar chrome so every spec item
+     (dirty dot · filename · format • W×H • page • size) still fits without clipping. */
+  @media (max-width: 480px) {
+    .top-bar { gap: 5px; }
+    .win-cluster { gap: 5px; }
+    .win-capsule { gap: 0; padding: 0 2px; height: 34px; }
+    .win-capsule .icon-btn { width: 24px; height: 24px; }
+    .win-sep { margin: 0 1px; }
+    .meta-pill { flex: 1 1 auto; max-width: none; padding: 0 8px; gap: 4px; height: 34px; }
+    .meta-name { font-size: 12px; }
+    .meta-dim { font-size: 10px; }
+    .meta-dot { font-size: 9px; }
+    .fmt-tag { height: 17px; padding: 0 4px; font-size: 9.5px; }
+    /* An available update adds a pill to the cluster: keep the badge compact and
+       shed the lowest-priority size field instead of squeezing the filename. */
+    #update-pill { height: 34px; padding: 0 10px; }
+    body.has-update #update-pill-ver { display: none; }
+    body.has-update #meta-size,
+    body.has-update #meta-sep-3 { display: none !important; }
+  }
+</style>
+</head>
+<body>
+  <div class="window-rim"></div>
+  <div class="scrim-top"></div>
+  <div class="scrim-bottom"></div>
+
+  <!-- Top Bar -->
+  <div class="top-bar chrome chrome-top">
+    <div id="meta-pill" class="glass-clear lensing meta-pill hit-region" onpointerdown="startDrag(event)">
+      <span id="dirty-dot" class="dirty-dot hidden"></span>
+      <span id="file-name" class="meta-name">琉璃看图</span>
+      <span id="fmt-tag" class="fmt-tag hidden">PNG</span>
+      <span id="meta-sep" class="meta-dot hidden">•</span>
+      <span id="file-dim" class="meta-dim num hidden"></span>
+      <span id="meta-sep-2" class="meta-dot hidden">•</span>
+      <span id="meta-page" class="meta-dim num hidden"></span>
+      <span id="meta-sep-3" class="meta-dot hidden">•</span>
+      <span id="meta-size" class="meta-dim num hidden"></span>
+    </div>
+
+    <div class="win-cluster">
+      <button id="update-pill" class="glass-clear lensing update-pill hit-region hidden" data-tip="发现新版本，点击查看更新" data-pos="bottom" onclick="toggleUpdateCard()">
+        <span class="update-dot"></span>
+        <span id="update-pill-ver" class="num">v0.2.0</span>
+      </button>
+      <div class="glass-clear lensing win-capsule hit-region">
+        <button id="btn-settings" class="icon-btn" data-tip="琉璃外观与设置 (Ctrl+,)" data-pos="bottom" onclick="toggleSettings()">
+          <svg class="ic" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.15 1.15M13.65 13.65l1.15 1.15M14.8 5.2l-1.15 1.15M6.35 13.65L5.2 14.8"/><circle cx="10" cy="10" r="5.3" stroke-opacity="0.45"/></svg>
+        </button>
+        <button id="btn-pin" class="icon-btn" data-tip="窗口置顶" data-pos="bottom" onclick="send({type:'toggle_pin'})">
+          <svg class="ic ic-sm" viewBox="0 0 20 20"><path d="M10 13.5v4M6.5 4h7l-1 4.5 2 2.5v1.5h-9V11l2-2.5z"/></svg>
+        </button>
+        <span class="win-sep"></span>
+        <button class="icon-btn" data-tip="最小化" data-pos="bottom" onclick="send({type:'minimize'})">
+          <svg class="ic ic-sm" viewBox="0 0 20 20"><line x1="5" y1="10" x2="15" y2="10"/></svg>
+        </button>
+        <button id="win-max" class="icon-btn" data-tip="最大化 / 还原" data-pos="bottom" onclick="send({type:'toggle_maximize'})">
+          <svg id="icon-max-restore" class="ic ic-sm hidden" viewBox="0 0 20 20"><rect x="4" y="6.5" width="9.5" height="9.5" rx="2"/><path d="M7 6.5V5.2A1.7 1.7 0 0 1 8.7 3.5h6.1A1.7 1.7 0 0 1 16.5 5.2v6.1A1.7 1.7 0 0 1 14.8 13h-1.3"/></svg>
+          <svg id="icon-max" class="ic ic-sm" viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" rx="2.2"/></svg>
+        </button>
+        <button class="icon-btn close-btn" data-tip="关闭 (Esc)" data-pos="bottom" onclick="send({type:'close'})">
+          <svg class="ic ic-sm" viewBox="0 0 20 20"><line x1="5.5" y1="5.5" x2="14.5" y2="14.5"/><line x1="14.5" y1="5.5" x2="5.5" y2="14.5"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Popover (Structured 3-Card macOS Tahoe Hierarchy) -->
+  <div id="settings-popover" class="glass-regular lensing settings-popover hit-region hidden">
+    <div class="settings-head">
+      <span class="settings-title">琉璃外观与设置</span>
+      <button class="link-btn" onclick="send({type:'reset_settings'})">恢复默认</button>
+    </div>
+
+    <div class="s-card">
+      <div class="s-section-label">材质与通透</div>
+      <div class="setting-item">
+        <div class="setting-row"><span>窗口背景透明度</span><span id="val-win-op" class="setting-val num">78%</span></div>
+        <input id="sl-win-op" class="glass-slider" type="range" min="5" max="100" value="78" oninput="onOpacityInput()" />
+      </div>
+      <div class="setting-item">
+        <div class="setting-row"><span>悬浮胶囊透明度</span><span id="val-pill-op" class="setting-val num">85%</span></div>
+        <input id="sl-pill-op" class="glass-slider" type="range" min="25" max="100" value="85" oninput="onOpacityInput()" />
+      </div>
+      <div id="row-blur" class="setting-item">
+        <div class="setting-row"><span>液态磨砂模糊度</span><span id="val-blur" class="setting-val num">22px</span></div>
+        <input id="sl-blur" class="glass-slider" type="range" min="8" max="36" value="22" oninput="onOpacityInput()" />
+      </div>
+      <div class="setting-item">
+        <div class="setting-row"><span>透明图底板</span></div>
+        <div id="bg-plate-control" class="seg-control">
+          <button id="plate-checker" class="seg-btn active" onclick="pickBgPlate('checker')">棋盘格</button>
+          <button id="plate-dark" class="seg-btn" onclick="pickBgPlate('dark')">深色</button>
+          <button id="plate-light" class="seg-btn" onclick="pickBgPlate('light')">浅色</button>
+        </div>
+      </div>
+      <div class="seg-control">
+        <button id="thm-system" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'system'})">跟随系统</button>
+        <button id="thm-dark" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'dark'})">深色琉璃</button>
+        <button id="thm-light" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'light'})">浅色琉璃</button>
+      </div>
+    </div>
+
+    <!-- P2-3: export options. The JPEG quality slider is the only lossy knob: PNG and WebP
+         are always saved lossless, so the slider is labelled for JPEG only. -->
+    <div class="s-card">
+      <div class="s-section-label">导出</div>
+      <div id="row-jpeg-quality" class="setting-item">
+        <div class="setting-row"><span>JPEG 导出质量</span><span id="val-jpeg-q" class="setting-val num">92%</span></div>
+        <input id="sl-jpeg-q" class="glass-slider" type="range" min="60" max="100" value="92" oninput="onJpegQualityInput()" />
+        <div class="setting-note">仅 JPEG 保存/另存生效；PNG、WebP 始终无损</div>
+      </div>
+    </div>
+
+    <div class="s-card">
+      <div class="s-section-label">窗口与系统集成</div>
+      <div class="toggle-row"><span>纯享自动隐身</span><button id="sw-autohide" class="switch on" onclick="toggleAutoHide()"></button></div>
+      <div class="toggle-row"><span>单窗口复用打开</span><button id="sw-single" class="switch" onclick="toggleSingleInstance()"></button></div>
+      <div class="toggle-row">
+        <span>Windows 默认看图器</span>
+        <button class="link-btn" onclick="send({type:'open_default_apps'})">前往一键设置</button>
+      </div>
+    </div>
+
+    <div class="s-card">
+      <div class="s-section-label">版本与更新</div>
+      <div class="toggle-row"><span>启动静默检查更新</span><button id="sw-autoupdate" class="switch on" onclick="toggleAutoUpdate()"></button></div>
+      <div class="setting-row">
+        <span id="app-ver-label" class="num" style="opacity:0.78">当前版本 v0.1.2</span>
+        <button class="link-btn" onclick="send({type:'check_update'})">立即检查</button>
+      </div>
+      <details class="adv-update">
+        <summary>高级更新源</summary>
+        <input id="inp-update-url" class="update-url-input" type="text" placeholder="HTTPS 更新清单 latest.json 地址" onchange="onUpdateUrlChange()" />
+      </details>
+    </div>
+  </div>
+
+  <!-- Update Popover -->
+  <div id="update-popover" class="glass-regular lensing update-popover hit-region hidden">
+    <div class="settings-head" style="margin-bottom:2px;">
+      <span id="upd-title" class="settings-title">发现新版本</span>
+      <span id="upd-size" class="setting-val num"></span>
+    </div>
+    <div id="upd-notes" class="update-notes"></div>
+    <div id="upd-prog-wrap" class="hidden">
+      <div class="progress-track"><div id="upd-prog-fill" class="progress-fill"></div></div>
+      <div id="upd-prog-text" class="setting-val num" style="margin-bottom:8px;">正在下载...</div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="pill-text-btn" onclick="toggleUpdateCard(false)">稍后</button>
+      <button id="btn-install-upd" class="pill-save-btn" onclick="send({type:'install_update'})">校验并一键覆盖</button>
+    </div>
+  </div>
+
+  <!-- Missing System Codec Banner -->
+  <div id="codec-banner" class="glass-regular lensing codec-banner hit-region hidden">
+    <span id="codec-msg">系统缺少官方解码扩展</span>
+    <button class="codec-btn" onclick="installCodec()">前往微软商店安装</button>
+    <button class="icon-btn" style="width:24px;height:24px" onclick="dismissCodec()">
+      <svg class="ic ic-sm" viewBox="0 0 20 20"><line x1="5.5" y1="5.5" x2="14.5" y2="14.5"/><line x1="14.5" y1="5.5" x2="5.5" y2="14.5"/></svg>
+    </button>
+  </div>
+
+  <!-- Left / Right Floating Chevrons -->
+  <button id="nav-prev" class="glass-clear lensing nav-btn nav-prev chrome hit-region hidden" data-tip="上一张 (←)" data-pos="right" onclick="send({type:'prev'})">
+    <svg class="ic" viewBox="0 0 20 20"><polyline points="12.5 5 7.5 10 12.5 15"/></svg>
+  </button>
+  <button id="nav-next" class="glass-clear lensing nav-btn nav-next chrome hit-region hidden" data-tip="下一张 (→)" data-pos="left" onclick="send({type:'next'})">
+    <svg class="ic" viewBox="0 0 20 20"><polyline points="7.5 5 12.5 10 7.5 15"/></svg>
+  </button>
+
+  <!-- P2-1: Bottom Thumbnail Filmstrip (8px above #dock-view, own horizontal scroll) -->
+  <div id="filmstrip" class="filmstrip glass-clear lensing chrome chrome-bottom hit-region hidden">
+    <div id="filmstrip-track" class="filmstrip-track"></div>
+  </div>
+
+  <!-- DOCK 1: IMMERSIVE VIEWING MODE -->
+  <div id="dock-view" class="bottom-dock chrome chrome-bottom hidden">
+    <div class="glass-clear lensing dock-capsule hit-region">
+      <button id="btn-anim" class="icon-btn hidden" data-tip="暂停 / 播放动图 (Space)" onclick="send({type:'toggle_anim'})">
+        <svg id="icon-anim-pause" class="ic" viewBox="0 0 20 20"><rect x="5.5" y="4.5" width="3" height="11" rx="1"/><rect x="11.5" y="4.5" width="3" height="11" rx="1"/></svg>
+        <svg id="icon-anim-play" class="ic hidden" viewBox="0 0 20 20"><path d="M6.5 4.8l9 5.2-9 5.2z"/></svg>
+      </button>
+      <span id="anim-sep" class="dock-sep hidden"></span>
+
+      <button class="icon-btn" data-tip="缩小 (-)" onclick="send({type:'zoom_out'})">
+        <svg class="ic" viewBox="0 0 20 20"><circle cx="9.2" cy="9.2" r="5.6"/><line x1="16.5" y1="16.5" x2="13.4" y2="13.4"/><line x1="6.8" y1="9.2" x2="11.6" y2="9.2"/></svg>
+      </button>
+      <button id="zoom-readout" class="zoom-btn num" data-tip="切换 100% / 适配窗口 (0)" onclick="send({type:'zoom_fit'})">100%</button>
+      <button class="icon-btn" data-tip="放大 (+)" onclick="send({type:'zoom_in'})">
+        <svg class="ic" viewBox="0 0 20 20"><circle cx="9.2" cy="9.2" r="5.6"/><line x1="16.5" y1="16.5" x2="13.4" y2="13.4"/><line x1="9.2" y1="6.8" x2="9.2" y2="11.6"/><line x1="6.8" y1="9.2" x2="11.6" y2="9.2"/></svg>
+      </button>
+      <span class="dock-sep"></span>
+      <button class="icon-btn" data-tip="向右旋转 90° (R)" onclick="send({type:'rotate_cw'})">
+        <svg class="ic" viewBox="0 0 20 20"><path d="M16.5 10a6.5 6.5 0 1 1-2.1-4.8L16.5 7"/><polyline points="16.5 3.5 16.5 7 13 7"/></svg>
+      </button>
+      <button class="icon-btn" data-tip="可视化裁剪 (C)" onclick="send({type:'set_mode',mode:'crop'})">
+        <svg class="ic" viewBox="0 0 20 20"><path d="M6 3v10a1 1 0 0 0 1 1h10"/><path d="M14 17V7a1 1 0 0 0-1-1H3"/></svg>
+      </button>
+      <button class="icon-btn" data-tip="打开图片 (Ctrl+O)" onclick="send({type:'open_file'})">
+        <svg class="ic" viewBox="0 0 20 20"><path d="M3.5 6.2A1.7 1.7 0 0 1 5.2 4.5h3.1l1.5 1.8h5a1.7 1.7 0 0 1 1.7 1.7v6.3a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z"/></svg>
+      </button>
+      <button class="icon-btn" data-tip="复制图片 (Ctrl+C)" onclick="send({type:'copy_image'})">
+        <svg class="ic" viewBox="0 0 20 20"><rect x="7.5" y="7.5" width="9" height="9" rx="2"/><path d="M5 12.5h-.8a1.7 1.7 0 0 1-1.7-1.7V5.2a1.7 1.7 0 0 1 1.7-1.7h5.6a1.7 1.7 0 0 1 1.7 1.7V6"/></svg>
+      </button>
+      <button id="btn-filmstrip" class="icon-btn" data-tip="缩略图胶片条 (T)" onclick="send({type:'toggle_filmstrip'})">
+        <svg class="ic" viewBox="0 0 20 20"><rect x="2.8" y="5.5" width="14.4" height="9" rx="2"/><line x1="7.2" y1="5.5" x2="7.2" y2="14.5"/><line x1="12.8" y1="5.5" x2="12.8" y2="14.5"/></svg>
+      </button>
+    </div>
+
+    <button class="glass-clear lensing detach-circle hit-region" data-tip="矢量化标注编辑 (E)" onclick="send({type:'set_mode',mode:'annotate'})">
+      <svg class="ic" viewBox="0 0 20 20"><path d="M11 16.5h5.5"/><path d="M13.8 4.2a1.8 1.8 0 1 1 2.55 2.55L7.4 15.7l-3.4.8.8-3.4z"/></svg>
+    </button>
+  </div>
+
+  <!-- DOCK 2: VECTOR ANNOTATION MODE (Harmonized Two-Tier Liquid Glass) -->
+  <div id="dock-annotate" class="bottom-stack hidden">
+    <!-- Upper Properties Sub-Capsule -->
+    <div id="annotate-props" class="glass-regular lensing sub-capsule hit-region">
+      <div id="prop-colors" class="swatch-row">
+        <button class="color-dot active" data-rgb="16007006" data-tip="红色" style="background:#F43F5E" onclick="pickColor(0xF43F5E)"></button>
+        <button class="color-dot" data-rgb="16096779" data-tip="橙色" style="background:#F59E0B" onclick="pickColor(0xF59E0B)"></button>
+        <button class="color-dot" data-rgb="1096065" data-tip="绿色" style="background:#10B981" onclick="pickColor(0x10B981)"></button>
+        <button class="color-dot" data-rgb="3718648" data-tip="蓝色" style="background:#38BDF8" onclick="pickColor(0x38BDF8)"></button>
+        <button class="color-dot" data-rgb="1120295" data-tip="黑色" style="background:#111827" onclick="pickColor(0x111827)"></button>
+        <button class="color-dot" data-rgb="16777215" data-tip="白色" style="background:#FFFFFF" onclick="pickColor(0xFFFFFF)"></button>
+        <button id="color-custom" class="color-dot custom-dot" data-tip="自定义取色器" onclick="toggleColorPicker()"></button>
+      </div>
+      <span id="prop-sep-1" class="dock-sep"></span>
+      <div id="prop-widths" class="chip-group">
+        <button class="chip-btn" data-w="2" onclick="pickWidth(2)">细</button>
+        <button class="chip-btn active" data-w="4" onclick="pickWidth(4)">中</button>
+        <button class="chip-btn" data-w="8" onclick="pickWidth(8)">粗</button>
+      </div>
+      <!-- P2-2: independent text font size stepper (− 24px +), decoupled from stroke width -->
+      <div id="prop-fontsize" class="chip-group hidden">
+        <span class="sub-label">字号</span>
+        <button class="chip-btn fs-step" id="font-dec" data-tip="减小字号" onclick="stepFontSize(-1)">−</button>
+        <span id="font-size-val" class="fs-val num">24px</span>
+        <button class="chip-btn fs-step" id="font-inc" data-tip="增大字号" onclick="stepFontSize(1)">+</button>
+      </div>
+      <!-- P2-2: callout badge size presets -->
+      <div id="prop-callout-size" class="chip-group hidden">
+        <span class="sub-label">大小</span>
+        <button class="chip-btn" data-cs="20" onclick="pickCalloutSize(20)">小</button>
+        <button class="chip-btn active" data-cs="28" onclick="pickCalloutSize(28)">中</button>
+        <button class="chip-btn" data-cs="38" onclick="pickCalloutSize(38)">大</button>
+      </div>
+
+      <div id="sub-box" class="chip-group">
+        <span class="dock-sep"></span>
+        <button class="chip-btn active" data-shape="rounded" onclick="pickBoxShape('rounded')">圆角</button>
+        <button class="chip-btn" data-shape="sharp" onclick="pickBoxShape('sharp')">直角</button>
+        <button class="chip-btn" data-shape="ellipse" onclick="pickBoxShape('ellipse')">椭圆</button>
+      </div>
+      <div id="sub-mosaic" class="chip-group hidden">
+        <span class="dock-sep"></span>
+        <button class="chip-btn active" data-mosaic="pixel" onclick="pickMosaicMode('pixel')">像素块</button>
+        <button class="chip-btn" data-mosaic="blur" onclick="pickMosaicMode('blur')">高斯模糊</button>
+      </div>
+      <div id="sub-stroke" class="chip-group hidden">
+        <span class="dock-sep"></span>
+        <button class="chip-btn active" data-sv="freehand" onclick="pickStrokeVariant('freehand')">画笔</button>
+        <button class="chip-btn" data-sv="line" onclick="pickStrokeVariant('line')">直线</button>
+        <button class="chip-btn" data-sv="highlighter" onclick="pickStrokeVariant('highlighter')">荧光</button>
+      </div>
+      <div id="sub-text" class="swatch-row hidden">
+        <span class="dock-sep"></span>
+        <span class="sub-label">底色</span>
+        <button class="color-dot bg-dot bg-dot-transparent active" data-bg="-1" data-tip="背景透明（无底色）" onclick="pickTextBg(-1)"></button>
+        <button class="color-dot bg-dot" data-bg="1120295" data-tip="深黑底色" style="background:#111827" onclick="pickTextBg(0x111827)"></button>
+        <button class="color-dot bg-dot" data-bg="16777215" data-tip="纯白底色" style="background:#FFFFFF" onclick="pickTextBg(0xFFFFFF)"></button>
+        <button class="color-dot bg-dot" data-bg="16707722" data-tip="淡黄底色" style="background:#FEF08A" onclick="pickTextBg(0xFEF08A)"></button>
+        <button class="color-dot bg-dot" data-bg="16704226" data-tip="淡红底色" style="background:#FEE2E2" onclick="pickTextBg(0xFEE2E2)"></button>
+      </div>
+    </div>
+
+    <!-- Main Lower Row: Pure-Icon Tool Capsule | Consistent Text Action Capsule | Detached Done Circle -->
+    <div class="dock-row">
+      <div class="glass-regular lensing dock-capsule hit-region">
+        <button id="tool-select" class="icon-btn" data-tip="选择与二次编辑 (V)" onclick="pickTool('select')">
+          <svg class="ic" viewBox="0 0 20 20"><path d="M4.5 3.8l4.7 12.6 2.1-4.8 4.9-2.1z"/></svg>
+        </button>
+        <button id="tool-box" class="icon-btn active" data-tip="框选标注 (R)" onclick="pickTool('box')">
+          <svg class="ic" viewBox="0 0 20 20"><rect x="3.5" y="4.8" width="13" height="10.4" rx="2.8"/></svg>
+        </button>
+        <button id="tool-arrow" class="icon-btn" data-tip="矢量箭头 (A)" onclick="pickTool('arrow')">
+          <svg class="ic" viewBox="0 0 20 20"><line x1="4.8" y1="15.2" x2="15.2" y2="4.8"/><polyline points="8.6 4.8 15.2 4.8 15.2 11.4"/></svg>
+        </button>
+        <button id="tool-mosaic" class="icon-btn" data-tip="马赛克 / 模糊 (M)" onclick="pickTool('mosaic')">
+          <svg class="ic" viewBox="0 0 20 20"><rect x="3.8" y="3.8" width="4.8" height="4.8" rx="1"/><rect x="11.4" y="3.8" width="4.8" height="4.8" rx="1" stroke-opacity="0.48"/><rect x="3.8" y="11.4" width="4.8" height="4.8" rx="1" stroke-opacity="0.48"/><rect x="11.4" y="11.4" width="4.8" height="4.8" rx="1"/></svg>
+        </button>
+        <button id="tool-stroke" class="icon-btn" data-tip="划线 / 画笔 (P)" onclick="pickTool('stroke')">
+          <svg class="ic" viewBox="0 0 20 20"><path d="M3.5 14.2c2.4-6.2 4.8-6.2 6.5 0s4.2 5.4 6.5-2.4"/></svg>
+        </button>
+        <button id="tool-text" class="icon-btn" data-tip="文字标注 (T)" onclick="pickTool('text')">
+          <svg class="ic" viewBox="0 0 20 20"><path d="M4.8 6.2V4.8h10.4v1.4"/><line x1="10" y1="4.8" x2="10" y2="15.4"/><line x1="7.4" y1="15.4" x2="12.6" y2="15.4"/></svg>
+        </button>
+        <button id="tool-callout" class="icon-btn" data-tip="序号气泡 (B)" onclick="pickTool('callout')">
+          <svg class="ic" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.6"/><path d="M8.6 8.7l1.5-1.2v5.2M8.4 12.7h3.2"/></svg>
+        </button>
+        <button class="icon-btn" data-tip="图片裁剪 (C)" onclick="send({type:'set_mode',mode:'crop'})">
+          <svg class="ic" viewBox="0 0 20 20"><path d="M6 3v10a1 1 0 0 0 1 1h10"/><path d="M14 17V7a1 1 0 0 0-1-1H3"/></svg>
+        </button>
+        <span class="dock-sep"></span>
+        <button id="btn-undo" class="icon-btn" data-tip="撤销 (Ctrl+Z)" onclick="send({type:'undo'})">
+          <svg class="ic" viewBox="0 0 20 20"><polyline points="6.5 6.5 3.5 9.5 6.5 12.5"/><path d="M3.8 9.5h7.4a4.5 4.5 0 0 1 0 9H9"/></svg>
+        </button>
+        <button id="btn-redo" class="icon-btn" data-tip="重做 (Ctrl+Y)" onclick="send({type:'redo'})">
+          <svg class="ic" viewBox="0 0 20 20"><polyline points="13.5 6.5 16.5 9.5 13.5 12.5"/><path d="M16.2 9.5H8.8a4.5 4.5 0 0 0 0 9H11"/></svg>
+        </button>
+        <button id="btn-del" class="icon-btn" data-tip="删除选中标注 (Del)" onclick="send({type:'delete_selected'})">
+          <svg class="ic" viewBox="0 0 20 20"><line x1="4" y1="6" x2="16" y2="6"/><path d="M7.5 6V4.4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V6"/><path d="M5.5 6l.7 9.4a1.5 1.5 0 0 0 1.5 1.4h4.6a1.5 1.5 0 0 0 1.5-1.4L14.5 6"/></svg>
+        </button>
+      </div>
+
+      <div class="glass-regular lensing dock-capsule hit-region" style="gap:4px;padding:0 7px;">
+        <button class="pill-text-btn" data-tip="复制成品图 (Ctrl+C)" onclick="send({type:'copy_image'})">复制</button>
+        <button class="pill-text-btn" data-tip="另存为新文件 (Ctrl+Shift+S)" onclick="send({type:'save_as'})">另存为</button>
+        <button id="btn-save" class="pill-save-btn" data-tip="覆盖原图保存 (Ctrl+S)" onclick="send({type:'save'})">保存</button>
+      </div>
+
+      <button id="btn-exit-annotate" class="glass-regular lensing detach-circle hit-region" data-tip="退出标注 (Esc)" onclick="send({type:'set_mode',mode:'view'})">
+        <svg class="ic" viewBox="0 0 20 20"><line x1="5.6" y1="5.6" x2="14.4" y2="14.4"/><line x1="14.4" y1="5.6" x2="5.6" y2="14.4"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- DOCK 3: VISUAL CROP MODE -->
+  <div id="dock-crop" class="bottom-dock hidden">
+    <div class="glass-regular lensing dock-capsule hit-region">
+      <button class="pill-text-btn crop-ratio active" data-aspect="free" onclick="pickCropAspect('free')">自由</button>
+      <button class="pill-text-btn crop-ratio num" data-aspect="16:9" onclick="pickCropAspect('16:9')">16:9</button>
+      <button class="pill-text-btn crop-ratio num" data-aspect="4:3" onclick="pickCropAspect('4:3')">4:3</button>
+      <button class="pill-text-btn crop-ratio num" data-aspect="1:1" onclick="pickCropAspect('1:1')">1:1</button>
+      <span class="dock-sep"></span>
+      <button class="icon-btn" data-tip="向右旋转 90°" onclick="send({type:'rotate_cw'})">
+        <svg class="ic" viewBox="0 0 20 20"><path d="M16.5 10a6.5 6.5 0 1 1-2.1-4.8L16.5 7"/><polyline points="16.5 3.5 16.5 7 13 7"/></svg>
+      </button>
+      <button class="icon-btn" data-tip="水平翻转" onclick="send({type:'flip_h'})">
+        <svg class="ic" viewBox="0 0 20 20"><line x1="10" y1="3.5" x2="10" y2="16.5" stroke-dasharray="2 2"/><path d="M7.2 6.8L3.8 10l3.4 3.2z"/><path d="M12.8 6.8L16.2 10l-3.4 3.2z"/></svg>
+      </button>
+      <button class="pill-text-btn" data-tip="重置裁剪区域" onclick="send({type:'reset_crop'})">重置</button>
+    </div>
+    <div class="glass-regular lensing dock-capsule hit-region" style="gap:4px;padding:0 7px;">
+      <button class="pill-text-btn" onclick="send({type:'cancel_crop'})">取消</button>
+      <button class="pill-save-btn" onclick="send({type:'apply_crop'})">应用裁剪</button>
+    </div>
+  </div>
+
+  <!-- P2-1: EXIF / File Info Overlay (I) -->
+  <div id="info-panel" class="glass-regular lensing info-panel hit-region hidden">
+    <div class="info-head">
+      <span class="info-title">文件信息</span>
+      <button class="icon-btn" data-tip="关闭 (I)" onclick="toggleInfo(false)">
+        <svg class="ic ic-sm" viewBox="0 0 20 20"><line x1="5.5" y1="5.5" x2="14.5" y2="14.5"/><line x1="14.5" y1="5.5" x2="5.5" y2="14.5"/></svg>
+      </button>
+    </div>
+    <div id="info-body" class="info-body"></div>
+  </div>
+
+  <!-- P2-1: inline icon sprite for the glass context menu -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="ctx-ic-open" viewBox="0 0 20 20"><path d="M3.5 6.2A1.7 1.7 0 0 1 5.2 4.5h3.1l1.5 1.8h5a1.7 1.7 0 0 1 1.7 1.7v6.3a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z"/></symbol>
+    <symbol id="ctx-ic-paste" viewBox="0 0 20 20"><rect x="5" y="4.5" width="10" height="12" rx="2"/><path d="M7.8 4.5V3.8a1 1 0 0 1 1-1h2.4a1 1 0 0 1 1 1v.7"/><path d="M7.5 9.5h5M7.5 12.5h3.4"/></symbol>
+    <symbol id="ctx-ic-copy" viewBox="0 0 20 20"><rect x="7.5" y="7.5" width="9" height="9" rx="2"/><path d="M5 12.5h-.8a1.7 1.7 0 0 1-1.7-1.7V5.2a1.7 1.7 0 0 1 1.7-1.7h5.6a1.7 1.7 0 0 1 1.7 1.7V6"/></symbol>
+    <symbol id="ctx-ic-annotate" viewBox="0 0 20 20"><path d="M11 16.5h5.5"/><path d="M13.8 4.2a1.8 1.8 0 1 1 2.55 2.55L7.4 15.7l-3.4.8.8-3.4z"/></symbol>
+    <symbol id="ctx-ic-rotate" viewBox="0 0 20 20"><path d="M16.5 10a6.5 6.5 0 1 1-2.1-4.8L16.5 7"/><polyline points="16.5 3.5 16.5 7 13 7"/></symbol>
+    <symbol id="ctx-ic-fit" viewBox="0 0 20 20"><path d="M4 7.5V4.5h3M16 7.5V4.5h-3M4 12.5v3h3M16 12.5v3h-3"/></symbol>
+    <symbol id="ctx-ic-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5"/><line x1="10" y1="9" x2="10" y2="13.5"/><circle cx="10" cy="6.4" r="0.6" fill="currentColor"/></symbol>
+    <symbol id="ctx-ic-film" viewBox="0 0 20 20"><rect x="2.8" y="5.5" width="14.4" height="9" rx="2"/><line x1="7.2" y1="5.5" x2="7.2" y2="14.5"/><line x1="12.8" y1="5.5" x2="12.8" y2="14.5"/></symbol>
+    <symbol id="ctx-ic-folder" viewBox="0 0 20 20"><path d="M3.5 6.2A1.7 1.7 0 0 1 5.2 4.5h3.1l1.5 1.8h5a1.7 1.7 0 0 1 1.7 1.7v6.3a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z"/><path d="M8 11.8h4"/></symbol>
+    <symbol id="ctx-ic-saveas" viewBox="0 0 20 20"><path d="M10 3.5v8.5M6.5 8.5L10 12l3.5-3.5"/><path d="M4 14.2v1.3a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1.3"/></symbol>
+    <symbol id="ctx-ic-trash" viewBox="0 0 20 20"><line x1="4" y1="6" x2="16" y2="6"/><path d="M7.5 6V4.4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V6"/><path d="M5.5 6l.7 9.4a1.5 1.5 0 0 0 1.5 1.4h4.6a1.5 1.5 0 0 0 1.5-1.4L14.5 6"/></symbol>
+  </svg>
+
+  <!-- P2-1: Canvas Context Menu (View mode right-click) -->
+  <div id="context-menu" class="glass-regular lensing context-menu hit-region hidden" role="menu">
+    <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'open_file'})"><svg class="ic ctx-ic"><use href="#ctx-ic-open"/></svg><span class="ctx-label">打开…</span><span class="ctx-key">Ctrl+O</span></button>
+    <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'paste_image'})"><svg class="ic ctx-ic"><use href="#ctx-ic-paste"/></svg><span class="ctx-label">粘贴</span><span class="ctx-key">Ctrl+V</span></button>
+    <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'copy_image'})"><svg class="ic ctx-ic"><use href="#ctx-ic-copy"/></svg><span class="ctx-label">复制图片</span><span class="ctx-key">Ctrl+C</span></button>
+    <span class="ctx-sep"></span>
+    <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'set_mode',mode:'annotate'})"><svg class="ic ctx-ic"><use href="#ctx-ic-annotate"/></svg><span class="ctx-label">标注编辑</span><span class="ctx-key">E</span></button>
+    <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'rotate_cw'})"><svg class="ic ctx-ic"><use href="#ctx-ic-rotate"/></svg><span class="ctx-label">向右旋转 90°</span><span class="ctx-key">R</span></button>
+    <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'zoom_fit'})"><svg class="ic ctx-ic"><use href="#ctx-ic-fit"/></svg><span class="ctx-label">适应窗口 / 实际大小</span><span class="ctx-key">0</span></button>
+    <span class="ctx-sep"></span>
+    <button class="ctx-item" role="menuitem" onclick="ctxPick('request_info')"><svg class="ic ctx-ic"><use href="#ctx-ic-info"/></svg><span class="ctx-label">图片信息</span><span class="ctx-key">I</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-filmstrip" onclick="ctxSend({type:'toggle_filmstrip'})"><svg class="ic ctx-ic"><use href="#ctx-ic-film"/></svg><span class="ctx-label">缩略图胶片条</span><span class="ctx-on hidden" id="ctx-filmstrip-state">已开启</span><span class="ctx-key">T</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-reveal" onclick="ctxPick('reveal_in_explorer')"><svg class="ic ctx-ic"><use href="#ctx-ic-folder"/></svg><span class="ctx-label">在资源管理器中显示</span></button>
+    <span class="ctx-sep"></span>
+    <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'save_as'})"><svg class="ic ctx-ic"><use href="#ctx-ic-saveas"/></svg><span class="ctx-label">另存为…</span><span class="ctx-key">Ctrl+Shift+S</span></button>
+    <button class="ctx-item danger" role="menuitem" id="ctx-recycle" onclick="ctxPick('recycle_current')"><svg class="ic ctx-ic"><use href="#ctx-ic-trash"/></svg><span class="ctx-label">移入回收站</span><span class="ctx-key">Del</span></button>
+  </div>
+
+  <!-- P2-2: Custom color picker popover (opened by the rainbow-ring swatch) -->
+  <div id="color-popover" class="glass-regular lensing color-popover hit-region hidden" role="dialog" aria-label="自定义取色器">
+    <div class="cp-title">自定义取色器</div>
+    <div id="cp-sv-wrap" class="cp-sv-wrap">
+      <canvas id="cp-sv" width="192" height="112"></canvas>
+      <div id="cp-sv-marker" class="cp-sv-marker"></div>
+    </div>
+    <input id="cp-hue" class="cp-hue" type="range" min="0" max="359" step="1" value="0" aria-label="色相" />
+    <div class="cp-row">
+      <span id="cp-preview" class="cp-preview"></span>
+      <input id="cp-hex" class="cp-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" placeholder="#RRGGBB" aria-label="十六进制颜色" />
+    </div>
+  </div>
+
+  <!-- Native Chinese IME Floating Text Input Box -->
+  <div id="ime-box" class="ime-box hit-region hidden">
+    <textarea id="ime-input" class="ime-input" rows="1" placeholder="输入文字（Enter 确认）..."></textarea>
+    <div class="ime-actions">
+      <button class="ime-mini-btn" onclick="cancelIme()">取消</button>
+      <button class="ime-mini-btn ok" onclick="commitIme()">确定</button>
+    </div>
+  </div>
+
+  <!-- Unsaved Changes Modal -->
+  <div id="unsaved-modal" class="modal-backdrop hit-region hidden">
+    <div class="glass-regular lensing modal-card">
+      <div class="modal-title">有未保存的标注或裁剪</div>
+      <div class="modal-desc">当前图片的修改尚未写入磁盘，是否先保存再继续？</div>
+      <div class="modal-btns">
+        <button class="modal-btn" onclick="resolveUnsaved('cancel')">取消</button>
+        <button class="modal-btn danger" onclick="resolveUnsaved('discard')">放弃修改</button>
+        <button class="modal-btn primary" onclick="resolveUnsaved('save')">保存并继续</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- P2-1: Recycle Bin confirmation modal (Del / context menu -> confirm_recycle) -->
+  <div id="recycle-modal" class="modal-backdrop hit-region hidden" onclick="if(event.target===this)resolveRecycle(false)">
+    <div class="glass-regular lensing modal-card">
+      <div class="modal-title">移入回收站？</div>
+      <div class="modal-desc" id="recycle-desc"></div>
+      <div class="modal-btns">
+        <button class="modal-btn" onclick="resolveRecycle(false)">取消</button>
+        <button class="modal-btn danger" id="btn-recycle-confirm" onclick="resolveRecycle(true)">移入回收站</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- P2-3: Static-rasterization risk modal — Ctrl+S / 保存 on an animated GIF / animated WebP
+       or an SVG first asks here: 另存为副本（推荐，主按钮蓝渐变） / 仍继续 / 取消. -->
+  <div id="static-save-modal" class="modal-backdrop hit-region hidden" onclick="if(event.target===this)resolveStaticSave('cancel')">
+    <div class="glass-regular lensing modal-card">
+      <div class="modal-title" id="static-save-title">另存为静态副本？</div>
+      <div class="modal-desc" id="static-save-desc"></div>
+      <div class="modal-btns">
+        <button class="modal-btn" id="btn-static-cancel" onclick="resolveStaticSave('cancel')">取消</button>
+        <button class="modal-btn" id="btn-static-continue" onclick="resolveStaticSave('continue')">仍继续</button>
+        <button class="modal-btn primary" id="btn-static-copy" onclick="resolveStaticSave('copy')">另存为副本（推荐）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Welcome Card -->
+  <div id="welcome-wrap" class="welcome-wrap">
+    <div class="glass-regular lensing welcome-card hit-region">
+      <div class="welcome-logo">
+        <svg class="ic" style="width:28px;height:28px;stroke-width:1.65" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.8"/><circle cx="13" cy="7.8" r="1.4"/><path d="M4.2 14.5l4-4.6 3.2 3.4 2-2 2.4 3.2"/></svg>
+      </div>
+      <div class="welcome-title">琉璃看图</div>
+      <div class="welcome-sub">拖入任意图片到此窗口，或点击下方按钮极速打开。支持全格式看图、实时液态玻璃透明度调节与矢量化标注裁剪。</div>
+      <button class="primary-pill" onclick="send({type:'open_file'})">打开图片文件</button>
+      <div class="welcome-hint">支持拖入图片或 Ctrl+V 直接粘贴</div>
+      <div class="welcome-link-row">
+        <button class="link-btn" onclick="send({type:'paste_image'})">Ctrl+V 粘贴图片</button>
+        <span class="welcome-link-sep" aria-hidden="true">·</span>
+        <button class="link-btn" onclick="send({type:'open_default_apps'})">设为默认看图器</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Drag & Drop Overlay -->
+  <div id="drop-overlay" class="drop-overlay">
+    <div class="glass-regular lensing drop-hint">松开以打开图片</div>
+  </div>
+
+  <div id="toast" class="glass-regular toast"></div>
+  <div id="glass-tooltip" class="glass-tooltip"></div>
+
+<script>
+  let hasImage = false;
+  let editorMode = 'view';
+  let activeTool = 'box';
+  let textBgRgb = -1;
+  let hideTimer = null;
+  let hoveringUi = false;
+  let settingsOpen = false;
+  let updateCardOpen = false;
+  // P2-1: filmstrip / info overlay / canvas context menu
+  let filmstripTotal = 0;
+  let folderToken = '';
+  let isClipboardImage = false;
+  let infoOpen = false;
+  let infoFor = '';
+  let contextMenuOpen = false;
+  // P2-5: last `popover_state` value posted to the host (null = never posted yet). The host
+  // mirrors it so a native Esc closes the top popover instead of the window.
+  let lastPopoverReported = null;
+  let recycleConfirmOpen = false;
+  // P2-3: glass static-rasterization risk dialog (animated GIF/WebP, SVG saves).
+  let staticSaveOpen = false;
+  let filmstripVisible = false;
+  let filmstripRaf = 0;
+  let autoHideEnabled = true;
+  let singleInstanceEnabled = false;
+  let autoUpdateEnabled = true;
+  let codecStoreUri = '';
+  let imeEditId = 0;
+  let hasSelection = false;
+  // P2-2: annotation property bar — kind of the selected item, independent text font
+  // size, callout badge radius and the custom color picker state.
+  let selectedKind = '';
+  let currentColorRgb = 0xF43F5E;
+  let fontSize = 24;
+  let calloutRadius = 28;
+  let colorPickerOpen = false;
+  let pickerH = 0, pickerS = 1, pickerV = 1;
+  let pickerRgb = 0xF43F5E;
+  let pickerDragging = false;
+  let pickerPushRaf = 0;
+  let pickerPendingRgb = -1;
+  let imeMeasureCtx = null;
+  let bgPlate = 'checker';
+  let dragDepth = 0;
+  // Nothing is reported to the host until the first __glassview_update has been applied:
+  // the default markup (welcome card + docks hidden) is NOT what the user sees, and an early
+  // report followed by the state-driven report would just flash one wrong glass layout
+  // before the real one — so the first report is always the final one.
+  let uiStateReceived = false;
+
+  function send(msg) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(JSON.stringify(msg));
+    }
+  }
+  function startDrag(e) { if (e.button === 0) send({ type: 'drag_window' }); }
+
+  // Human readable byte size (B / KB / MB / GB, one decimal)
+  function formatSize(bytes) {
+    const n = Number(bytes);
+    if (!isFinite(n) || n <= 0) return '';
+    if (n < 1024) return Math.round(n) + ' B';
+    const kb = n / 1024;
+    if (kb < 1024) return kb.toFixed(1) + ' KB';
+    const mb = kb / 1024;
+    if (mb < 1024) return mb.toFixed(1) + ' MB';
+    return (mb / 1024).toFixed(1) + ' GB';
+  }
+
+  function showToast(text) {
+    const t = document.getElementById('toast');
+    t.textContent = text;
+    t.classList.add('show');
+    // The toast is a .glass-regular surface too: sample its rect while it slides/fades in
+    // and again while it fades out (opacity < 0.05 drops it from the glass list).
+    trackGlass(260);
+    clearTimeout(t._tid);
+    t._tid = setTimeout(() => { t.classList.remove('show'); trackGlass(260); }, 1800);
+  }
+
+  function updateSliderTrack(el) {
+    const min = parseFloat(el.min) || 0;
+    const max = parseFloat(el.max) || 100;
+    const val = parseFloat(el.value) || 0;
+    const pct = ((val - min) * 100 / Math.max(1, max - min)).toFixed(1) + '%';
+    el.style.setProperty('--pct', pct);
+  }
+
+  // P2-1: the right-side info panel and the canvas context menu share the popover slot
+  // with the settings / update cards: only one may be open, and body.popover-open hides
+  // the left/right chevrons so they never ghost through the panel edge at 400px.
+  function syncPopoverClass() {
+    document.body.classList.toggle('popover-open', settingsOpen || updateCardOpen || infoOpen || contextMenuOpen || recycleConfirmOpen || staticSaveOpen);
+    reportPopoverState();
+  }
+
+  // P2-5: Esc layering, shared by the WebView keydown bridge and the native WM_KEYDOWN
+  // handler (through `__glassview_escape_popover`). The host cannot see the DOM, so every
+  // change of the dismissible popovers is mirrored to it as `popover_state`; while it is
+  // true a native Esc only closes the top-most surface and never closes the window.
+  // Order: custom color picker → canvas context menu → EXIF info → settings → update card.
+  function anyPopoverOpen() {
+    return colorPickerOpen || contextMenuOpen || infoOpen || settingsOpen || updateCardOpen;
+  }
+
+  function reportPopoverState() {
+    if (!uiStateReceived) return;
+    const open = anyPopoverOpen();
+    if (open === lastPopoverReported) return;
+    lastPopoverReported = open;
+    send({ type: 'popover_state', open });
+  }
+
+  function dismissTopPopover() {
+    if (colorPickerOpen) { closeColorPicker(); return true; }
+    if (contextMenuOpen) { window.__glassview_close_context_menu(); return true; }
+    if (infoOpen) { toggleInfo(false); return true; }
+    if (settingsOpen) { toggleSettings(false); return true; }
+    if (updateCardOpen) { toggleUpdateCard(false); return true; }
+    return false;
+  }
+  window.__glassview_escape_popover = function() { return dismissTopPopover(); };
+
+  function toggleSettings(force) {
+    settingsOpen = typeof force === 'boolean' ? force : !settingsOpen;
+    if (settingsOpen) { updateCardOpen = false; infoOpen = false; hideInfoPanel(); }
+    document.getElementById('update-popover').classList.toggle('hidden', !updateCardOpen);
+    document.getElementById('settings-popover').classList.toggle('hidden', !settingsOpen);
+    document.getElementById('btn-settings').classList.toggle('active', settingsOpen);
+    syncPopoverClass();
+    if (settingsOpen) { document.body.classList.remove('chrome-hidden'); clearTimeout(hideTimer); }
+    else wakeChrome();
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  function toggleUpdateCard(force) {
+    updateCardOpen = typeof force === 'boolean' ? force : !updateCardOpen;
+    if (updateCardOpen) { settingsOpen = false; infoOpen = false; hideInfoPanel(); }
+    document.getElementById('settings-popover').classList.toggle('hidden', !settingsOpen);
+    document.getElementById('btn-settings').classList.toggle('active', settingsOpen);
+    document.getElementById('update-popover').classList.toggle('hidden', !updateCardOpen);
+    syncPopoverClass();
+    if (updateCardOpen) { document.body.classList.remove('chrome-hidden'); clearTimeout(hideTimer); }
+    else wakeChrome();
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  // ---------------------------------------------------------------------------
+  // P2-1: filmstrip. Tiles are built once per (folder_token, folder_count) and the
+  // thumbnails arrive lazily: the UI works out which tiles intersect the viewport from
+  // its own scroll position and asks the host for exactly that window. The host decodes
+  // them on a worker thread and answers through `__glassview_thumbs`.
+  // ---------------------------------------------------------------------------
+  const FILMSTRIP_OVERSCAN = 2;
+
+  // Which tiles to request for a scroll position (mirrors `visible_tile_range` in
+  // src/decode/thumbs.rs, which unit tests the same geometry rule).
+  function filmstripVisibleRange(scrollLeft, viewport, tile, total, overscan) {
+    if (!(total > 0) || !(tile > 0)) return [0, 0];
+    const scroll = isFinite(scrollLeft) ? Math.max(0, scrollLeft) : 0;
+    const view = isFinite(viewport) ? Math.max(0, viewport) : 0;
+    const first = Math.floor(scroll / tile);
+    const last = Math.ceil((scroll + view) / tile);
+    const start = Math.max(0, Math.min(total, first - overscan));
+    const end = Math.max(0, Math.min(total, Math.max(first + 1, last) + overscan));
+    return [start, Math.max(0, end - start)];
+  }
+
+  function filmstripPitch() {
+    const track = document.getElementById('filmstrip-track');
+    if (!track) return 62;
+    const tiles = track.children;
+    if (tiles.length >= 2) {
+      const pitch = tiles[1].offsetLeft - tiles[0].offsetLeft;
+      if (pitch > 0) return pitch;
+    }
+    if (tiles.length === 1 && tiles[0].offsetWidth > 0) return tiles[0].offsetWidth + 6;
+    return 62;
+  }
+
+  function requestFilmstripThumbs() {
+    const strip = document.getElementById('filmstrip');
+    if (!strip || strip.classList.contains('hidden')) return;
+    const [start, count] = filmstripVisibleRange(
+      strip.scrollLeft, strip.clientWidth, filmstripPitch(), filmstripTotal, FILMSTRIP_OVERSCAN
+    );
+    if (count > 0) send({ type: 'filmstrip_thumbs', start, count });
+  }
+
+  function scheduleFilmstripThumbs() {
+    if (filmstripRaf) return;
+    filmstripRaf = requestAnimationFrame(() => { filmstripRaf = 0; requestFilmstripThumbs(); });
+  }
+
+  function filmstripShouldShow(state) {
+    return !!(state.has_image && state.folder_count > 1 && !state.is_clipboard
+      && (state.mode || 'view') === 'view' && filmstripVisible);
+  }
+
+  function syncFilmstrip(state) {
+    const strip = document.getElementById('filmstrip');
+    const track = document.getElementById('filmstrip-track');
+    if (!strip || !track) return;
+    const total = Number(state.folder_count) || 0;
+    const show = filmstripShouldShow(state);
+    strip.classList.toggle('hidden', !show);
+    document.body.classList.toggle('filmstrip-shown', show);
+    document.getElementById('btn-filmstrip').classList.toggle('active', !!state.filmstrip_visible);
+    if (!show) { filmstripTotal = 0; return; }
+
+    // Rebuild only when the folder (token) or its size changed — otherwise the tiles keep
+    // the thumbnails they already hold.
+    if (total !== filmstripTotal || folderToken !== (state.folder_token || '')) {
+      folderToken = state.folder_token || '';
+      filmstripTotal = total;
+      track.textContent = '';
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < total; i++) {
+        const tile = document.createElement('div');
+        tile.className = 'filmstrip-tile';
+        tile.dataset.index = String(i);
+        tile.onclick = () => send({ type: 'open_folder_index', index: i });
+        const img = document.createElement('img');
+        img.alt = '';
+        tile.appendChild(img);
+        frag.appendChild(tile);
+      }
+      track.appendChild(frag);
+    }
+
+    const current = (Number(state.folder_index) || 0) - 1;
+    Array.prototype.forEach.call(track.children, (tile, i) => {
+      tile.classList.toggle('current', i === current);
+    });
+    if (current >= 0 && track.children[current]) {
+      track.children[current].scrollIntoView({ block: 'nearest', inline: 'center' });
+    }
+    scheduleFilmstripThumbs();
+  }
+
+  // Host callback: thumbnails decoded off the UI thread. Entries carry the folder token
+  // they were requested for, so a batch that lands after navigation is dropped.
+  window.__glassview_thumbs = function (items) {
+    if (!Array.isArray(items) || !items.length) return;
+    const token = items[0].token || '';
+    if (token !== folderToken) return;
+    const track = document.getElementById('filmstrip-track');
+    if (!track) return;
+    items.forEach(it => {
+      const tile = track.children[it.index];
+      if (!tile) return;
+      const img = tile.firstChild;
+      if (img && img.getAttribute('src') !== it.uri) img.src = it.uri;
+    });
+  };
+
+  document.getElementById('filmstrip').addEventListener('scroll', scheduleFilmstripThumbs);
+
+  // ---------------------------------------------------------------------------
+  // P2-1: I-key info overlay. The host answers `request_info` with the file card plus
+  // the EXIF groups it managed to read; a second `I` closes the panel again.
+  // ---------------------------------------------------------------------------
+  function infoRow(label, value, numeric) {
+    if (value === null || value === undefined || value === '') return '';
+    const el = document.createElement('div');
+    el.className = 'info-row';
+    const l = document.createElement('span');
+    l.className = 'info-label';
+    l.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'info-value' + (numeric ? ' num' : '');
+    v.textContent = value;
+    el.appendChild(l);
+    el.appendChild(v);
+    return el;
+  }
+
+  function infoGroup(title, rows) {
+    const real = rows.filter(r => r);
+    if (!real.length) return null;
+    const group = document.createElement('div');
+    group.className = 'info-group';
+    if (title) {
+      const t = document.createElement('div');
+      t.className = 'info-group-title';
+      t.textContent = title;
+      group.appendChild(t);
+    }
+    real.forEach(r => group.appendChild(r));
+    return group;
+  }
+
+  function renderInfo(data) {
+    const body = document.getElementById('info-body');
+    body.textContent = '';
+    const sizeText = data.is_clipboard ? '未保存' : formatSize(data.file_size);
+    const dims = (data.width && data.height) ? `${data.width} × ${data.height}` : '';
+    const fileRows = [
+      infoRow('文件名', data.file_name || ''),
+      infoRow('路径', data.path || '（剪贴板图片，尚未保存到磁盘）'),
+      infoRow('尺寸', dims, true),
+      infoRow('体积', sizeText, true),
+      infoRow('格式', data.format || ''),
+      infoRow('色彩空间', data.color_space || 'sRGB（默认）'),
+      infoRow('解码耗时', data.has_image ? `${data.decode_ms || 0} ms` : '')
+    ];
+    const fileGroup = infoGroup('', fileRows);
+    if (fileGroup) body.appendChild(fileGroup);
+
+    // Clipboard images carry no EXIF at all — only the file card is shown.
+    const ex = data.exif || {};
+    if (!data.is_clipboard && ex.has_shooting) {
+      const shotRows = [
+        infoRow('相机', ex.camera || ''),
+        infoRow('镜头', ex.lens || ''),
+        infoRow('光圈', ex.aperture || '', true),
+        infoRow('快门', ex.shutter || '', true),
+        infoRow('ISO', (ex.iso || '').replace(/^ISO\s+/i, ''), true),
+        infoRow('焦距', ex.focal || '', true),
+        infoRow('拍摄时间', ex.taken_at || '', true)
+      ];
+      const shotGroup = infoGroup('拍摄参数', shotRows);
+      if (shotGroup) body.appendChild(shotGroup);
+    }
+  }
+
+  function hideInfoPanel() {
+    const panel = document.getElementById('info-panel');
+    if (panel) panel.classList.add('hidden');
+    infoOpen = false;
+    infoFor = '';
+    syncPopoverClass();
+  }
+
+  function toggleInfo(force, data) {
+    const panel = document.getElementById('info-panel');
+    if (!panel) return;
+    const next = typeof force === 'boolean' ? force : !infoOpen;
+    if (next) {
+      if (settingsOpen) toggleSettings(false);
+      if (updateCardOpen) toggleUpdateCard(false);
+      if (data) {
+        renderInfo(data);
+        infoFor = (data.file_name || '') + '|' + (data.folder_token || '');
+      }
+    }
+    infoOpen = next;
+    panel.classList.toggle('hidden', !infoOpen);
+    if (infoOpen) { document.body.classList.remove('chrome-hidden'); clearTimeout(hideTimer); }
+    syncPopoverClass();
+    if (!infoOpen) wakeChrome();
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  // Host callback: the file + EXIF JSON for the current image. Toggles the panel, so `I`
+  // opens it and a second `I` closes it.
+  window.__glassview_info = function (data) {
+    if (!data) return;
+    toggleInfo(!infoOpen, data);
+  };
+
+  // ---------------------------------------------------------------------------
+  // P2-1: canvas context menu (View mode right-click). Position arrives in CSS px and is
+  // clamped inside the window on all four edges.
+  // ---------------------------------------------------------------------------
+  function hideContextMenu() {
+    const menu = document.getElementById('context-menu');
+    if (menu) menu.classList.add('hidden');
+    contextMenuOpen = false;
+    syncPopoverClass();
+  }
+
+  window.__glassview_close_context_menu = function () {
+    if (!contextMenuOpen) return;
+    hideContextMenu();
+    requestAnimationFrame(reportHitRegions);
+  };
+
+  // P2-5: where the canvas context menu lands for a right-click at (x, y). The menu prefers
+  // the canvas safe band — below the 54px top bar and above the bottom chrome (the 66px
+  // dock, or 122px when the filmstrip sits on top of it) — so at 400x600 it never overlaps
+  // the filmstrip or the dock buttons, whose thumbnails would otherwise show sharp through
+  // the translucent glass. Only when the window is too short for the whole menu inside
+  // that band does it fall back to the plain 8px viewport clamp. Pure, so the geometry is
+  // checked in the headless UI checks.
+  function contextMenuPosition(x, y, w, h, innerW, innerH, filmstripShown) {
+    const margin = 8;
+    const topMin = 54;
+    const bottomMax = innerH - (filmstripShown ? 122 : 66);
+    const left = Math.max(margin, Math.min(innerW - w - margin, Math.round(x)));
+    let top;
+    if (bottomMax - topMin >= h) {
+      top = Math.max(topMin, Math.min(bottomMax - h, Math.round(y)));
+    } else {
+      top = Math.max(margin, Math.min(innerH - h - margin, Math.round(y)));
+    }
+    return { left, top };
+  }
+
+  window.__glassview_context_menu = function (x, y) {
+    const menu = document.getElementById('context-menu');
+    if (!menu) return;
+    if (settingsOpen) toggleSettings(false);
+    if (updateCardOpen) toggleUpdateCard(false);
+    if (infoOpen) toggleInfo(false);
+    // A clipboard image has no file on disk: hide the two file-system entries.
+    ['ctx-reveal', 'ctx-recycle'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('hidden', isClipboardImage);
+    });
+    // The filmstrip entry doubles as a toggle indicator ("已开启" when it is showing).
+    const filmState = document.getElementById('ctx-filmstrip-state');
+    if (filmState) filmState.classList.toggle('hidden', !filmstripVisible);
+    menu.classList.remove('hidden');
+    contextMenuOpen = true;
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    const pos = contextMenuPosition(
+      x, y, w, h, window.innerWidth, window.innerHeight,
+      document.body.classList.contains('filmstrip-shown')
+    );
+    menu.style.left = pos.left + 'px';
+    menu.style.top = pos.top + 'px';
+    syncPopoverClass();
+    requestAnimationFrame(reportHitRegions);
+  };
+
+  function ctxPick(type) {
+    hideContextMenu();
+    // 查看信息 always opens the panel, even when it was already showing.
+    if (type === 'request_info' && infoOpen) toggleInfo(false);
+    send({ type });
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  // Menu entries whose message is not a plain {type} string (e.g. set_mode) close the menu
+  // and post the message as-is.
+  function ctxSend(msg) {
+    hideContextMenu();
+    send(msg);
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  // P2-1: glass "移入回收站" dialog buttons. The host state decides visibility; this only
+  // answers confirm_recycle / cancel_recycle.
+  function resolveRecycle(ok) {
+    if (!recycleConfirmOpen) return;
+    recycleConfirmOpen = false;
+    document.getElementById('recycle-modal').classList.add('hidden');
+    syncPopoverClass();
+    send({ type: ok ? 'confirm_recycle' : 'cancel_recycle' });
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  // P2-3: glass static-rasterization risk dialog buttons. 'copy' = 另存为副本（推荐）,
+  // 'continue' = 仍继续, 'cancel' = 取消; the host decides what each one does.
+  function resolveStaticSave(choice) {
+    if (!staticSaveOpen) return;
+    staticSaveOpen = false;
+    document.getElementById('static-save-modal').classList.add('hidden');
+    syncPopoverClass();
+    send({ type: 'static_save_choice', choice });
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  // P2-3: JPEG export quality slider (60..=100, default 92). WebP/PNG are lossless, so
+  // this is the only export slider and its caption says it applies to JPEG only.
+  function onJpegQualityInput() {
+    const sl = document.getElementById('sl-jpeg-q');
+    if (!sl) return;
+    updateSliderTrack(sl);
+    const q = Math.max(60, Math.min(100, parseInt(sl.value, 10) || 92));
+    const val = document.getElementById('val-jpeg-q');
+    if (val) val.textContent = q + '%';
+    send({ type: 'set_jpeg_quality', quality: q });
+  }
+
+  // Any pointer press outside the menu dismisses it (canvas presses come through the
+  // host's own dismiss hook below).
+  document.addEventListener('pointerdown', (e) => {
+    if (!contextMenuOpen) return;
+    const menu = document.getElementById('context-menu');
+    if (menu && e.target && menu.contains(e.target)) return;
+    hideContextMenu();
+    requestAnimationFrame(reportHitRegions);
+  });
+
+  function toggleAutoUpdate() { autoUpdateEnabled = !autoUpdateEnabled; send({ type: 'set_auto_check_updates', value: autoUpdateEnabled }); }
+  function onUpdateUrlChange() {
+    const val = document.getElementById('inp-update-url').value.trim();
+    if (val) send({ type: 'set_update_url', url: val });
+  }
+
+  function onOpacityInput() {
+    const slWin = document.getElementById('sl-win-op');
+    const slPill = document.getElementById('sl-pill-op');
+    const slBlur = document.getElementById('sl-blur');   // M1b-4: live in-canvas blur slider (true sigma 8..36px)
+    if (slWin) updateSliderTrack(slWin);
+    if (slPill) updateSliderTrack(slPill);
+    if (slBlur) updateSliderTrack(slBlur);
+    const winPct = slWin ? parseInt(slWin.value, 10) : 78;
+    const pillPct = slPill ? parseInt(slPill.value, 10) : 85;
+    const blurPx = slBlur ? parseInt(slBlur.value, 10) : 22;
+    const valWin = document.getElementById('val-win-op');
+    const valPill = document.getElementById('val-pill-op');
+    const valBlur = document.getElementById('val-blur');
+    if (valWin) valWin.textContent = winPct + '%';
+    if (valPill) valPill.textContent = pillPct + '%';
+    if (valBlur) valBlur.textContent = blurPx + 'px';
+    document.documentElement.style.setProperty('--pill-alpha', (pillPct / 100).toFixed(3));
+    // blur_radius drives the in-canvas D2D gaussian blur sigma on the host: true sigma in
+    // CSS px (8..36 → 8..36, then ×DPI), 1:1 with the slider; persisted to AppConfig.
+    send({
+      type: 'set_opacity',
+      window_opacity: +(winPct / 100).toFixed(3),
+      pill_opacity: +(pillPct / 100).toFixed(3),
+      blur_radius: blurPx
+    });
+  }
+
+  function toggleAutoHide() { autoHideEnabled = !autoHideEnabled; send({ type: 'set_auto_hide', value: autoHideEnabled }); }
+  function toggleSingleInstance() { singleInstanceEnabled = !singleInstanceEnabled; send({ type: 'set_single_instance', value: singleInstanceEnabled }); }
+  function installCodec() { if (codecStoreUri) send({ type: 'open_uri', uri: codecStoreUri }); }
+  function dismissCodec() { codecStoreUri = ''; document.getElementById('codec-banner').classList.add('hidden'); requestAnimationFrame(reportHitRegions); }
+
+  function pickTool(tool) { activeTool = tool; send({ type: 'set_tool', tool }); syncToolSubOptions(); }
+  function pickColor(rgb) {
+    currentColorRgb = Number(rgb) & 0xFFFFFF;
+    // Keep the open picker in sync when a preset swatch is clicked.
+    if (colorPickerOpen) setPickerFromRgb(currentColorRgb);
+    send({ type: 'set_color', rgb: currentColorRgb });
+  }
+  function pickWidth(w) { send({ type: 'set_stroke_width', width: w }); }
+  function pickBoxShape(shape) { send({ type: 'set_box_shape', shape }); }
+  function pickMosaicMode(mode) { send({ type: 'set_mosaic_mode', mode }); }
+  function pickStrokeVariant(variant) { send({ type: 'set_stroke_variant', variant }); }
+  function pickTextBg(rgb) { textBgRgb = rgb; send({ type: 'set_text_bg', rgb }); }
+
+  // ---------------------------------------------------------------------------
+  // P2-2: custom color picker. The rainbow-ring swatch at the end of the preset row
+  // opens a glass popover with a saturation/value square, a hue slider and a #RRGGBB
+  // field. Whatever RGB it produces goes through the same `set_color` message as the
+  // presets, so it recolors the selected annotation live and becomes the color for new
+  // ones. Drag updates are coalesced to one message per animation frame.
+  // ---------------------------------------------------------------------------
+  function rgbToHex(rgb) {
+    return '#' + ((Number(rgb) & 0xFFFFFF) >>> 0).toString(16).padStart(6, '0').toUpperCase();
+  }
+  function hexToRgb(text) {
+    let h = String(text || '').trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{3}$/.test(h)) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    if (!/^[0-9a-fA-F]{6}$/.test(h)) return null;
+    return parseInt(h, 16) & 0xFFFFFF;
+  }
+  function rgbToHsv(rgb) {
+    const r = ((rgb >> 16) & 255) / 255, g = ((rgb >> 8) & 255) / 255, b = (rgb & 255) / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    let h = 0;
+    if (d > 1e-6) {
+      if (max === r) h = ((g - b) / d) % 6;
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h *= 60;
+      if (h < 0) h += 360;
+    }
+    return { h, s: max <= 1e-6 ? 0 : d / max, v: max };
+  }
+  function hsvToRgb(h, s, v) {
+    h = ((h % 360) + 360) % 360;
+    const c = v * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = v - c;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) { r = c; g = x; }
+    else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; }
+    else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    const to = n => Math.max(0, Math.min(255, Math.round((n + m) * 255)));
+    return (to(r) << 16) | (to(g) << 8) | to(b);
+  }
+
+  function drawColorPicker() {
+    const sv = document.getElementById('cp-sv');
+    const marker = document.getElementById('cp-sv-marker');
+    const hue = document.getElementById('cp-hue');
+    if (!sv || !marker) return;
+    const ctx = sv.getContext('2d');
+    const w = sv.width, h = sv.height;
+    ctx.fillStyle = rgbToHex(hsvToRgb(pickerH, 1, 1));
+    ctx.fillRect(0, 0, w, h);
+    let grad = ctx.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(1, 'rgba(0,0,0,1)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    marker.style.left = (pickerS * w).toFixed(1) + 'px';
+    marker.style.top = ((1 - pickerV) * h).toFixed(1) + 'px';
+    marker.style.background = rgbToHex(pickerRgb);
+    if (hue && Math.round(parseFloat(hue.value)) !== Math.round(pickerH)) hue.value = String(Math.round(pickerH));
+    const prev = document.getElementById('cp-preview');
+    if (prev) prev.style.background = rgbToHex(pickerRgb);
+  }
+
+  // Writes the picker colour into the hex field + preview (never while the user is typing).
+  function syncPickerReadouts() {
+    const hex = document.getElementById('cp-hex');
+    if (hex && document.activeElement !== hex) hex.value = rgbToHex(pickerRgb);
+    const prev = document.getElementById('cp-preview');
+    if (prev) prev.style.background = rgbToHex(pickerRgb);
+  }
+
+  // Feeds an arbitrary RGB into the picker (state sync / preset click / opening). Keeps
+  // the current hue when the colour is a pure grey (where hue is undefined) so the
+  // square doesn't jump.
+  function setPickerFromRgb(rgb) {
+    const hsv = rgbToHsv(rgb);
+    if (hsv.s > 1e-4) pickerH = hsv.h;
+    pickerS = hsv.s;
+    pickerV = hsv.v;
+    pickerRgb = rgb & 0xFFFFFF;
+    drawColorPicker();
+    syncPickerReadouts();
+  }
+
+  function flushPickerColor() {
+    if (pickerPushRaf) { cancelAnimationFrame(pickerPushRaf); pickerPushRaf = 0; }
+    if (pickerPendingRgb >= 0) {
+      const rgb = pickerPendingRgb;
+      pickerPendingRgb = -1;
+      send({ type: 'set_color', rgb });
+    }
+  }
+  function pushPickerColor() {
+    pickerPendingRgb = pickerRgb;
+    if (pickerPushRaf) return;
+    pickerPushRaf = requestAnimationFrame(() => {
+      pickerPushRaf = 0;
+      if (pickerPendingRgb >= 0) {
+        const rgb = pickerPendingRgb;
+        pickerPendingRgb = -1;
+        send({ type: 'set_color', rgb });
+      }
+    });
+  }
+
+  function applyPickerHsv() {
+    pickerRgb = hsvToRgb(pickerH, pickerS, pickerV);
+    drawColorPicker();
+    syncPickerReadouts();
+    pushPickerColor();
+  }
+
+  function positionColorPicker() {
+    const pop = document.getElementById('color-popover');
+    // Anchor on the whole property capsule: at narrow widths it wraps into two rows, so
+    // the swatch's own rect would let the popover overlap the capsule's first row.
+    const props = document.getElementById('annotate-props');
+    const anchor = (props && !props.classList.contains('hidden') && props.getBoundingClientRect().height > 1)
+      ? props
+      : document.getElementById('color-custom');
+    if (!pop || !anchor) return;
+    const r = anchor.getBoundingClientRect();
+    const w = pop.offsetWidth || 216;
+    const h = pop.offsetHeight || 218;
+    const margin = 8;
+    const left = Math.max(margin, Math.min(window.innerWidth - w - margin, Math.round(r.left + r.width / 2 - w / 2)));
+    let top = Math.round(r.top - h - 10);
+    if (top < margin) top = Math.min(window.innerHeight - h - margin, Math.round(r.bottom + 10));
+    pop.style.left = left + 'px';
+    pop.style.top = Math.max(margin, top) + 'px';
+  }
+
+  function toggleColorPicker(force) {
+    const pop = document.getElementById('color-popover');
+    if (!pop) return;
+    const next = typeof force === 'boolean' ? force : !colorPickerOpen;
+    if (next) {
+      if (settingsOpen) toggleSettings(false);
+      if (updateCardOpen) toggleUpdateCard(false);
+      if (infoOpen) toggleInfo(false);
+      setPickerFromRgb(currentColorRgb);
+      pop.classList.remove('hidden');
+      colorPickerOpen = true;
+      positionColorPicker();
+    } else {
+      pop.classList.add('hidden');
+      colorPickerOpen = false;
+    }
+    reportPopoverState();
+    requestAnimationFrame(() => { if (colorPickerOpen) positionColorPicker(); reportHitRegions(); });
+    trackGlass(220);
+  }
+  function closeColorPicker() {
+    if (!colorPickerOpen) return;
+    const pop = document.getElementById('color-popover');
+    if (pop) pop.classList.add('hidden');
+    colorPickerOpen = false;
+    reportPopoverState();
+    requestAnimationFrame(reportHitRegions);
+    trackGlass(220);
+  }
+
+  // Saturation / value square: pointer capture keeps the drag alive outside the square.
+  function pickerSvUpdate(e) {
+    const wrap = document.getElementById('cp-sv-wrap');
+    if (!wrap) return;
+    const r = wrap.getBoundingClientRect();
+    pickerS = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+    pickerV = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / Math.max(1, r.height)));
+    applyPickerHsv();
+  }
+
+  (function wireColorPicker() {
+    const wrap = document.getElementById('cp-sv-wrap');
+    if (wrap) {
+      wrap.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        pickerDragging = true;
+        try { wrap.setPointerCapture(e.pointerId); } catch (_) {}
+        pickerSvUpdate(e);
+      });
+      wrap.addEventListener('pointermove', (e) => { if (pickerDragging) pickerSvUpdate(e); });
+      const endDrag = (e) => {
+        if (!pickerDragging) return;
+        pickerDragging = false;
+        try { wrap.releasePointerCapture(e.pointerId); } catch (_) {}
+        flushPickerColor();
+      };
+      wrap.addEventListener('pointerup', endDrag);
+      wrap.addEventListener('pointercancel', endDrag);
+    }
+    const hue = document.getElementById('cp-hue');
+    if (hue) {
+      hue.addEventListener('input', () => {
+        pickerH = Math.max(0, Math.min(359.999, parseFloat(hue.value) || 0));
+        applyPickerHsv();
+      });
+      hue.addEventListener('change', flushPickerColor);
+    }
+    const hex = document.getElementById('cp-hex');
+    if (hex) {
+      hex.addEventListener('input', () => {
+        const rgb = hexToRgb(hex.value);
+        if (rgb === null) return;
+        const hsv = rgbToHsv(rgb);
+        if (hsv.s > 1e-4) pickerH = hsv.h;
+        pickerS = hsv.s; pickerV = hsv.v; pickerRgb = rgb;
+        drawColorPicker();
+        const prev = document.getElementById('cp-preview');
+        if (prev) prev.style.background = rgbToHex(rgb);
+        pushPickerColor();
+      });
+      hex.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); flushPickerColor(); hex.blur(); closeColorPicker(); }
+        else if (e.key === 'Escape') { e.preventDefault(); hex.blur(); closeColorPicker(); }
+        e.stopPropagation();
+      });
+      hex.addEventListener('blur', () => {
+        // Normalise whatever is left in the field to the live colour.
+        if (colorPickerOpen) hex.value = rgbToHex(pickerRgb);
+      });
+    }
+  })();
+
+  // Click anywhere outside the popover / its anchor closes it.
+  document.addEventListener('pointerdown', (e) => {
+    if (!colorPickerOpen) return;
+    const pop = document.getElementById('color-popover');
+    const anchor = document.getElementById('color-custom');
+    if (pop && e.target && pop.contains(e.target)) return;
+    if (anchor && e.target && anchor.contains(e.target)) return;
+    closeColorPicker();
+  });
+
+  // Picker updates arriving from the host state (preset click, undo, selection change).
+  function syncColorPickerFromState(rgb) {
+    if (!colorPickerOpen || pickerDragging) return;
+    if ((rgb & 0xFFFFFF) === pickerRgb) return;
+    setPickerFromRgb(rgb & 0xFFFFFF);
+  }
+
+  // P2-2: independent text font size stepper (20..=72, step 4) and callout size presets.
+  function syncFontSizeUi() {
+    const val = document.getElementById('font-size-val');
+    if (val) val.textContent = fontSize + 'px';
+    const dec = document.getElementById('font-dec');
+    const inc = document.getElementById('font-inc');
+    if (dec) dec.disabled = fontSize <= 20;
+    if (inc) inc.disabled = fontSize >= 72;
+  }
+  function stepFontSize(dir) {
+    const next = Math.max(20, Math.min(72, fontSize + dir * 4));
+    if (next === fontSize) return;
+    fontSize = next;
+    syncFontSizeUi();
+    send({ type: 'set_font_size', size: next });
+  }
+  function pickCalloutSize(radius) {
+    calloutRadius = radius;
+    send({ type: 'set_callout_size', radius });
+  }
+  function pickCropAspect(aspect) { send({ type: 'set_crop_aspect', aspect }); }
+  function pickBgPlate(mode) {
+    bgPlate = (mode === 'dark' || mode === 'light') ? mode : 'checker';
+    syncBgPlate();
+    send({ type: 'set_bg_plate', mode: bgPlate });
+  }
+
+  function syncBgPlate() {
+    ['checker', 'dark', 'light'].forEach(m => {
+      const btn = document.getElementById('plate-' + m);
+      if (btn) btn.classList.toggle('active', bgPlate === m);
+    });
+  }
+
+  // The select tool has nothing to configure until an object is picked
+  function syncAnnotateProps() {
+    const props = document.getElementById('annotate-props');
+    if (!props) return;
+    props.classList.toggle('hidden', activeTool === 'select' && !hasSelection);
+  }
+
+  // P2-2: the property capsule follows the annotation being edited — the active tool, or
+  // the selected item's kind while the Select tool is active (so a selected text shows the
+  // font-size stepper, a selected callout its size chips, a selected box its shape…).
+  function propKind() {
+    return activeTool === 'select' ? selectedKind : activeTool;
+  }
+
+  function syncToolSubOptions() {
+    ['select','box','arrow','mosaic','stroke','text','callout'].forEach(t => {
+      const btn = document.getElementById('tool-' + t);
+      if (btn) btn.classList.toggle('active', t === activeTool);
+    });
+    const kind = propKind();
+    document.getElementById('sub-box').classList.toggle('hidden', kind !== 'box');
+    document.getElementById('sub-mosaic').classList.toggle('hidden', kind !== 'mosaic');
+    document.getElementById('sub-stroke').classList.toggle('hidden', kind !== 'stroke');
+    document.getElementById('sub-text').classList.toggle('hidden', kind !== 'text');
+    const showColors = !!kind && kind !== 'mosaic';
+    document.getElementById('prop-colors').style.display = showColors ? 'inline-flex' : 'none';
+    document.getElementById('prop-sep-1').style.display = showColors ? 'block' : 'none';
+    // Width chips only make sense for stroke-bearing kinds; text has its own font-size
+    // stepper and callouts their own badge-size chips (P2-2).
+    const showWidths = kind === 'box' || kind === 'arrow' || kind === 'stroke' || kind === 'mosaic';
+    document.getElementById('prop-widths').classList.toggle('hidden', !showWidths);
+    document.getElementById('prop-fontsize').classList.toggle('hidden', kind !== 'text');
+    document.getElementById('prop-callout-size').classList.toggle('hidden', kind !== 'callout');
+    if (!showColors) closeColorPicker();
+    syncAnnotateProps();
+    syncBgPlate();
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  // P2-2: measure a single line at the exact IME font so the textarea can be sized to
+  // its content without wrapping (the canvas lays text out on one line until 1800px).
+  function imeMeasureWidth(text, fsPx) {
+    if (!imeMeasureCtx) imeMeasureCtx = document.createElement('canvas').getContext('2d');
+    if (!imeMeasureCtx) return 0;
+    imeMeasureCtx.font = '600 ' + fsPx + 'px "Microsoft YaHei UI", "Segoe UI", sans-serif';
+    return imeMeasureCtx.measureText(text).width;
+  }
+
+  function fitImeInput() {
+    const inp = document.getElementById('ime-input');
+    const fsPx = parseFloat(inp.style.fontSize) || 20;
+    const padX = parseFloat(inp.style.paddingLeft) || 0;
+    const padY = parseFloat(inp.style.paddingTop) || 0;
+    const lines = String(inp.value || '').split('\n');
+    let maxW = 0;
+    for (const line of lines) maxW = Math.max(maxW, imeMeasureWidth(line, fsPx));
+    inp.style.width = Math.max(160, Math.ceil(maxW + padX * 2 + 12)) + 'px';
+    inp.style.height = 'auto';
+    const oneLine = fsPx * 1.32 + padY * 2 + 2;
+    inp.style.height = Math.max(36, Math.ceil(oneLine), inp.scrollHeight || 0) + 'px';
+  }
+
+  window.__glassview_open_text_editor = function(cfg) {
+    imeEditId = cfg.edit_id || 0;
+    const box = document.getElementById('ime-box');
+    const inp = document.getElementById('ime-input');
+    // P2-2: WYSIWYG at any zoom. The host passes font_size × zoom / dpi as CSS px plus
+    // the D2D inner padding (pad_x / pad_y × zoom), and the box sits exactly on the
+    // image-space anchor — no 14–36px font clamp and no position clamp that used to make
+    // the live input drift away from the glyphs it edits at high zoom.
+    const fsPx = Math.max(4, Number(cfg.font_size) || 20);
+    const padX = Math.max(0, Number(cfg.pad_x) || 0);
+    const padY = Math.max(0, Number(cfg.pad_y) || 0);
+    box.style.left = Math.max(0, Number(cfg.x) || 0).toFixed(1) + 'px';
+    box.style.top = Math.max(0, Number(cfg.y) || 0).toFixed(1) + 'px';
+    inp.value = cfg.text || '';
+    inp.style.color = cfg.color_hex || '#F43F5E';
+    inp.style.background = cfg.bg_hex ? cfg.bg_hex : 'transparent';
+    // Solid background plates stay crisp; only the transparent state needs the
+    // contrast text-shadow (from CSS) to survive busy/dark images.
+    inp.style.textShadow = cfg.bg_hex ? 'none' : '';
+    inp.style.fontSize = fsPx.toFixed(2) + 'px';
+    inp.style.lineHeight = '1.32';
+    inp.style.padding = padY.toFixed(2) + 'px ' + padX.toFixed(2) + 'px';
+    fitImeInput();
+    box.classList.remove('hidden');
+    requestAnimationFrame(() => {
+      reportHitRegions();
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+      fitImeInput();
+    });
+  };
+
+  document.getElementById('ime-input').addEventListener('input', fitImeInput);
+
+  function commitIme() {
+    const box = document.getElementById('ime-box');
+    if (box.classList.contains('hidden')) return;
+    const text = document.getElementById('ime-input').value.trim();
+    box.classList.add('hidden');
+    send({ type: 'commit_text', edit_id: imeEditId, text });
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  function cancelIme() {
+    const box = document.getElementById('ime-box');
+    if (box.classList.contains('hidden')) return;
+    box.classList.add('hidden');
+    send({ type: 'cancel_text' });
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  document.getElementById('ime-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); cancelIme(); }
+    else if (e.key === 'Enter' && (e.ctrlKey || !e.shiftKey)) {
+      if (e.isComposing) return;
+      e.preventDefault();
+      commitIme();
+    }
+  });
+
+  window.__glassview_show_unsaved = function(show) {
+    document.getElementById('unsaved-modal').classList.toggle('hidden', !show);
+    if (show) { document.body.classList.remove('chrome-hidden'); clearTimeout(hideTimer); }
+    requestAnimationFrame(reportHitRegions);
+  };
+  function resolveUnsaved(choice) {
+    document.getElementById('unsaved-modal').classList.add('hidden');
+    send({ type: 'unsaved_choice', choice });
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  window.__glassview_update_status = function(u) {
+    if (u.available) {
+      document.getElementById('update-pill-ver').textContent = 'v' + u.version;
+      document.getElementById('update-pill').classList.remove('hidden');
+      document.body.classList.add('has-update');
+      document.getElementById('upd-title').textContent = '琉璃看图 v' + u.version + ' 可用';
+      document.getElementById('upd-size').textContent = u.size_mb ? (u.size_mb + ' MB') : '';
+      document.getElementById('upd-notes').textContent = u.notes || '';
+      if (u.open_card) toggleUpdateCard(true);
+    }
+    const pw = document.getElementById('upd-prog-wrap');
+    const btn = document.getElementById('btn-install-upd');
+    if (u.busy) {
+      pw.classList.remove('hidden');
+      document.getElementById('upd-prog-fill').style.width = Math.min(100, Math.max(0, u.progress || 0)) + '%';
+      document.getElementById('upd-prog-text').textContent = u.status_text || '处理中...';
+      btn.disabled = true; btn.style.opacity = '0.55';
+    } else {
+      pw.classList.add('hidden');
+      btn.disabled = false; btn.style.opacity = '1';
+    }
+    if (u.toast) showToast(u.toast);
+    requestAnimationFrame(reportHitRegions);
+  };
+
+  function reportHitRegions() {
+    if (!uiStateReceived) return;
+    const hidden = document.body.classList.contains('chrome-hidden');
+    const rects = [];
+    document.querySelectorAll('.hit-region').forEach(el => {
+      if (el.classList.contains('hidden')) return;
+      if (hidden && el.closest('.chrome')) return;
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) < 0.05) return;
+      const r = el.getBoundingClientRect();
+      if (r.width > 1 && r.height > 1) {
+        rects.push({ x: Math.floor(r.left), y: Math.floor(r.top), w: Math.ceil(r.width), h: Math.ceil(r.height) });
+      }
+    });
+    send({ type: 'hit_regions', rects });
+    // Every hit-region report coincides with a layout/visibility change, so keep the
+    // compositor glass rects in lockstep with the click-through regions.
+    reportGlassRegions();
+  }
+
+  // ---------------------------------------------------------------------------
+  // M1b-4: in-canvas glass sync. Every visible .glass-clear / .glass-regular surface
+  // (capsules, docks, popovers, cards, toast) is reported in CSS pixels; the host scales
+  // the rects by the window DPI and the canvas frame composites the single D2D gaussian
+  // blur of its own backdrop through each rounded rect before Present. CSS backdrop-filter
+  // cannot sample the D2D canvas under the WebView, so this list is the single source of
+  // truth for frosted glass. An empty list clears every rect (no blurred ghost).
+  // ---------------------------------------------------------------------------
+  function collectGlassRegions() {
+    const hidden = document.body.classList.contains('chrome-hidden');
+    const rects = [];
+    document.querySelectorAll('.glass-clear, .glass-regular').forEach(el => {
+      if (el.classList.contains('hidden')) return;
+      // chrome-hidden makes the top bar / docks / chevrons vanish at once: drop them from
+      // the list in the same turn so no blurred ghost stays behind on the canvas.
+      if (hidden && el.closest('.chrome')) return;
+      // display:none ancestors (welcome-wrap, closed modal, hidden docks) collapse
+      // getClientRects(); fixed-position chrome still reports a box here. This also drops
+      // the chevrons while a popover is open: body.popover-open hides .nav-btn via CSS.
+      if (el.getClientRects().length === 0) return;
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) < 0.05) return;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return;
+      // Pills use border-radius: 999px — the host clamps it to half of the shorter side.
+      const radius = parseFloat(style.borderTopLeftRadius) || 0;
+      rects.push({
+        x: +r.left.toFixed(2), y: +r.top.toFixed(2),
+        w: +r.width.toFixed(2), h: +r.height.toFixed(2),
+        r: +radius.toFixed(2)
+      });
+    });
+    // Report order == compositing order: the host draws each rect's blurred backdrop in
+    // this order, so a later surface (e.g. an open popover) lands on top of an earlier one.
+    // No reordering workaround is needed any more — every rect is blurred from the same
+    // single effect evaluation in the same frame (M1b-4 removed the DWM slot workarounds).
+    return rects;
+  }
+
+  let lastGlassPayload = '';
+  function reportGlassRegions() {
+    if (!uiStateReceived) return;
+    const rects = collectGlassRegions();
+    const payload = JSON.stringify(rects);
+    if (payload === lastGlassPayload) return;
+    lastGlassPayload = payload;
+    send({ type: 'glass_regions', rects });
+  }
+
+  // The chrome slides 6–8px back into place over 240ms when chrome-hidden is lifted (and
+  // buttons scale 1.07 on hover / 0.92 on press), so rects are sampled every frame for a
+  // short window instead of once at the start of the transition.
+  let glassTrackUntil = 0;
+  let glassTrackRaf = 0;
+  function trackGlass(ms) {
+    glassTrackUntil = Math.max(glassTrackUntil, performance.now() + (ms || 280));
+    if (glassTrackRaf) return;
+    const tick = () => {
+      reportGlassRegions();
+      if (performance.now() < glassTrackUntil) glassTrackRaf = requestAnimationFrame(tick);
+      else glassTrackRaf = 0;
+    };
+    glassTrackRaf = requestAnimationFrame(tick);
+  }
+
+  document.addEventListener('pointerover', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.glass-clear, .glass-regular')) trackGlass(180);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.glass-clear, .glass-regular')) trackGlass(200);
+  });
+  document.addEventListener('pointerup', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.glass-clear, .glass-regular')) trackGlass(200);
+  });
+
+  function wakeChrome() {
+    if (!hasImage) return;
+    const wasHidden = document.body.classList.contains('chrome-hidden');
+    document.body.classList.remove('chrome-hidden');
+    if (wasHidden) { requestAnimationFrame(reportHitRegions); trackGlass(300); }
+    clearTimeout(hideTimer);
+    if (editorMode === 'view' && autoHideEnabled && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen) {
+      hideTimer = setTimeout(() => {
+        if (hasImage && editorMode === 'view' && autoHideEnabled && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen) {
+          document.body.classList.add('chrome-hidden');
+          hideTooltip();
+          reportHitRegions();
+        }
+      }, 2400);
+    }
+  }
+
+  window.__glassview_dismiss_popovers = function() {
+    if (settingsOpen) toggleSettings(false);
+    if (updateCardOpen) toggleUpdateCard(false);
+    if (infoOpen) toggleInfo(false);
+    if (contextMenuOpen) hideContextMenu();
+    closeColorPicker();
+    commitIme();
+  };
+  window.__glassview_toggle_settings = function() { toggleSettings(); };
+
+  // P1-1 + P2-1: keyboard bridge for when the WebView owns keyboard focus (right after a
+  // dock button, context-menu entry or filmstrip tile was clicked). Canvas-focused presses
+  // arrive as native WM_KEYDOWN instead, so the two paths never fire together. Mirrors the
+  // native shortcut table so every shortcut keeps working after an in-WebView click: the
+  // Recycle Bin dialog is modal (Esc cancels, other keys are swallowed); Esc then dismisses
+  // the top popover (P2-5: color picker / context menu / EXIF info / settings / update card
+  // via dismissTopPopover, same order as the native handler) before falling through to
+  // crop/annotate/view.
+  window.addEventListener('keydown', (e) => {
+    const t = e.target;
+    const k = e.key;
+    if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable)) {
+      // P2-5: a focused settings control (e.g. a slider) still lets Esc dismiss the popover
+      // instead of being swallowed. The IME box and the color picker hex field own Esc
+      // themselves (cancel text / close the picker), so they keep their early return.
+      if (k !== 'Escape' || t.id === 'ime-input' || t.id === 'cp-hex') return;
+    }
+    const lower = k.length === 1 ? k.toLowerCase() : k;
+    // P2-3: the static-rasterization risk dialog is modal: Esc cancels, Ctrl combos are
+    // swallowed (no Save / Save-As / paste behind the question), everything else ignored.
+    if (staticSaveOpen) {
+      if (k === 'Escape') { e.preventDefault(); resolveStaticSave('cancel'); }
+      else if (e.ctrlKey || e.altKey || e.metaKey) e.preventDefault();
+      return;
+    }
+    if (e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (lower === 'v') { e.preventDefault(); send({ type: 'paste_image' }); }
+      else if (lower === 'c') { e.preventDefault(); send({ type: 'copy_image' }); }
+      else if (lower === 's') { e.preventDefault(); send({ type: e.shiftKey ? 'save_as' : 'save' }); }
+      else if (lower === 'z') { e.preventDefault(); send({ type: 'undo' }); }
+      else if (lower === 'y') { e.preventDefault(); send({ type: 'redo' }); }
+      else if (lower === 'o') { e.preventDefault(); send({ type: 'open_file' }); }
+      return;
+    }
+    if (e.altKey || e.metaKey) return;
+    if (recycleConfirmOpen) {
+      if (k === 'Escape') { e.preventDefault(); resolveRecycle(false); }
+      return;
+    }
+    if (k === 'Escape') {
+      e.preventDefault();
+      // P2-5: settings / update card join the layering here — before this, Esc with the
+      // settings panel focused fell through to `close` and shut the whole window.
+      if (dismissTopPopover()) return;
+      if (editorMode === 'crop') send({ type: 'cancel_crop' });
+      else if (editorMode === 'annotate') send({ type: 'set_mode', mode: 'view' });
+      else send({ type: 'close' });
+      return;
+    }
+    if (!hasImage) return;
+    if (editorMode === 'view') {
+      if (k === 'ArrowLeft') { e.preventDefault(); send({ type: 'prev' }); }
+      else if (k === 'ArrowRight') { e.preventDefault(); send({ type: 'next' }); }
+      else if (k === ' ') { e.preventDefault(); send({ type: 'toggle_anim' }); }
+      else if (k === '0') { e.preventDefault(); send({ type: 'zoom_fit' }); }
+      else if (k === '+' || k === '=') { e.preventDefault(); send({ type: 'zoom_in' }); }
+      else if (k === '-' || k === '_') { e.preventDefault(); send({ type: 'zoom_out' }); }
+      else if (lower === 'e') { e.preventDefault(); send({ type: 'set_mode', mode: 'annotate' }); }
+      else if (lower === 'c') { e.preventDefault(); send({ type: 'set_mode', mode: 'crop' }); }
+      else if (lower === 'r') { e.preventDefault(); send({ type: 'rotate_cw' }); }
+      else if (lower === 'i') { e.preventDefault(); send({ type: 'request_info' }); }
+      else if (lower === 't') { e.preventDefault(); send({ type: 'toggle_filmstrip' }); }
+      else if (k === 'Delete') { e.preventDefault(); send({ type: 'recycle_current' }); }
+      return;
+    }
+    if (k === '+' || k === '=') { e.preventDefault(); send({ type: 'zoom_in' }); if (editorMode === 'crop') return; }
+    else if (k === '-' || k === '_') { e.preventDefault(); send({ type: 'zoom_out' }); if (editorMode === 'crop') return; }
+    else if (k === '0') { e.preventDefault(); send({ type: 'zoom_fit' }); if (editorMode === 'crop') return; }
+    if (editorMode === 'annotate') {
+      if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); send({ type: 'delete_selected' }); }
+      else if (lower === 'e') { e.preventDefault(); send({ type: 'set_mode', mode: 'view' }); }
+      else if (lower === 'v') { e.preventDefault(); pickTool('select'); }
+      else if (lower === 'r') { e.preventDefault(); pickTool('box'); }
+      else if (lower === 'a') { e.preventDefault(); pickTool('arrow'); }
+      else if (lower === 'm') { e.preventDefault(); pickTool('mosaic'); }
+      else if (lower === 'p') { e.preventDefault(); pickTool('stroke'); }
+      else if (lower === 't') { e.preventDefault(); pickTool('text'); }
+      else if (lower === 'b') { e.preventDefault(); pickTool('callout'); }
+    }
+  });
+
+  window.__glassview_update = function(state) {
+    uiStateReceived = true;
+    hasImage = !!state.has_image;
+    editorMode = state.mode || 'view';
+    activeTool = state.tool || 'box';
+    textBgRgb = typeof state.text_bg_rgb === 'number' ? state.text_bg_rgb : -1;
+    autoHideEnabled = state.auto_hide_chrome !== false;
+    singleInstanceEnabled = !!state.single_instance;
+    autoUpdateEnabled = state.auto_check_updates !== false;
+    hasSelection = !!state.has_selection;
+    // P2-2: property bar state — selected item kind, current color, independent font size
+    // and callout badge radius (all computed by the host from the selection when there is one).
+    selectedKind = state.selected_kind || '';
+    currentColorRgb = (Number(state.color_rgb) || 0) & 0xFFFFFF;
+    fontSize = Math.max(20, Math.min(72, Math.round(Number(state.font_size) || 24)));
+    calloutRadius = Number(state.callout_radius) || 28;
+    if (!hasImage || editorMode !== 'annotate') closeColorPicker();
+    // P2-5: the EXIF overlay is a View-mode surface (`I` only works there); leaving View for
+    // Annotate / Crop dismisses it instead of leaving it floating over the editing canvas.
+    if (editorMode !== 'view' && infoOpen) toggleInfo(false);
+    bgPlate = (state.bg_plate === 'dark' || state.bg_plate === 'light') ? state.bg_plate : 'checker';
+    isClipboardImage = !!state.is_clipboard;
+    filmstripVisible = !!state.filmstrip_visible;
+
+    // P2-1: the info overlay describes one specific image — close it as soon as the image
+    // behind it changes (or disappears) instead of leaving stale EXIF on screen.
+    const imageKey = (state.file_name || '') + '|' + (state.folder_token || '');
+    if (infoOpen && (infoFor !== imageKey || !hasImage)) toggleInfo(false);
+
+    // P2-1: glass "移入回收站" confirmation — state driven, so Esc / Del / a second click
+    // can never bypass it. Any popover on screen gives way to the modal.
+    const recycleNow = !!state.recycle_confirm;
+    recycleConfirmOpen = recycleNow;
+    if (recycleNow) {
+      if (contextMenuOpen) hideContextMenu();
+      if (infoOpen) toggleInfo(false);
+      const name = state.file_name || '当前图片';
+      document.getElementById('recycle-desc').textContent =
+        '将「' + name + '」移入系统回收站，可随时从回收站还原。'
+        + (state.dirty ? ' 未保存的标注修改将一并放弃。' : '');
+      document.body.classList.remove('chrome-hidden');
+      clearTimeout(hideTimer);
+    }
+    document.getElementById('recycle-modal').classList.toggle('hidden', !recycleNow);
+    syncPopoverClass();
+
+    // P2-3: glass static-rasterization risk dialog — shown before Ctrl+S / 保存 on a
+    // multi-frame animation (GIF / animated WebP) or an SVG vector drawing. State driven
+    // and modal, like the Recycle Bin dialog: the host only answers via static_save_choice.
+    const staticSaveNow = !!state.static_save_confirm;
+    staticSaveOpen = staticSaveNow;
+    if (staticSaveNow) {
+      if (contextMenuOpen) hideContextMenu();
+      if (infoOpen) toggleInfo(false);
+      const name = state.file_name || '当前图片';
+      const kind = state.static_save_kind || '';
+      const frames = Number(state.static_save_frames) || 0;
+      const titleEl = document.getElementById('static-save-title');
+      const descEl = document.getElementById('static-save-desc');
+      if (kind === 'svg') {
+        titleEl.textContent = 'SVG 是矢量图';
+        descEl.textContent = '「' + name + '」是 SVG 矢量图，保存会将它栅格化为位图，原矢量结构不会保留。'
+          + '推荐另存为副本，原文件保持不动。';
+      } else if (state.static_save_overwrites) {
+        titleEl.textContent = '动图将被静态化';
+        descEl.textContent = '「' + name + '」是 ' + frames + ' 帧动图。选择「仍继续」会用当前画面覆盖原文件，'
+          + '动图将变成单帧静态图。推荐另存为副本，原动图保持不动。';
+      } else {
+        titleEl.textContent = '动图将被静态化';
+        descEl.textContent = '「' + name + '」是 ' + frames + ' 帧动图。保存只能输出单帧静态位图，动图无法保留。'
+          + '推荐另存为副本，原动图保持不动。';
+      }
+      document.body.classList.remove('chrome-hidden');
+      clearTimeout(hideTimer);
+    }
+    document.getElementById('static-save-modal').classList.toggle('hidden', !staticSaveNow);
+    syncPopoverClass();
+
+    if (state.app_version) document.getElementById('app-ver-label').textContent = '当前版本 v' + state.app_version;
+    const urlInp = document.getElementById('inp-update-url');
+    if (state.update_url && document.activeElement !== urlInp) urlInp.value = state.update_url;
+
+    document.body.classList.toggle('light', !!state.light_theme);
+    document.getElementById('btn-pin').classList.toggle('active', !!state.pinned);
+    document.getElementById('dirty-dot').classList.toggle('hidden', !state.dirty);
+    // P1-1: a clipboard image has no backing file yet — Ctrl+S / 保存 goes through Save-As,
+    // so relabel the annotate dock tooltip instead of promising an overwrite.
+    const btnSave = document.getElementById('btn-save');
+    if (btnSave) btnSave.setAttribute('data-tip', state.is_clipboard ? '另存为图片文件 (Ctrl+S)' : '覆盖原图保存 (Ctrl+S)');
+
+    // Maximize / restore glyph
+    const maxed = !!(state.is_maximized ?? state.maximized);
+    document.getElementById('icon-max-restore').classList.toggle('hidden', !maxed);
+    document.getElementById('icon-max').classList.toggle('hidden', maxed);
+
+    const slWin = document.getElementById('sl-win-op');
+    const slPill = document.getElementById('sl-pill-op');
+    const slBlur = document.getElementById('sl-blur');   // live in-canvas blur slider (true sigma 8..36px)
+    const winPct = Math.round((state.window_opacity ?? 0.78) * 100);
+    const pillPct = Math.round((state.pill_opacity ?? 0.85) * 100);
+    const blurPx = Math.round(state.blur_radius ?? 22);
+    if (slWin) { slWin.value = winPct; updateSliderTrack(slWin); }
+    if (slPill) { slPill.value = pillPct; updateSliderTrack(slPill); }
+    if (slBlur) { slBlur.value = blurPx; updateSliderTrack(slBlur); }
+    document.getElementById('val-win-op').textContent = winPct + '%';
+    document.getElementById('val-pill-op').textContent = pillPct + '%';
+    const valBlur = document.getElementById('val-blur');
+    if (valBlur) valBlur.textContent = blurPx + 'px';
+    // P2-3: JPEG export quality slider (60..=100, default 92) mirrors AppConfig.
+    const jpegQ = Math.max(60, Math.min(100, Math.round(Number(state.jpeg_quality) || 92)));
+    const slJq = document.getElementById('sl-jpeg-q');
+    if (slJq) { slJq.value = jpegQ; updateSliderTrack(slJq); }
+    const valJq = document.getElementById('val-jpeg-q');
+    if (valJq) valJq.textContent = jpegQ + '%';
+    document.documentElement.style.setProperty('--pill-alpha', (pillPct / 100).toFixed(3));
+
+    ['system', 'dark', 'light'].forEach(m => {
+      document.getElementById('thm-' + m).classList.toggle('active', state.theme_mode === m);
+    });
+    document.getElementById('sw-autohide').classList.toggle('on', autoHideEnabled);
+    document.getElementById('sw-single').classList.toggle('on', singleInstanceEnabled);
+    document.getElementById('sw-autoupdate').classList.toggle('on', autoUpdateEnabled);
+
+    document.getElementById('welcome-wrap').classList.toggle('hidden', hasImage);
+    document.getElementById('dock-view').classList.toggle('hidden', !(hasImage && editorMode === 'view'));
+    document.getElementById('dock-annotate').classList.toggle('hidden', !(hasImage && editorMode === 'annotate'));
+    document.getElementById('dock-crop').classList.toggle('hidden', !(hasImage && editorMode === 'crop'));
+    document.getElementById('nav-prev').classList.toggle('hidden', !(hasImage && editorMode === 'view' && state.folder_count > 1));
+    document.getElementById('nav-next').classList.toggle('hidden', !(hasImage && editorMode === 'view' && state.folder_count > 1));
+    // P2-1: the filmstrip only exists for a multi-image folder viewed as files.
+    syncFilmstrip(state);
+
+    // P2-2: preset swatches highlight on an exact 24-bit match; the rainbow-ring custom
+    // dot carries the live color (and highlights when the color is not one of the presets).
+    let presetMatch = false;
+    document.querySelectorAll('#prop-colors .color-dot[data-rgb]').forEach(d => {
+      const on = (parseInt(d.dataset.rgb, 10) & 0xFFFFFF) === currentColorRgb;
+      d.classList.toggle('active', on);
+      if (on) presetMatch = true;
+    });
+    const customDot = document.getElementById('color-custom');
+    if (customDot) {
+      customDot.classList.toggle('active', !presetMatch);
+      customDot.style.setProperty('--custom-color', rgbToHex(currentColorRgb));
+    }
+    syncColorPickerFromState(currentColorRgb);
+    document.querySelectorAll('[data-cs]').forEach(b => b.classList.toggle('active', parseInt(b.dataset.cs, 10) === Math.round(calloutRadius)));
+    syncFontSizeUi();
+    document.querySelectorAll('.bg-dot').forEach(d => d.classList.toggle('active', parseInt(d.dataset.bg, 10) === textBgRgb));
+    document.querySelectorAll('[data-w]').forEach(b => b.classList.toggle('active', parseInt(b.dataset.w, 10) === Math.round(state.stroke_width || 4)));
+    document.querySelectorAll('[data-shape]').forEach(b => b.classList.toggle('active', b.dataset.shape === state.box_shape));
+    document.querySelectorAll('[data-mosaic]').forEach(b => b.classList.toggle('active', b.dataset.mosaic === state.mosaic_mode));
+    document.querySelectorAll('[data-sv]').forEach(b => b.classList.toggle('active', b.dataset.sv === state.stroke_variant));
+    document.querySelectorAll('.crop-ratio').forEach(b => b.classList.toggle('active', b.dataset.aspect === state.crop_aspect));
+    document.getElementById('btn-undo').disabled = !state.can_undo;
+    document.getElementById('btn-redo').disabled = !state.can_redo;
+    document.getElementById('btn-del').disabled = !state.has_selection;
+    syncToolSubOptions();
+
+    const isAnim = !!state.is_animated;
+    document.getElementById('btn-anim').classList.toggle('hidden', !isAnim);
+    document.getElementById('anim-sep').classList.toggle('hidden', !isAnim);
+    document.getElementById('icon-anim-pause').classList.toggle('hidden', !state.anim_playing);
+    document.getElementById('icon-anim-play').classList.toggle('hidden', !!state.anim_playing);
+
+    if (state.codec_missing_uri) {
+      codecStoreUri = state.codec_missing_uri;
+      document.getElementById('codec-msg').textContent = state.codec_missing_msg || '系统缺少官方解码扩展';
+      document.getElementById('codec-banner').classList.remove('hidden');
+    } else if (hasImage) {
+      dismissCodec();
+    }
+
+    if (hasImage) {
+      document.getElementById('file-name').textContent = state.file_name || 'Untitled';
+      const fmtTag = document.getElementById('fmt-tag');
+      if (state.format_label) { fmtTag.textContent = state.format_label; fmtTag.classList.remove('hidden'); }
+      else fmtTag.classList.add('hidden');
+      document.getElementById('meta-sep').classList.remove('hidden');
+      const dim = document.getElementById('file-dim');
+      dim.classList.remove('hidden');
+      dim.textContent = `${state.width} × ${state.height}`;
+
+      // Page indicator: only meaningful inside a multi-image folder
+      const pageEl = document.getElementById('meta-page');
+      const sep2 = document.getElementById('meta-sep-2');
+      const pageIdx = Number(state.folder_index);
+      const pageCount = Number(state.folder_count);
+      const showPage = pageCount > 1 && isFinite(pageIdx) && pageIdx >= 1;
+      if (showPage) { pageEl.textContent = `${pageIdx} / ${pageCount}`; pageEl.classList.remove('hidden'); }
+      else pageEl.classList.add('hidden');
+      sep2.classList.toggle('hidden', !showPage);
+
+      // File size on disk
+      const sizeEl = document.getElementById('meta-size');
+      const sep3 = document.getElementById('meta-sep-3');
+      const sizeTxt = formatSize(state.file_size);
+      if (sizeTxt) { sizeEl.textContent = sizeTxt; sizeEl.classList.remove('hidden'); }
+      else sizeEl.classList.add('hidden');
+      sep3.classList.toggle('hidden', !sizeTxt);
+
+      document.getElementById('zoom-readout').textContent = `${Math.round(state.zoom * 100)}%`;
+
+      if (editorMode !== 'view' || !autoHideEnabled || infoOpen || recycleConfirmOpen || staticSaveOpen) {
+        document.body.classList.remove('chrome-hidden');
+        clearTimeout(hideTimer);
+      } else {
+        wakeChrome();
+      }
+    } else {
+      document.body.classList.remove('chrome-hidden');
+      document.getElementById('file-name').textContent = '琉璃看图';
+      document.getElementById('fmt-tag').classList.add('hidden');
+      document.getElementById('meta-sep').classList.add('hidden');
+      document.getElementById('file-dim').classList.add('hidden');
+      document.getElementById('meta-page').classList.add('hidden');
+      document.getElementById('meta-sep-2').classList.add('hidden');
+      document.getElementById('meta-size').classList.add('hidden');
+      document.getElementById('meta-sep-3').classList.add('hidden');
+    }
+
+    if (state.toast) showToast(state.toast);
+    requestAnimationFrame(reportHitRegions);
+  };
+
+  // Custom Apple-style Frosted Micro-Tooltip Engine
+  const tipEl = document.getElementById('glass-tooltip');
+  let tipTarget = null;
+  function showTooltip(el) {
+    const text = el.getAttribute('data-tip');
+    if (!text) return hideTooltip();
+    tipTarget = el;
+    tipEl.textContent = text;
+    const r = el.getBoundingClientRect();
+    const pos = el.getAttribute('data-pos') || 'top';
+    // Measure the real tooltip box (content just changed) so clamping is exact.
+    const tipW = tipEl.offsetWidth || 0;
+    const tipH = tipEl.offsetHeight || 26;
+    const half = tipW / 2;
+    let cx;
+    let top;
+    if (pos === 'right') {
+      cx = r.right + 12 + half;         // tooltip toward the canvas interior
+      top = r.top + r.height / 2 - tipH / 2;
+    } else if (pos === 'left') {
+      cx = r.left - 12 - half;
+      top = r.top + r.height / 2 - tipH / 2;
+    } else if (pos === 'bottom') {
+      cx = r.left + r.width / 2;
+      top = r.bottom + 8;
+    } else {
+      cx = r.left + r.width / 2;
+      top = r.top - tipH - 8;
+    }
+    // Never let the tooltip get clipped by the window edges
+    cx = Math.max(half + 10, Math.min(window.innerWidth - half - 10, cx));
+    top = Math.max(8, Math.min(window.innerHeight - tipH - 8, top));
+    tipEl.style.left = cx + 'px';
+    tipEl.style.top = top + 'px';
+    tipEl.classList.add('show');
+  }
+  function hideTooltip() {
+    tipTarget = null;
+    tipEl.classList.remove('show');
+  }
+
+  document.addEventListener('pointermove', (e) => {
+    wakeChrome();
+    hoveringUi = !!e.target.closest('.hit-region');
+    const tipped = e.target.closest('[data-tip]');
+    if (tipped !== tipTarget) {
+      if (tipped) showTooltip(tipped);
+      else hideTooltip();
+    }
+    const chromeHidden = document.body.classList.contains('chrome-hidden');
+    document.querySelectorAll('.lensing').forEach(el => {
+      // Perf guard: skip hidden nodes before touching layout. `offsetParent` is null for
+      // display:none, but also for fixed-position chrome (popovers, docks), so probe with
+      // getClientRects() instead — it only collapses for genuinely hidden nodes.
+      if (el.classList.contains('hidden') || el.getClientRects().length === 0) return;
+      if (chromeHidden && el.closest('.chrome')) return;
+      const r = el.getBoundingClientRect();
+      const near = e.clientX >= r.left - 32 && e.clientX <= r.right + 32 && e.clientY >= r.top - 32 && e.clientY <= r.bottom + 32;
+      if (near) {
+        el.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+        el.style.setProperty('--my', (e.clientY - r.top) + 'px');
+        el.style.setProperty('--glint-o', '1');
+      } else {
+        el.style.setProperty('--glint-o', '0');
+      }
+    });
+  });
+
+  window.addEventListener('resize', () => { hideTooltip(); requestAnimationFrame(reportHitRegions); });
+
+  // Drag & drop affordance. A depth counter absorbs the dragenter/dragleave churn that
+  // fires when the pointer crosses child elements, so the overlay never flickers.
+  function isFileDrag(e) {
+    const dt = e.dataTransfer;
+    if (!dt || !dt.types) return false;
+    for (let i = 0; i < dt.types.length; i++) {
+      if (dt.types[i] === 'Files') return true;
+    }
+    return false;
+  }
+  function setDropOverlay(show) {
+    const ov = document.getElementById('drop-overlay');
+    if (ov) ov.classList.toggle('show', !!show);
+    trackGlass(220);
+  }
+  // Bridge hook: in WebView2 visual hosting DOM drag events never fire, so the host's
+  // OLE drop target reports file-hover state through this entry point instead.
+  window.__glassview_set_drag_over = function (active) {
+    dragDepth = active ? Math.max(1, dragDepth) : 0;
+    setDropOverlay(!!active);
+  };
+  window.addEventListener('dragenter', (e) => {
+    if (!isFileDrag(e)) return;
+    dragDepth++;
+    setDropOverlay(true);
+  });
+  window.addEventListener('dragover', (e) => {
+    if (!isFileDrag(e)) return;
+    if (dragDepth < 1) dragDepth = 1;
+    setDropOverlay(true);
+  });
+  window.addEventListener('dragleave', (e) => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) setDropOverlay(false);
+  });
+  window.addEventListener('drop', () => {
+    dragDepth = 0;
+    setDropOverlay(false);
+  });
+  window.addEventListener('dragend', () => {
+    dragDepth = 0;
+    setDropOverlay(false);
+  });
+
+  window.addEventListener('DOMContentLoaded', () => {
+    ['sl-win-op','sl-pill-op','sl-blur'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) updateSliderTrack(el);
+    });
+    syncBgPlate();
+    syncAnnotateProps();
+    send({ type: 'ui_ready' });
+    // Fallback only: normally the first __glassview_update triggers the first report (see
+    // uiStateReceived). If the host never pushes state, still publish the default layout.
+    setTimeout(() => { if (!uiStateReceived) reportHitRegions(); }, 1500);
+    // A late web-font swap can change the content-sized pill widths; re-report once it lands
+    // (the uiStateReceived gate keeps this silent until the real state is on screen).
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => reportGlassRegions());
+  });
+</script>
+</body>
+</html>

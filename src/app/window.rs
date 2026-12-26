@@ -1,0 +1,4469 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::Instant;
+
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN, COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP,
+    COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE, COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN,
+    COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP, COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL,
+    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON,
+    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE,
+};
+use windows::core::{implement, s, w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, STGMEDIUM,
+    TYMED_HGLOBAL,
+};
+use windows::Win32::System::Ole::{
+    IDropTarget, IDropTarget_Impl, OleInitialize, OleUninitialize, RegisterDragDrop,
+    ReleaseStgMedium, RevokeDragDrop, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
+    MDT_EFFECTIVE_DPI, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
+    VK_LEFT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_SPACE,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, FileOpenDialog, FileSaveDialog, IFileOpenDialog,
+    IFileSaveDialog, ShellExecuteW, HDROP, SIGDN_FILESYSPATH,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
+    GetMessageW,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
+    PostMessageW,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
+    IDC_ARROW, MSG, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXFRAME, SM_CYFRAME, SWP_FRAMECHANGED,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SIZE_MAXIMIZED, SIZE_RESTORED, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_ACCEPTFILES, WS_EX_NOREDIRECTIONBITMAP,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+};
+
+use crate::app::config::{
+    AppConfig, BgPlate, ThemeMode, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
+};
+use crate::app::folder_nav::{self, FolderNav};
+use crate::app::single_instance;
+use crate::decode::exif::{self, ImageExif};
+use crate::decode::thumbs;
+use crate::decode::{self, DecodeError, DecodedAsset, DecodedFrame, StaticRasterRisk};
+use crate::editor::document::{
+    snap_font_size, AnnotationDocument, AnnotationItem, AnnotationKind, CropAspect, EditorMode,
+    HandleKind, PointF, RectF, StrokeVariant, ToolKind, ToolStyle, CALLOUT_SIZE_PRESETS,
+};
+use crate::io::clipboard::{self, ClipboardError, ClipboardImage, CLIPBOARD_IMAGE_NAME};
+use crate::io::export;
+use crate::io::recycle;
+use crate::render::annotations::text_pad;
+use crate::render::device::{DeviceLossKind, Renderer, ViewTransform};
+use crate::render::glass::{scale_glass_rects_css, GlassRect};
+use crate::updater::manifest::{is_newer_version, UpdateManifest};
+use crate::updater::{self, APP_VERSION};
+use crate::webview::host::{escape_js_string, UiAction, WebViewHost};
+
+const WM_APP_DECODE_DONE: u32 = WM_APP + 1;
+const WM_APP_FOLDER_SCANNED: u32 = WM_APP + 2;
+const WM_APP_MOUNT_WEBVIEW: u32 = WM_APP + 3;
+const WM_APP_PRELOAD_DONE: u32 = WM_APP + 4;
+const WM_APP_SVG_RERASTER_DONE: u32 = WM_APP + 5;
+const WM_APP_EXTERNAL_OPEN: u32 = WM_APP + 6;
+const WM_APP_UPDATE_EVENT: u32 = WM_APP + 7;
+const WM_APP_GRACEFUL_SHUTDOWN: u32 = WM_APP + 8;
+/// Posted by the OLE drop target: WPARAM(1) = files hover the window, WPARAM(0) = hover ended.
+const WM_APP_DRAG_OVER: u32 = WM_APP + 9;
+/// Posted by the OLE drop target on drop: LPARAM = boxed `PathBuf` of the first dropped file.
+const WM_APP_DROP_PATH: u32 = WM_APP + 10;
+/// P2-1: a filmstrip thumbnail finished decoding on a worker thread (see `thumb_rx`).
+const WM_APP_THUMBS_DONE: u32 = WM_APP + 11;
+
+const ANIM_TIMER_ID: usize = 1001;
+const SVG_DEBOUNCE_TIMER_ID: usize = 1002;
+const UPDATE_DELAY_TIMER_ID: usize = 1003;
+/// P1-2: retries building a renderer after a device loss when even the WARP rebuild failed
+/// (e.g. the graphics stack is mid-restart). Fires every 800 ms until a renderer is back.
+const RENDER_RETRY_TIMER_ID: usize = 1004;
+const RENDER_RETRY_INTERVAL_MS: u32 = 800;
+const MAX_CACHE_ITEMS: usize = 5;
+const MAX_CACHE_BYTES: usize = 160 * 1024 * 1024;
+/// P2-1: filmstrip thumbnail LRU capacity (keyed by file path).
+const MAX_THUMB_CACHE: usize = 120;
+/// P2-1: upper bound on the thumbnails a single `filmstrip_thumbs` request may decode.
+const MAX_THUMB_BATCH: usize = 24;
+
+struct DecodeResultMsg {
+    gen_id: u64,
+    path: PathBuf,
+    result: Result<DecodedAsset, DecodeError>,
+}
+
+struct PreloadResultMsg {
+    path: PathBuf,
+    asset: DecodedAsset,
+}
+
+struct SvgRerasterMsg {
+    gen_id: u64,
+    scale: f32,
+    frame: DecodedFrame,
+}
+
+/// P2-1: one filmstrip thumbnail produced on a worker thread. `token` is the folder the
+/// request belonged to — a result that arrives after the user navigated elsewhere is
+/// dropped instead of painting a foreign thumbnail into the strip.
+struct ThumbResultMsg {
+    token: String,
+    index: usize,
+    path: PathBuf,
+    uri: Option<String>,
+}
+
+/// OLE drop target for file drags.
+///
+/// WebView2 runs in visual (composition) hosting here, so it never receives OS drag
+/// messages itself and `WM_DROPFILES` only fires at drop time. Registering this target
+/// gives us DragEnter / DragLeave as well, which drives the dashed "松开以打开图片"
+/// overlay in `ui/index.html` via `__glassview_set_drag_over`.
+#[implement(IDropTarget)]
+struct FileDropTarget {
+    hwnd: HWND,
+}
+
+fn hdrop_format() -> FORMATETC {
+    FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    }
+}
+
+fn data_object_has_files(data: &IDataObject) -> bool {
+    unsafe { data.QueryGetData(&hdrop_format()).is_ok() }
+}
+
+fn extract_dropped_path(data: &IDataObject) -> Option<PathBuf> {
+    unsafe {
+        let mut medium: STGMEDIUM = data.GetData(&hdrop_format()).ok()?;
+        let hdrop = HDROP(medium.u.hGlobal.0);
+        // P1-1: dynamic-length buffer (no 1024-char cap) shared with WM_DROPFILES / CF_HDROP.
+        let out = clipboard::hdrop_paths(hdrop).into_iter().next();
+        ReleaseStgMedium(&mut medium);
+        out
+    }
+}
+
+impl IDropTarget_Impl for FileDropTarget_Impl {
+    fn DragEnter(
+        &self,
+        pdataobj: Option<&IDataObject>,
+        _grfkeystate: MODIFIERKEYS_FLAGS,
+        _pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        let ok = pdataobj.map(data_object_has_files).unwrap_or(false);
+        unsafe {
+            *pdweffect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+            if ok {
+                let _ = PostMessageW(self.hwnd, WM_APP_DRAG_OVER, WPARAM(1), LPARAM(0));
+            }
+        }
+        Ok(())
+    }
+
+    fn DragOver(
+        &self,
+        _grfkeystate: MODIFIERKEYS_FLAGS,
+        _pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            *pdweffect = DROPEFFECT_COPY;
+        }
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        unsafe {
+            let _ = PostMessageW(self.hwnd, WM_APP_DRAG_OVER, WPARAM(0), LPARAM(0));
+        }
+        Ok(())
+    }
+
+    fn Drop(
+        &self,
+        pdataobj: Option<&IDataObject>,
+        _grfkeystate: MODIFIERKEYS_FLAGS,
+        _pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            *pdweffect = DROPEFFECT_COPY;
+            let _ = PostMessageW(self.hwnd, WM_APP_DRAG_OVER, WPARAM(0), LPARAM(0));
+        }
+        if let Some(obj) = pdataobj {
+            if let Some(path) = extract_dropped_path(obj) {
+                let raw = Box::into_raw(Box::new(path));
+                unsafe {
+                    let _ = PostMessageW(
+                        self.hwnd,
+                        WM_APP_DROP_PATH,
+                        WPARAM(0),
+                        LPARAM(raw as isize),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+enum CanvasDrag {
+    None,
+    Pan,
+    DrawNew { start: PointF },
+    MoveItem { id: u64, last: PointF },
+    DragHandle { id: u64, handle: HandleKind },
+    CropMove { last: PointF },
+    CropResize { corner: u8 },
+    CropNew { start: PointF },
+}
+
+#[derive(Clone)]
+enum PendingNav {
+    Close,
+    OpenPath(PathBuf, bool),
+    StepFolder(isize),
+    ApplyUpdate(PathBuf),
+    /// P1-1: image (or file list) read from the clipboard by Ctrl+V.
+    PasteClipboard(Box<ClipboardImage>),
+}
+
+enum UpdateEvent {
+    CheckDone {
+        silent: bool,
+        result: Result<UpdateManifest, String>,
+    },
+    Progress {
+        pct: u32,
+        text: String,
+    },
+    ReadyToInstall(PathBuf),
+    Failed(String),
+}
+
+struct AppState {
+    hwnd: HWND,
+    startup_instant: Instant,
+    bench_mode: bool,
+    first_frame_reported: bool,
+    config: AppConfig,
+    /// P1-2: `None` only while a lost GPU device is being rebuilt (see `render_now` /
+    /// `rebuild_renderer`); the retry timer keeps trying until a fresh renderer is back.
+    renderer: Option<Renderer>,
+    /// P1-2: how many times the renderer was rebuilt after a device loss (diagnostics).
+    renderer_recoveries: u32,
+    /// P1-2: true while `RENDER_RETRY_TIMER_ID` is armed.
+    renderer_retry_armed: bool,
+    webview: Rc<RefCell<WebViewHost>>,
+    view: ViewTransform,
+    current_path: Option<PathBuf>,
+    current_asset: Option<DecodedAsset>,
+    current_frame_idx: usize,
+    anim_playing: bool,
+    folder_nav: FolderNav,
+    preload_cache: HashMap<PathBuf, DecodedAsset>,
+    preload_order: Vec<PathBuf>,
+    decode_gen: Arc<AtomicU64>,
+    decode_tx: Sender<DecodeResultMsg>,
+    decode_rx: Receiver<DecodeResultMsg>,
+    preload_tx: Sender<PreloadResultMsg>,
+    preload_rx: Receiver<PreloadResultMsg>,
+    svg_tx: Sender<SvgRerasterMsg>,
+    svg_rx: Receiver<SvgRerasterMsg>,
+    folder_tx: Sender<FolderNav>,
+    folder_rx: Receiver<FolderNav>,
+    external_rx: Receiver<Option<PathBuf>>,
+    update_tx: Sender<UpdateEvent>,
+    update_rx: Receiver<UpdateEvent>,
+    available_update: Option<UpdateManifest>,
+    update_busy: bool,
+    pinned: bool,
+    ui_mouse_captured: bool,
+    last_mouse: POINT,
+    webview_mounted: bool,
+    codec_missing: Option<(String, String)>,
+    // Phase 3 Vector Editor State
+    mode: EditorMode,
+    tool: ToolKind,
+    style: ToolStyle,
+    doc: AnnotationDocument,
+    draft_item: Option<AnnotationItem>,
+    crop_draft: Option<RectF>,
+    crop_aspect: CropAspect,
+    canvas_drag: CanvasDrag,
+    pending_text_pos: Option<PointF>,
+    ime_active: bool,
+    pending_nav: Option<PendingNav>,
+    /// M1b-4: latest glass surface rects reported by the UI, in CSS pixels. Kept so a DPI
+    /// change (WM_DPICHANGED) can re-scale them without waiting for the WebView to re-report.
+    glass_regions_css: Vec<GlassRect>,
+    /// The same rects converted to physical client pixels and last pushed to the renderer;
+    /// used to skip redundant renders when a UI update reports an unchanged layout.
+    glass_rects_phys: Vec<GlassRect>,
+    /// Kept alive for the window's lifetime: the registered OLE drop target (file drag hover).
+    drop_target: Option<IDropTarget>,
+    /// P2-1: filmstrip thumbnails already decoded, keyed by path (`data:image/png;base64,…`),
+    /// plus the LRU order used to evict past `MAX_THUMB_CACHE` entries.
+    thumb_cache: HashMap<PathBuf, String>,
+    thumb_order: Vec<PathBuf>,
+    /// Paths whose thumbnail is being decoded on a worker thread right now.
+    thumb_pending: HashMap<PathBuf, ()>,
+    thumb_tx: Sender<ThumbResultMsg>,
+    thumb_rx: Receiver<ThumbResultMsg>,
+    /// P2-1: true while the canvas context menu is on screen, so Esc / wheel / a click
+    /// dismiss the menu instead of reaching the app's own Esc (close window) shortcut.
+    context_menu_open: bool,
+    /// P2-5: mirrored from the WebView (`popover_state`): true while a dismissible popover
+    /// is on screen — EXIF info overlay, settings panel, update card, custom color picker
+    /// or the canvas context menu. The native Esc handler closes that popover through the
+    /// UI and returns, so `I` / `Ctrl+,` followed by Esc never closes the whole window.
+    popover_open: bool,
+    /// P2-1: file waiting for the glass "移入回收站" confirmation dialog (None = no dialog).
+    /// The path is pinned so the confirm always recycles exactly the file the dialog named.
+    pending_recycle: Option<PathBuf>,
+    /// P2-3: static-rasterization risk dialog waiting for an answer (animated GIF / animated
+    /// WebP / SVG save). While set the dialog is modal: only `StaticSaveChoice` gets through.
+    pending_static_save: Option<StaticRasterRisk>,
+    /// P2-3: navigation parked behind the unsaved-changes modal's "保存并继续". It survives
+    /// the static-rasterization dialog so choosing 仍继续 / 另存为副本 there still closes or
+    /// switches once the save really succeeded; a cancelled/failed save drops it.
+    after_save_nav: Option<PendingNav>,
+}
+
+impl AppState {
+    fn effective_light_theme(&self) -> bool {
+        match self.config.theme_mode {
+            ThemeMode::Light => true,
+            ThemeMode::Dark => false,
+            ThemeMode::System => is_windows_light_theme(),
+        }
+    }
+
+    fn current_frame(&self) -> Option<&DecodedFrame> {
+        let asset = self.current_asset.as_ref()?;
+        let idx = self.current_frame_idx.min(asset.frames.len().saturating_sub(1));
+        asset.frames.get(idx)
+    }
+
+    fn render_now(&mut self) {
+        // P1-2: a lost GPU device (DXGI_ERROR_DEVICE_REMOVED / RESET / D2DERR_RECREATE_TARGET)
+        // surfaces as `Some(kind)` from render(). The dead renderer is dropped, a fresh one is
+        // built (hardware → WARP cascade), the WebView2 visual and the current image are
+        // re-bound, and the frame the user asked for is drawn right away — no black window.
+        // If the rebuild itself fails (graphics stack still restarting), stop here and let the
+        // retry timer keep trying in the background.
+        for attempt in 0..3 {
+            if self.renderer.is_none() {
+                self.arm_renderer_retry();
+                return;
+            }
+            let frame_clone = self.current_frame().cloned();
+            let loss = {
+                let renderer = self.renderer.as_mut().expect("renderer checked above");
+                renderer.render(
+                    &mut self.view,
+                    &self.doc,
+                    self.mode,
+                    self.draft_item.as_ref(),
+                    self.crop_draft,
+                    frame_clone.as_ref(),
+                )
+            };
+            match loss {
+                None => {
+                    self.kill_renderer_retry();
+                    return;
+                }
+                Some(kind) => {
+                    if attempt == 2 || !self.rebuild_renderer(kind) {
+                        self.arm_renderer_retry();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// P1-2: uploads a frame to the GPU. When the upload is what noticed the dead device
+    /// (CreateBitmap → D2DERR_RECREATE_TARGET / DXGI_ERROR_DEVICE_REMOVED), the renderer is
+    /// rebuilt once and the upload retried on the fresh device, so the image still lands.
+    fn upload_frame_recovering(&mut self, frame: &DecodedFrame) -> Result<(), String> {
+        let first = match self.renderer.as_mut() {
+            Some(renderer) => renderer.upload_frame(frame),
+            None => return Err("renderer unavailable".to_string()),
+        };
+        match first {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let loss = self
+                    .renderer
+                    .as_mut()
+                    .and_then(|renderer| renderer.take_pending_device_loss());
+                match loss {
+                    Some(kind) => {
+                        if !self.rebuild_renderer(kind) {
+                            self.arm_renderer_retry();
+                            return Err(err);
+                        }
+                        match self.renderer.as_mut() {
+                            Some(renderer) => renderer.upload_frame(frame),
+                            None => Err(err),
+                        }
+                    }
+                    None => Err(err),
+                }
+            }
+        }
+    }
+
+    /// P1-2: rebuilds the whole GPU stack after a device loss and re-binds everything that
+    /// referenced the dead device: the composition tree (and with it the WebView2 overlay's
+    /// visual target), the glass rects / DPI scale and the current image. The dead renderer
+    /// is dropped first because DirectComposition allows a single target per HWND and the old
+    /// target must be released before the new device can compose the same window.
+    fn rebuild_renderer(&mut self, kind: DeviceLossKind) -> bool {
+        let started = Instant::now();
+        if self.renderer.is_some() {
+            eprintln!(
+                "[GlassView] render device lost ({}): rebuilding renderer",
+                kind.label()
+            );
+        }
+        self.renderer = None;
+        let light = self.effective_light_theme();
+        let rebuilt = Renderer::new(
+            self.hwnd,
+            light,
+            self.config.window_opacity,
+            self.config.blur_radius as f32,
+        );
+        let mut renderer = match rebuilt {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                eprintln!("[GlassView] renderer rebuild failed: {err}");
+                return false;
+            }
+        };
+        renderer.bg_plate = self.config.bg_plate;
+        let dpi_scale = self.webview.borrow().dpi_scale();
+        let _ = renderer.set_glass_dpi_scale(dpi_scale);
+        let _ = renderer.set_glass_rects(&self.glass_rects_phys);
+        if let Some(frame) = self.current_frame().cloned() {
+            if let Err(err) = renderer.upload_frame(&frame) {
+                eprintln!("[GlassView] re-uploading the current image failed: {err}");
+            }
+        }
+        let backend = renderer.backend();
+        let visual = renderer.webview_visual.clone();
+        self.renderer = Some(renderer);
+        // The WebView2 composition controller pointed at the dead device's visual tree; bind
+        // it to the rebuilt tree so the toolbar keeps painting over the canvas.
+        self.webview.borrow().set_root_visual(&visual);
+        if !self.webview_mounted {
+            // A rebuild before the overlay ever mounted: let the normal mount path run on
+            // the fresh renderer instead of leaving the window without its toolbar.
+            unsafe {
+                let _ = PostMessageW(self.hwnd, WM_APP_MOUNT_WEBVIEW, WPARAM(0), LPARAM(0));
+            }
+        }
+        self.renderer_recoveries = self.renderer_recoveries.saturating_add(1);
+        eprintln!(
+            "[GlassView] renderer rebuilt in {}ms (backend={}, recovery #{})",
+            started.elapsed().as_millis(),
+            backend.label(),
+            self.renderer_recoveries
+        );
+        true
+    }
+
+    fn arm_renderer_retry(&mut self) {
+        if !self.renderer_retry_armed {
+            self.renderer_retry_armed = true;
+            unsafe {
+                let _ = SetTimer(self.hwnd, RENDER_RETRY_TIMER_ID, RENDER_RETRY_INTERVAL_MS, None);
+            }
+        }
+    }
+
+    fn kill_renderer_retry(&mut self) {
+        if self.renderer_retry_armed {
+            self.renderer_retry_armed = false;
+            unsafe {
+                let _ = KillTimer(self.hwnd, RENDER_RETRY_TIMER_ID);
+            }
+        }
+    }
+
+    fn guard_dirty_or_run(&mut self, nav: PendingNav) {
+        if self.doc.dirty {
+            self.pending_nav = Some(nav);
+            self.webview
+                .borrow_mut()
+                .exec_script("if(window.__glassview_show_unsaved)window.__glassview_show_unsaved(true);");
+        } else {
+            self.execute_nav(nav);
+        }
+    }
+
+    fn execute_nav(&mut self, nav: PendingNav) {
+        match nav {
+            PendingNav::Close => unsafe {
+                self.doc.dirty = false;
+                let _ = DestroyWindow(self.hwnd);
+            },
+            PendingNav::OpenPath(p, scan) => {
+                self.doc.reset();
+                self.mode = EditorMode::View;
+                self.crop_draft = None;
+                self.draft_item = None;
+                self.request_open_path(p, scan);
+            }
+            PendingNav::StepFolder(delta) => {
+                if let Some(p) = self.folder_nav.step(delta) {
+                    self.doc.reset();
+                    self.mode = EditorMode::View;
+                    self.crop_draft = None;
+                    self.draft_item = None;
+                    self.request_open_path(p, false);
+                }
+            }
+            PendingNav::ApplyUpdate(installer_path) => {
+                match updater::apply::launch_silent_overwrite(
+                    &installer_path,
+                    self.current_path.as_deref(),
+                ) {
+                    Ok(()) => unsafe {
+                        self.doc.dirty = false;
+                        let _ = DestroyWindow(self.hwnd);
+                    },
+                    Err(e) => {
+                        self.update_busy = false;
+                        self.push_update_ui(false, 0, "", Some(&e), false);
+                    }
+                }
+            }
+            PendingNav::PasteClipboard(img) => {
+                let ClipboardImage { asset, source_path } = *img;
+                if let Some(path) = source_path {
+                    // Files copied in Explorer (CF_HDROP) open exactly like a dropped file.
+                    self.doc.reset();
+                    self.mode = EditorMode::View;
+                    self.crop_draft = None;
+                    self.draft_item = None;
+                    self.request_open_path(path, true);
+                } else {
+                    self.apply_clipboard_image(asset);
+                }
+            }
+        }
+    }
+
+    fn push_update_ui(
+        &self,
+        busy: bool,
+        progress: u32,
+        status_text: &str,
+        toast: Option<&str>,
+        open_card: bool,
+    ) {
+        let (avail, ver, notes, size_mb) = match &self.available_update {
+            Some(m) => (
+                true,
+                m.version.as_str(),
+                m.notes.as_str(),
+                if m.size_bytes > 0 {
+                    format!("{:.1}", m.size_bytes as f64 / (1024.0 * 1024.0))
+                } else {
+                    String::new()
+                },
+            ),
+            None => (false, "", "", String::new()),
+        };
+        let toast_js = match toast {
+            Some(t) => format!("\"{}\"", escape_js_string(t)),
+            None => "null".to_string(),
+        };
+        let script = format!(
+            "if(window.__glassview_update_status){{window.__glassview_update_status({{available:{},version:\"{}\",notes:\"{}\",size_mb:\"{}\",busy:{},progress:{},status_text:\"{}\",open_card:{},toast:{}}});}}",
+            avail,
+            escape_js_string(ver),
+            escape_js_string(notes),
+            size_mb,
+            busy,
+            progress,
+            escape_js_string(status_text),
+            open_card,
+            toast_js
+        );
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    fn trigger_check_update(&mut self, silent: bool) {
+        if self.update_busy {
+            return;
+        }
+        let url = self.config.update_manifest_url.clone();
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            if !silent {
+                self.push_ui_state(Some("更新清单地址需以 https:// 开头"));
+            }
+            return;
+        }
+        if !silent {
+            self.push_ui_state(Some("正在检查更新..."));
+        }
+        let tx = self.update_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let result = updater::winhttp::fetch_text(&url, 6000)
+                .and_then(|raw| UpdateManifest::parse_json(&raw));
+            let _ = tx.send(UpdateEvent::CheckDone { silent, result });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_UPDATE_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn trigger_install_update(&mut self) {
+        if self.update_busy {
+            return;
+        }
+        let Some(manifest) = self.available_update.clone() else {
+            return;
+        };
+        self.update_busy = true;
+        self.push_update_ui(true, 2, "正在连接更新服务器...", None, true);
+
+        let tx = self.update_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let notify = || unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_UPDATE_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            };
+
+            let dst = std::env::temp_dir()
+                .join("GlassViewUpdate")
+                .join(format!("GlassViewSetup-{}-x64.exe", manifest.version));
+
+            let mut last_err = String::from("无可用下载地址");
+            let mut downloaded = false;
+            for (idx, url) in manifest.all_download_urls().iter().enumerate() {
+                if idx > 0 {
+                    let _ = tx.send(UpdateEvent::Progress {
+                        pct: 5,
+                        text: format!("主源失败，正在切换镜像源 #{idx}..."),
+                    });
+                    notify();
+                }
+                let mut last_pct = 0u32;
+                let tx_p = tx.clone();
+                let res = updater::winhttp::download_file(url, &dst, |done, total| {
+                    let denom = if total > 0 { total } else { manifest.size_bytes };
+                    let pct = if denom > 0 {
+                        ((done * 90) / denom).min(90) as u32
+                    } else {
+                        50
+                    };
+                    if pct >= last_pct + 3 || pct == 90 {
+                        last_pct = pct;
+                        let _ = tx_p.send(UpdateEvent::Progress {
+                            pct,
+                            text: format!(
+                                "正在下载更新包 {:.1} MB...",
+                                done as f64 / (1024.0 * 1024.0)
+                            ),
+                        });
+                        notify();
+                    }
+                });
+                match res {
+                    Ok(_) => {
+                        downloaded = true;
+                        break;
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+
+            if !downloaded {
+                let _ = std::fs::remove_file(&dst);
+                let _ = tx.send(UpdateEvent::Failed(format!("下载失败: {last_err}")));
+                notify();
+                return;
+            }
+
+            let _ = tx.send(UpdateEvent::Progress {
+                pct: 94,
+                text: "正在通过 BCrypt 校验 SHA-256 完整性...".to_string(),
+            });
+            notify();
+
+            match updater::verify::sha256_file(&dst) {
+                Ok(actual) if actual == manifest.sha256 => {
+                    let _ = tx.send(UpdateEvent::Progress {
+                        pct: 100,
+                        text: "校验通过，即将静默覆盖重启...".to_string(),
+                    });
+                    let _ = tx.send(UpdateEvent::ReadyToInstall(dst));
+                }
+                Ok(actual) => {
+                    let _ = std::fs::remove_file(&dst);
+                    let _ = tx.send(UpdateEvent::Failed(format!(
+                        "SHA-256 校验不匹配（已删除受损安装包，期望 {}... 实际 {}...）",
+                        &manifest.sha256.chars().take(8).collect::<String>(),
+                        &actual.chars().take(8).collect::<String>()
+                    )));
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&dst);
+                    let _ = tx.send(UpdateEvent::Failed(format!("哈希校验失败: {e}")));
+                }
+            }
+            notify();
+        });
+    }
+
+    fn process_update_event(&mut self, ev: UpdateEvent) {
+        match ev {
+            UpdateEvent::CheckDone { silent, result } => match result {
+                Ok(manifest) => {
+                    if is_newer_version(APP_VERSION, &manifest.version) {
+                        self.available_update = Some(manifest);
+                        self.push_update_ui(false, 0, "", None, !silent);
+                    } else if !silent {
+                        self.push_ui_state(Some(&format!("当前已是最新版本 (v{APP_VERSION})")));
+                    }
+                }
+                Err(e) => {
+                    if !silent {
+                        self.push_ui_state(Some(&format!("检查更新失败: {e}")));
+                    }
+                }
+            },
+            UpdateEvent::Progress { pct, text } => {
+                self.push_update_ui(true, pct, &text, None, false);
+            }
+            UpdateEvent::ReadyToInstall(installer_path) => {
+                self.update_busy = false;
+                self.guard_dirty_or_run(PendingNav::ApplyUpdate(installer_path));
+            }
+            UpdateEvent::Failed(msg) => {
+                self.update_busy = false;
+                self.push_update_ui(false, 0, "", Some(&msg), false);
+            }
+        }
+    }
+
+    fn request_open_path(&mut self, path: PathBuf, scan_folder: bool) {
+        self.codec_missing = None;
+        // P2-3: a new picture supersedes any pending static-rasterization dialog.
+        self.pending_static_save = None;
+        let gen_id = self.decode_gen.fetch_add(1, Ordering::SeqCst) + 1;
+
+        if let Some(cached) = self.preload_cache.get(&path).cloned() {
+            let mut fast = cached;
+            fast.decode_ms = 0;
+            self.apply_decoded(DecodeResultMsg {
+                gen_id,
+                path: path.clone(),
+                result: Ok(fast),
+            });
+            if scan_folder {
+                self.spawn_folder_scan(path);
+            } else {
+                self.trigger_adjacent_preload();
+            }
+            return;
+        }
+
+        let tx = self.decode_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        let path_clone = path.clone();
+
+        std::thread::spawn(move || {
+            let result = decode::decode_image(&path_clone);
+            let _ = tx.send(DecodeResultMsg {
+                gen_id,
+                path: path_clone,
+                result,
+            });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_DECODE_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+
+        if scan_folder {
+            self.spawn_folder_scan(path);
+        }
+    }
+
+    fn spawn_folder_scan(&self, path: PathBuf) {
+        let ftx = self.folder_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let nav = FolderNav::scan_for(&path);
+            let _ = ftx.send(nav);
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_FOLDER_SCANNED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn trigger_adjacent_preload(&self) {
+        let neighbors = self.folder_nav.adjacent_paths();
+        let hwnd_raw = self.hwnd.0 as isize;
+        for p in neighbors {
+            if self.preload_cache.contains_key(&p) {
+                continue;
+            }
+            let tx = self.preload_tx.clone();
+            std::thread::spawn(move || {
+                if let Ok(asset) = decode::decode_image(&p) {
+                    if asset.approx_bytes() <= MAX_CACHE_BYTES / 2 {
+                        let _ = tx.send(PreloadResultMsg { path: p, asset });
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(hwnd_raw as *mut _),
+                                WM_APP_PRELOAD_DONE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    fn insert_cache(&mut self, path: PathBuf, asset: DecodedAsset) {
+        if asset.approx_bytes() > MAX_CACHE_BYTES / 2 {
+            return;
+        }
+        if !self.preload_cache.contains_key(&path) {
+            self.preload_order.push(path.clone());
+        }
+        self.preload_cache.insert(path, asset);
+        while self.preload_order.len() > MAX_CACHE_ITEMS
+            || self.cache_total_bytes() > MAX_CACHE_BYTES
+        {
+            if let Some(oldest) = self.preload_order.first().cloned() {
+                self.preload_order.remove(0);
+                if self.current_path.as_ref() != Some(&oldest) {
+                    self.preload_cache.remove(&oldest);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn cache_total_bytes(&self) -> usize {
+        self.preload_cache.values().map(|a| a.approx_bytes()).sum()
+    }
+
+    // -----------------------------------------------------------------------------------
+    // P2-1: filmstrip thumbnails, info overlay, Recycle Bin & canvas context menu
+    // -----------------------------------------------------------------------------------
+
+    /// Identity of the folder the filmstrip currently shows: its directory path (empty for
+    /// a clipboard image or the welcome screen). Pushed to the UI as `folder_token` and
+    /// stamped on every thumbnail response, so a batch that was decoded while the user
+    /// navigated away is ignored instead of painting into the new folder's strip.
+    fn folder_token(&self) -> String {
+        self.current_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|dir| dir.to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+
+    /// P2-1: JSON for the `I` info overlay — the file card plus whatever EXIF the file
+    /// carries. Runs on the UI thread, so it only reads metadata (never decodes pixels).
+    fn info_json(&self) -> String {
+        let has_image = self.current_asset.is_some();
+        let file_name = match self.current_path.as_ref() {
+            Some(p) => p.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            None if has_image => CLIPBOARD_IMAGE_NAME,
+            None => "",
+        };
+        let path = self
+            .current_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let (width, height, decode_ms, format) = self
+            .current_asset
+            .as_ref()
+            .map(|a| {
+                (
+                    a.width,
+                    a.height,
+                    a.decode_ms,
+                    a.format_label.as_str().to_string(),
+                )
+            })
+            .unwrap_or((0, 0, 0, String::new()));
+        // A clipboard image has no file behind it: no EXIF, no path, no size on disk.
+        let exif = match self.current_path.as_deref() {
+            Some(p) => exif::read_image_exif(p),
+            None => ImageExif::default(),
+        };
+        // No embedded ICC profile means the decoder treats the pixels as sRGB.
+        let color_space = exif
+            .color_space
+            .clone()
+            .unwrap_or_else(|| "sRGB（默认）".to_string());
+        format!(
+            "{{\"has_image\":{},\"file_name\":\"{}\",\"path\":\"{}\",\"folder_token\":\"{}\",\"width\":{},\"height\":{},\"file_size\":{},\"format\":\"{}\",\"color_space\":\"{}\",\"decode_ms\":{},\"is_clipboard\":{},\"exif\":{}}}",
+            has_image,
+            escape_js_string(file_name),
+            escape_js_string(&path),
+            escape_js_string(&self.folder_token()),
+            width,
+            height,
+            self.current_file_size(),
+            escape_js_string(&format),
+            escape_js_string(&color_space),
+            decode_ms,
+            has_image && self.current_path.is_none(),
+            exif.to_json()
+        )
+    }
+
+    /// P2-1: answers a `request_info` by handing the JSON to the overlay. The UI toggles
+    /// the panel, so pressing `I` twice closes it again.
+    fn push_info_to_ui(&mut self) {
+        let json = self.info_json();
+        let script = format!(
+            "if(window.__glassview_info)window.__glassview_info({json});"
+        );
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    /// P2-1: starts the background decode for the filmstrip tiles the UI can see. The
+    /// request window is re-derived from the folder size (`thumbs::clamp_thumb_window`),
+    /// cached / in-flight paths are skipped, and everything past that happens on a worker
+    /// thread — the UI thread never decodes a thumbnail.
+    fn spawn_thumb_batch(&mut self, start: usize, count: usize) {
+        let total = self.folder_nav.files.len();
+        let (start, count) = thumbs::clamp_thumb_window(start, count, total, MAX_THUMB_BATCH);
+        if count == 0 {
+            return;
+        }
+        let token = self.folder_token();
+        let mut jobs: Vec<(usize, PathBuf)> = Vec::new();
+        for index in start..start + count {
+            let Some(path) = self.folder_nav.files.get(index).cloned() else {
+                continue;
+            };
+            if self.thumb_cache.contains_key(&path) || self.thumb_pending.contains_key(&path) {
+                continue;
+            }
+            self.thumb_pending.insert(path.clone(), ());
+            jobs.push((index, path));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let tx = self.thumb_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            for (index, path) in jobs {
+                let uri = thumbs::render_thumb_png(&path, thumbs::THUMB_MAX_SIDE)
+                    .ok()
+                    .map(|png| format!("data:image/png;base64,{}", thumbs::base64_encode(&png)));
+                let _ = tx.send(ThumbResultMsg {
+                    token: token.clone(),
+                    index,
+                    path,
+                    uri,
+                });
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_APP_THUMBS_DONE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+    }
+
+    /// P2-1: drains finished thumbnails and hands them to the strip in one script call.
+    /// Results tagged with a folder the user already left are dropped.
+    fn drain_thumb_results(&mut self) {
+        let token = self.folder_token();
+        let mut items: Vec<(usize, String)> = Vec::new();
+        while let Ok(msg) = self.thumb_rx.try_recv() {
+            self.thumb_pending.remove(&msg.path);
+            if msg.token != token {
+                continue;
+            }
+            let Some(uri) = msg.uri else {
+                continue;
+            };
+            self.insert_thumb_cache(msg.path, uri.clone());
+            items.push((msg.index, uri));
+        }
+        if items.is_empty() {
+            return;
+        }
+        let token_js = escape_js_string(&token);
+        let entries: Vec<String> = items
+            .iter()
+            .map(|(index, uri)| {
+                format!("{{\"index\":{index},\"uri\":\"{uri}\",\"token\":\"{token_js}\"}}")
+            })
+            .collect();
+        let script = format!(
+            "if(window.__glassview_thumbs)window.__glassview_thumbs([{}]);",
+            entries.join(",")
+        );
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    /// P2-1: inserts a thumbnail into the path-keyed LRU (`MAX_THUMB_CACHE` entries).
+    fn insert_thumb_cache(&mut self, path: PathBuf, uri: String) {
+        if !self.thumb_cache.contains_key(&path) {
+            self.thumb_order.push(path.clone());
+        }
+        self.thumb_cache.insert(path, uri);
+        while self.thumb_order.len() > MAX_THUMB_CACHE {
+            let oldest = self.thumb_order.remove(0);
+            self.thumb_cache.remove(&oldest);
+        }
+    }
+
+    /// P2-1: `Del` / 移入回收站 entry. Only a real file open in View mode qualifies (see
+    /// `can_recycle_current`: a clipboard image has no path, Annotate keeps Del for the
+    /// selected annotation, an IME box or unsaved-changes dialog owns the keyboard). The
+    /// file is NOT touched here: the glass confirmation dialog opens first and only
+    /// `confirm_recycle` ever calls the shell.
+    fn request_recycle_current(&mut self) {
+        if self.pending_recycle.is_some() {
+            return;
+        }
+        if !can_recycle_current(
+            self.mode,
+            self.current_path.is_some(),
+            self.ime_active,
+            self.pending_nav.is_some(),
+        ) {
+            return;
+        }
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        self.pending_recycle = Some(path);
+        self.context_menu_open = false;
+        self.push_ui_state(None);
+    }
+
+    fn cancel_recycle(&mut self) {
+        if self.pending_recycle.take().is_some() {
+            self.push_ui_state(None);
+        }
+    }
+
+    /// P2-1: the user confirmed the glass dialog: move the pinned file to the system
+    /// Recycle Bin (FOF_ALLOWUNDO — never a permanent delete, see `io::recycle`), drop it
+    /// from the folder list and open the neighbour that slid into its slot. An emptied
+    /// folder returns to the welcome screen; the next image decodes on its worker thread.
+    fn confirm_recycle(&mut self) {
+        let Some(path) = self.pending_recycle.take() else {
+            return;
+        };
+        // The pinned path must still be the picture on screen; otherwise just close the dialog.
+        if self.current_path.as_ref() != Some(&path) {
+            self.push_ui_state(None);
+            return;
+        }
+        if let Err(err) = recycle::move_to_recycle_bin(self.hwnd, &path) {
+            self.push_ui_state(Some(&format!("移入回收站失败: {err}")));
+            return;
+        }
+        self.preload_cache.remove(&path);
+        self.thumb_cache.remove(&path);
+        self.thumb_order.retain(|p| p != &path);
+        self.thumb_pending.remove(&path);
+
+        // The folder scan may not have landed yet: read the directory now so the neighbour
+        // is still found instead of falling back to the welcome card.
+        let next = if self.folder_nav.files.is_empty() {
+            self.folder_nav = FolderNav::scan_for(&path);
+            self.folder_nav.index = 0;
+            self.folder_nav.files.first().cloned()
+        } else {
+            match folder_nav::next_after_delete(&mut self.folder_nav.files, &path) {
+                Some(index) => {
+                    self.folder_nav.index = index;
+                    self.folder_nav.files.get(index).cloned()
+                }
+                None => None,
+            }
+        };
+        match next {
+            Some(next) => {
+                self.doc.reset();
+                self.mode = EditorMode::View;
+                self.crop_draft = None;
+                self.draft_item = None;
+                self.request_open_path(next, false);
+            }
+            None => self.show_welcome(),
+        }
+        self.push_ui_state(Some("已移入回收站"));
+    }
+
+    /// P2-1: back to the welcome card once the last image of a folder is gone.
+    fn show_welcome(&mut self) {
+        self.stop_anim_timer();
+        // Invalidate any decode still in flight so it cannot reopen a picture behind the
+        // welcome card.
+        self.decode_gen.fetch_add(1, Ordering::SeqCst);
+        self.current_asset = None;
+        self.current_path = None;
+        self.current_frame_idx = 0;
+        self.anim_playing = false;
+        self.folder_nav = FolderNav::empty();
+        self.doc.reset();
+        self.mode = EditorMode::View;
+        self.draft_item = None;
+        self.crop_draft = None;
+        self.canvas_drag = CanvasDrag::None;
+        self.view = ViewTransform::default();
+        self.context_menu_open = false;
+        self.pending_static_save = None;
+        // P2-5: drop the uploaded GPU frame too — clearing only `current_asset` left the
+        // just-deleted picture painted behind the welcome card on the next render.
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.clear_image();
+        }
+        self.render_now();
+    }
+
+    fn stop_anim_timer(&self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
+        }
+    }
+
+    fn schedule_anim_tick(&self) {
+        if !self.anim_playing || self.mode != EditorMode::View {
+            self.stop_anim_timer();
+            return;
+        }
+        if let Some(asset) = &self.current_asset {
+            if asset.is_animated() {
+                let delay = asset.frames[self.current_frame_idx].delay_ms.clamp(16, 5000);
+                unsafe {
+                    let _ = SetTimer(self.hwnd, ANIM_TIMER_ID, delay, None);
+                }
+            } else {
+                self.stop_anim_timer();
+            }
+        }
+    }
+
+    fn advance_anim_frame(&mut self) {
+        let Some(asset) = &self.current_asset else {
+            self.stop_anim_timer();
+            return;
+        };
+        if !asset.is_animated() || !self.anim_playing || self.mode != EditorMode::View {
+            self.stop_anim_timer();
+            return;
+        }
+        self.current_frame_idx = (self.current_frame_idx + 1) % asset.frames.len();
+        let frame = asset.frames[self.current_frame_idx].clone();
+        if self.upload_frame_recovering(&frame).is_ok() {
+            self.render_now();
+        }
+        self.schedule_anim_tick();
+    }
+
+    fn schedule_svg_reraster_check(&self) {
+        if self.mode != EditorMode::View {
+            return;
+        }
+        if let Some(asset) = &self.current_asset {
+            if asset.svg_tree.is_some() {
+                unsafe {
+                    let _ = SetTimer(self.hwnd, SVG_DEBOUNCE_TIMER_ID, 90, None);
+                }
+            }
+        }
+    }
+
+    fn maybe_spawn_svg_reraster(&self) {
+        let Some(asset) = &self.current_asset else {
+            return;
+        };
+        let Some(tree) = asset.svg_tree.clone() else {
+            return;
+        };
+        let desired_scale = (asset.svg_raster_scale * self.view.zoom).clamp(0.5, 16.0);
+        let ratio = desired_scale / asset.svg_raster_scale.max(0.01);
+        if (0.75..=1.25).contains(&ratio) {
+            return;
+        }
+        let gen_id = self.decode_gen.load(Ordering::SeqCst);
+        let tx = self.svg_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            if let Ok(frame) = decode::svg::rasterize_svg_tree(&tree, desired_scale) {
+                let _ = tx.send(SvgRerasterMsg {
+                    gen_id,
+                    scale: desired_scale,
+                    frame,
+                });
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_APP_SVG_RERASTER_DONE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+    }
+
+    fn apply_decoded(&mut self, msg: DecodeResultMsg) {
+        if msg.gen_id != self.decode_gen.load(Ordering::SeqCst) {
+            return;
+        }
+        self.stop_anim_timer();
+
+        match msg.result {
+            Ok(asset) => {
+                self.codec_missing = None;
+                let is_first_image = self.current_asset.is_none();
+                if is_first_image {
+                    self.fit_window_to_image(asset.width, asset.height);
+                }
+                if self.upload_frame_recovering(asset.primary_frame()).is_ok() {
+                    self.view = ViewTransform::default();
+                    self.doc.reset();
+                    self.mode = EditorMode::View;
+                    self.crop_draft = None;
+                    self.draft_item = None;
+                    self.current_frame_idx = 0;
+                    self.anim_playing = asset.is_animated();
+                    self.current_path = Some(msg.path.clone());
+                    self.insert_cache(msg.path, asset.clone());
+                    self.current_asset = Some(asset);
+                    self.render_now();
+                    self.schedule_anim_tick();
+
+                    self.report_first_frame();
+                    self.push_ui_state(None);
+                    self.trigger_adjacent_preload();
+                }
+            }
+            Err(DecodeError::MissingSystemCodec {
+                format, store_uri, ..
+            }) => {
+                let text = format!("系统尚未安装 {format} 官方解码扩展");
+                self.codec_missing = Some((text, store_uri));
+                self.push_ui_state(None);
+            }
+            Err(DecodeError::Failed(err)) => {
+                self.push_ui_state(Some(&format!("无法打开图片: {err}")));
+            }
+        }
+    }
+
+    /// Bench log + deferred WebView mount, run once when the first image (file or clipboard
+    /// paste) reaches the canvas.
+    fn report_first_frame(&mut self) {
+        if self.first_frame_reported {
+            return;
+        }
+        self.first_frame_reported = true;
+        let elapsed = self.startup_instant.elapsed().as_millis();
+        if self.bench_mode {
+            println!(
+                "[GlassView Bench] First frame presented in {} ms (decode: {} ms)",
+                elapsed,
+                self.current_asset.as_ref().map(|i| i.decode_ms).unwrap_or(0)
+            );
+        }
+        if !self.webview_mounted {
+            unsafe {
+                let _ = PostMessageW(self.hwnd, WM_APP_MOUNT_WEBVIEW, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    /// P1-1: shows an image that only exists in memory (read from the clipboard). It has no
+    /// backing file (current_path stays None), so the meta pill shows the clipboard name, the
+    /// folder navigation is cleared, and perform_save routes Ctrl+S to the Save-As dialog.
+    /// When the paste happens while annotating, the new picture opens straight in Annotate
+    /// mode with a clean document so the user can start marking it up immediately.
+    fn apply_clipboard_image(&mut self, asset: DecodedAsset) {
+        self.stop_anim_timer();
+        self.codec_missing = None;
+        // P2-3: a pasted picture supersedes any pending static-rasterization dialog.
+        self.pending_static_save = None;
+        // Invalidate any in-flight file decode so a slow background decode can't overwrite
+        // the freshly pasted picture when it lands.
+        self.decode_gen.fetch_add(1, Ordering::SeqCst);
+        let keep_annotate = self.mode == EditorMode::Annotate && self.current_asset.is_some();
+        if self.current_asset.is_none() {
+            self.fit_window_to_image(asset.width, asset.height);
+        }
+        if self.upload_frame_recovering(asset.primary_frame()).is_err() {
+            self.push_ui_state(Some("粘贴失败: 无法将图片上传到画布"));
+            return;
+        }
+        self.view = ViewTransform::default();
+        self.doc.reset();
+        self.mode = if keep_annotate {
+            EditorMode::Annotate
+        } else {
+            EditorMode::View
+        };
+        self.crop_draft = None;
+        self.draft_item = None;
+        self.canvas_drag = CanvasDrag::None;
+        self.current_frame_idx = 0;
+        self.anim_playing = false;
+        self.current_path = None;
+        self.folder_nav = FolderNav::empty();
+        self.current_asset = Some(asset);
+        self.render_now();
+        self.report_first_frame();
+        self.push_ui_state(Some(if keep_annotate {
+            "已粘贴剪贴板图片，可直接标注"
+        } else {
+            "已粘贴剪贴板图片"
+        }));
+    }
+
+    /// P1-1: Ctrl+V entry point (native WM_KEYDOWN and the WebView's own keydown bridge).
+    /// An empty / non-image clipboard only raises a light toast and leaves the current
+    /// picture untouched; a real image goes through the unsaved-changes guard first.
+    fn paste_from_clipboard(&mut self) {
+        match clipboard::paste_image_from_clipboard(self.hwnd) {
+            Ok(img) => self.guard_dirty_or_run(PendingNav::PasteClipboard(Box::new(img))),
+            Err(ClipboardError::Empty) => self.push_ui_state(Some("剪贴板中没有图片")),
+            Err(ClipboardError::Failed(e)) => self.push_ui_state(Some(&format!("粘贴失败: {e}"))),
+        }
+    }
+
+    fn fit_window_to_image(&mut self, img_w: u32, img_h: u32) {
+        unsafe {
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                return;
+            }
+            // P1-1: size against the monitor the window is actually on, using its effective
+            // DPI (one image pixel = one 96-DPI logical pixel) and its work area.
+            let mut dpi_x = 96u32;
+            let mut dpi_y = 96u32;
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_err()
+                || dpi_x == 0
+            {
+                dpi_x = GetDpiForWindow(self.hwnd);
+            }
+            let work = mi.rcWork;
+            let (x, y, win_w, win_h) = fit_window_rect(
+                img_w,
+                img_h,
+                (work.left, work.top, work.right, work.bottom),
+                dpi_x,
+            );
+            let _ = SetWindowPos(self.hwnd, None, x, y, win_w, win_h, SWP_NOZORDER);
+            if let Some(renderer) = self.renderer.as_mut() {
+                let _ = renderer.resize(win_w as u32, win_h as u32);
+            }
+            self.webview.borrow().resize(win_w, win_h);
+        }
+    }
+
+    fn push_ui_state(&self, toast: Option<&str>) {
+        let has_image = self.current_asset.is_some();
+        let file_name = match self.current_path.as_ref() {
+            Some(p) => p.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            // P1-1: an image pasted from the clipboard has no file behind it yet.
+            None if has_image => CLIPBOARD_IMAGE_NAME,
+            None => "",
+        };
+        let is_clipboard = has_image && self.current_path.is_none();
+        let (w, h, decode_ms, fmt_label, is_anim) = self
+            .current_asset
+            .as_ref()
+            .map(|a| {
+                (
+                    a.width,
+                    a.height,
+                    a.decode_ms,
+                    a.format_label.as_str(),
+                    a.is_animated(),
+                )
+            })
+            .unwrap_or((0, 0, 0, "", false));
+
+        let toast_js = match toast {
+            Some(t) => format!("\"{}\"", escape_js_string(t)),
+            None => "null".to_string(),
+        };
+        let (codec_msg_js, codec_uri_js) = match &self.codec_missing {
+            Some((m, u)) => (
+                format!("\"{}\"", escape_js_string(m)),
+                format!("\"{}\"", escape_js_string(u)),
+            ),
+            None => ("null".to_string(), "null".to_string()),
+        };
+
+        // P2-2: while an annotation is selected the property bar reflects THAT item's
+        // properties (color / stroke / font size / badge size / shape …) instead of the
+        // tool defaults, so the swatches, the font-size stepper and the callout size chips
+        // highlight what the user is actually editing.
+        let mut ui_color = self.style.color_rgb;
+        let mut ui_stroke = self.style.stroke_width;
+        let mut ui_box_shape = self.style.box_shape;
+        let mut ui_mosaic_mode = self.style.mosaic_mode;
+        let mut ui_stroke_variant = self.style.stroke_variant;
+        let mut ui_font_size = self.style.font_size;
+        let mut ui_text_bg = self.style.text_bg_rgb;
+        let mut ui_callout_radius = self.style.callout_radius;
+        let mut selected_kind = "";
+        if let Some(sel) = self.doc.selected_id {
+            if let Some(item) = self.doc.items.iter().find(|i| i.id == sel) {
+                match &item.kind {
+                    AnnotationKind::RectBox {
+                        shape,
+                        color_rgb,
+                        stroke_width,
+                        ..
+                    } => {
+                        selected_kind = "box";
+                        ui_box_shape = *shape;
+                        ui_color = *color_rgb;
+                        ui_stroke = *stroke_width;
+                    }
+                    AnnotationKind::Arrow {
+                        color_rgb,
+                        stroke_width,
+                        ..
+                    } => {
+                        selected_kind = "arrow";
+                        ui_color = *color_rgb;
+                        ui_stroke = *stroke_width;
+                    }
+                    AnnotationKind::Mosaic { mode, .. } => {
+                        selected_kind = "mosaic";
+                        ui_mosaic_mode = *mode;
+                    }
+                    AnnotationKind::Stroke {
+                        color_rgb,
+                        stroke_width,
+                        highlighter,
+                        ..
+                    } => {
+                        selected_kind = "stroke";
+                        ui_color = *color_rgb;
+                        ui_stroke = *stroke_width;
+                        ui_stroke_variant = if *highlighter {
+                            StrokeVariant::Highlighter
+                        } else {
+                            StrokeVariant::Freehand
+                        };
+                    }
+                    AnnotationKind::Text {
+                        color_rgb,
+                        font_size,
+                        bg_rgb,
+                        ..
+                    } => {
+                        selected_kind = "text";
+                        ui_color = *color_rgb;
+                        ui_font_size = *font_size;
+                        ui_text_bg = *bg_rgb;
+                    }
+                    AnnotationKind::Callout {
+                        color_rgb, radius, ..
+                    } => {
+                        selected_kind = "callout";
+                        ui_color = *color_rgb;
+                        ui_callout_radius = *radius;
+                    }
+                }
+            }
+        }
+        let text_bg_js: i64 = ui_text_bg.map(|c| c as i64).unwrap_or(-1);
+        let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
+        let folder_index = self.folder_index_1based();
+        let file_size = self.current_file_size();
+        let script = format!(
+            "if(window.__glassview_update){{window.__glassview_update({{has_image:{},file_name:\"{}\",format_label:\"{}\",width:{},height:{},decode_ms:{},zoom:{:.4},folder_count:{},folder_index:{},file_size:{},is_clipboard:{},maximized:{},is_maximized:{},light_theme:{},theme_mode:\"{}\",bg_plate:\"{}\",window_opacity:{:.3},pill_opacity:{:.3},blur_radius:{},auto_hide_chrome:{},single_instance:{},auto_check_updates:{},app_version:\"{}\",update_url:\"{}\",pinned:{},is_animated:{},anim_playing:{},mode:\"{}\",tool:\"{}\",color_rgb:{},stroke_width:{:.1},box_shape:\"{}\",mosaic_mode:\"{}\",stroke_variant:\"{}\",text_bg_rgb:{},font_size:{:.1},callout_radius:{:.1},selected_kind:\"{}\",crop_aspect:\"{}\",dirty:{},can_undo:{},can_redo:{},has_selection:{},codec_missing_msg:{},codec_missing_uri:{},filmstrip_visible:{},folder_token:\"{}\",recycle_confirm:{},jpeg_quality:{},static_save_confirm:{},static_save_kind:\"{}\",static_save_frames:{},static_save_overwrites:{},toast:{}}});}}",
+            has_image,
+            escape_js_string(file_name),
+            escape_js_string(fmt_label),
+            w,
+            h,
+            decode_ms,
+            self.view.zoom,
+            self.folder_nav.files.len(),
+            folder_index,
+            file_size,
+            is_clipboard,
+            maximized,
+            maximized,
+            self.effective_light_theme(),
+            self.config.theme_mode.as_str(),
+            self.config.bg_plate.as_str(),
+            self.config.window_opacity,
+            self.config.pill_opacity,
+            self.config.blur_radius,
+            self.config.auto_hide_chrome,
+            self.config.single_instance,
+            self.config.auto_check_updates,
+            APP_VERSION,
+            escape_js_string(&self.config.update_manifest_url),
+            self.pinned,
+            is_anim,
+            self.anim_playing,
+            self.mode.as_str(),
+            self.tool.as_str(),
+            ui_color,
+            ui_stroke,
+            ui_box_shape.as_str(),
+            ui_mosaic_mode.as_str(),
+            ui_stroke_variant.as_str(),
+            text_bg_js,
+            ui_font_size,
+            ui_callout_radius,
+            selected_kind,
+            self.crop_aspect.as_str(),
+            self.doc.dirty,
+            self.doc.can_undo(),
+            self.doc.can_redo(),
+            self.doc.selected_id.is_some(),
+            codec_msg_js,
+            codec_uri_js,
+            self.config.filmstrip_visible,
+            escape_js_string(&self.folder_token()),
+            self.pending_recycle.is_some(),
+            self.config.jpeg_quality,
+            self.pending_static_save.is_some(),
+            self.pending_static_save.map(|k| k.as_str()).unwrap_or(""),
+            self.current_asset.as_ref().map(|a| a.frames.len()).unwrap_or(0),
+            self.current_path
+                .as_deref()
+                .map(export::is_direct_writable_format)
+                .unwrap_or(false),
+            toast_js
+        );
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    /// 1-based position of the currently open file inside its folder (0 when unknown).
+    fn folder_index_1based(&self) -> usize {
+        match self.current_path.as_deref() {
+            Some(p) => folder_nav::index_of(&self.folder_nav.files, p).map_or(0, |i| i + 1),
+            None => 0,
+        }
+    }
+
+    /// Size in bytes of the currently open file (0 when unknown).
+    fn current_file_size(&self) -> u64 {
+        file_size_of(self.current_path.as_deref())
+    }
+
+    fn apply_visual_settings(&mut self) {
+        let light = self.effective_light_theme();
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.light_theme = light;
+            renderer.bg_plate = self.config.bg_plate;
+            renderer.window_opacity = self.config.window_opacity;
+            // "恢复默认" resets blur_radius back to 22: push it into the compositor blur too,
+            // otherwise the sigma would stay at whatever the slider last set.
+            let _ = renderer.set_glass_blur_px(self.config.blur_radius as f32);
+        }
+        // P1-2: re-pick the backdrop material for the new theme (Win11 DWM acrylic → Win10
+        // legacy acrylic tint → semi-transparent solid), then redraw.
+        let _ = apply_window_backdrop(self.hwnd, light);
+        self.render_now();
+    }
+
+    /// M1b-4: mirrors the UI's visible glass surfaces (CSS px) into the in-canvas D2D glass
+    /// compositor. The CSS rects are scaled by the window DPI factor to physical client
+    /// pixels, then pushed to the renderer, which composites the blur for those rects from
+    /// each frame's own backdrop — no compositor effect, no settle pass, no slot bookkeeping.
+    /// An empty list (chrome hidden / every popover closed) clears every glass rect, so no
+    /// blurred ghost stays on the canvas. When the scaled set differs from the last one, a
+    /// frame is rendered right away so the change lands in the same turn.
+    fn apply_glass_regions(&mut self) {
+        let dpi_scale = self.webview.borrow().dpi_scale();
+        let rects = scale_glass_rects_css(&self.glass_regions_css, dpi_scale);
+        if rects == self.glass_rects_phys {
+            return;
+        }
+        self.glass_rects_phys = rects.clone();
+        if let Some(renderer) = self.renderer.as_mut() {
+            let _ = renderer.set_glass_rects(&rects);
+        }
+        self.render_now();
+    }
+
+    fn zoom_by(&mut self, factor: f32, anchor: Option<(f32, f32)>) {
+        if self.current_asset.is_none() {
+            return;
+        }
+        let old_zoom = self.view.zoom;
+        let new_zoom = (old_zoom * factor).clamp(0.05, 16.0);
+        self.view.fit_mode = false;
+
+        if let Some((ax, ay)) = anchor {
+            let mut rc = RECT::default();
+            unsafe {
+                let _ = GetClientRect(self.hwnd, &mut rc);
+            }
+            let cx = (rc.right - rc.left) as f32 * 0.5;
+            let cy = (rc.bottom - rc.top) as f32 * 0.5;
+            let ratio = new_zoom / old_zoom;
+            self.view.pan_x = (ax - cx) - ((ax - cx) - self.view.pan_x) * ratio;
+            self.view.pan_y = (ay - cy) - ((ay - cy) - self.view.pan_y) * ratio;
+        }
+
+        self.view.zoom = new_zoom;
+        self.render_now();
+        self.schedule_svg_reraster_check();
+        self.push_ui_state(None);
+    }
+
+    fn toggle_fit_actual(&mut self) {
+        if self.current_asset.is_none() {
+            return;
+        }
+        if self.view.fit_mode {
+            self.view.fit_mode = false;
+            self.view.zoom = 1.0;
+            self.view.pan_x = 0.0;
+            self.view.pan_y = 0.0;
+        } else {
+            self.view.fit_mode = true;
+        }
+        self.render_now();
+        self.schedule_svg_reraster_check();
+        self.push_ui_state(None);
+    }
+
+    fn enter_mode(&mut self, next: EditorMode) {
+        if self.current_asset.is_none() {
+            return;
+        }
+        self.mode = next;
+        self.draft_item = None;
+        self.canvas_drag = CanvasDrag::None;
+        if next == EditorMode::Crop {
+            self.stop_anim_timer();
+            let (iw, ih) = self
+                .current_asset
+                .as_ref()
+                .map(|a| (a.width as f32, a.height as f32))
+                .unwrap_or((100.0, 100.0));
+            self.crop_draft = Some(self.doc.crop.unwrap_or(RectF {
+                x: iw * 0.1,
+                y: ih * 0.1,
+                w: iw * 0.8,
+                h: ih * 0.8,
+            }));
+            self.view.fit_mode = true;
+        } else {
+            self.crop_draft = None;
+            if next == EditorMode::View {
+                self.doc.selected_id = None;
+                self.schedule_anim_tick();
+            } else {
+                self.stop_anim_timer();
+            }
+        }
+        self.render_now();
+        self.push_ui_state(None);
+    }
+
+    fn open_ime_at(
+        &mut self,
+        img_pt: PointF,
+        existing: Option<(u64, String, u32, f32, Option<u32>)>,
+    ) {
+        let Some(screen) = self
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer.image_to_screen(img_pt, &self.view, &self.doc, self.mode))
+        else {
+            return;
+        };
+        let dpi = self.webview.borrow().dpi_scale();
+        let css_x = screen.x / dpi;
+        let css_y = screen.y / dpi;
+
+        let (edit_id, text, rgb, font_size, bg_rgb) = existing.unwrap_or((
+            0,
+            String::new(),
+            self.style.color_rgb,
+            self.style.font_size,
+            self.style.text_bg_rgb,
+        ));
+        self.pending_text_pos = Some(img_pt);
+        self.ime_active = true;
+
+        let color_hex = format!("#{:06X}", rgb & 0xFFFFFF);
+        let bg_hex_js = match bg_rgb {
+            Some(c) => format!("\"#{:06X}\"", c & 0xFFFFFF),
+            None => "null".to_string(),
+        };
+        // P2-2: WYSIWYG overlay geometry. The canvas draws the text at image-space font
+        // size `font_size`, so on screen it is `font_size × zoom / dpi` CSS px with the
+        // inner padding from `text_pad`. Pass the exact same numbers to the textarea — no
+        // fixed 14–42px clamp — so at high zoom the input box matches the glyphs it edits.
+        let css_scale = self.view.zoom / dpi;
+        let (pad_x, pad_y) = text_pad(font_size, bg_rgb.is_some());
+        let css_font_px = (font_size * css_scale).max(4.0);
+        let pad_x_css = pad_x * css_scale;
+        let pad_y_css = pad_y * css_scale;
+        let script = format!(
+            "if(window.__glassview_open_text_editor){{window.__glassview_open_text_editor({{x:{:.2},y:{:.2},edit_id:{},text:\"{}\",color_hex:\"{}\",font_size:{:.2},pad_x:{:.2},pad_y:{:.2},bg_hex:{}}});}}",
+            css_x,
+            css_y,
+            edit_id,
+            escape_js_string(&text),
+            color_hex,
+            css_font_px,
+            pad_x_css,
+            pad_y_css,
+            bg_hex_js
+        );
+        self.webview.borrow_mut().exec_script(&script);
+        self.webview.borrow().focus_webview();
+    }
+
+    /// P2-3: which static-rasterization warning the current picture needs before an
+    /// in-place save, if any (multi-frame GIF / animated WebP, or an SVG vector drawing).
+    fn static_save_risk(&self) -> Option<StaticRasterRisk> {
+        let asset = self.current_asset.as_ref()?;
+        decode::static_raster_risk(
+            self.current_path.as_deref(),
+            asset.frames.len(),
+            asset.svg_tree.is_some(),
+        )
+    }
+
+    /// P2-3: entry point for Ctrl+S / 保存. Animated GIF / animated WebP / SVG first raise
+    /// the glass risk dialog (另存为副本（推荐）/ 仍继续 / 取消) instead of silently
+    /// flattening the animation or rasterizing the vector drawing; every other picture
+    /// saves straight away. 另存为 (`force_save_as`) already writes a copy and is never
+    /// intercepted.
+    fn perform_save(&mut self, force_save_as: bool) -> bool {
+        if !force_save_as && self.pending_static_save.is_none() {
+            if let Some(kind) = self.static_save_risk() {
+                self.pending_static_save = Some(kind);
+                self.push_ui_state(None);
+                return false;
+            }
+        }
+        self.perform_save_inner(force_save_as)
+    }
+
+    /// P2-3: answers the static-rasterization risk dialog.
+    /// - "copy"     -> 另存为副本（推荐）: Save-As dialog, the original file stays untouched;
+    /// - "continue" -> 仍继续: the normal save (an animated WebP is overwritten in place as
+    ///                 a static lossless WebP; GIF / SVG fall through to the Save-As dialog
+    ///                 because those containers cannot be written back);
+    /// - anything else -> 取消.
+    fn resolve_static_save(&mut self, choice: &str) {
+        if self.pending_static_save.take().is_none() {
+            return;
+        }
+        // Clear the dialog flag in the UI before anything else; a Save-As dialog or the
+        // overwrite toast pushes fresh state right after.
+        self.push_ui_state(None);
+        match choice {
+            "copy" => {
+                self.perform_save_inner(true);
+            }
+            "continue" => {
+                self.perform_save_inner(false);
+            }
+            _ => {
+                self.after_save_nav = None;
+            }
+        }
+    }
+
+    /// P2-3: runs the save and, once it really succeeded, continues any navigation that was
+    /// parked behind the unsaved-changes modal ("保存并继续"). A cancelled or failed save
+    /// drops that continuation.
+    fn perform_save_inner(&mut self, force_save_as: bool) -> bool {
+        let ok = self.perform_save_core(force_save_as);
+        if ok {
+            if let Some(nav) = self.after_save_nav.take() {
+                self.execute_nav(nav);
+            }
+        } else {
+            self.after_save_nav = None;
+        }
+        ok
+    }
+
+    fn perform_save_core(&mut self, force_save_as: bool) -> bool {
+        let Some(frame) = self.current_frame().cloned() else {
+            return false;
+        };
+        let target_path = if !force_save_as {
+            match &self.current_path {
+                Some(p) if export::is_direct_writable_format(p) => Some(p.clone()),
+                _ => save_file_dialog(self.hwnd, self.current_path.as_deref()),
+            }
+        } else {
+            save_file_dialog(self.hwnd, self.current_path.as_deref())
+        };
+
+        let Some(dst) = target_path else {
+            return false;
+        };
+
+        // P2-3: EXIF is read from the source file BEFORE the atomic replace — when the
+        // save overwrites the original, reading afterwards would already see the new file.
+        // The pixels are upright (the decoder applied the EXIF orientation), so the writer
+        // always emits Orientation = 1 and the saved image is never rotated twice.
+        let source_exif = self
+            .current_path
+            .as_deref()
+            .filter(|p| p.exists())
+            .map(exif::SourceExif::read)
+            .filter(|e| !e.is_empty());
+        let opts = export::SaveOptions {
+            jpeg_quality: self.config.jpeg_quality,
+            exif: source_exif,
+        };
+
+        match export::composite_document(&frame, &self.doc)
+            .and_then(|out| export::save_frame_atomic_with(&dst, &out, &opts).map(|()| out))
+        {
+            Ok(saved_frame) => {
+                // Reload the saved image as the new clean base so further edits build cleanly on top
+                let overwritten = self.current_path.as_ref() == Some(&dst);
+                if overwritten {
+                    let w = saved_frame.width;
+                    let h = saved_frame.height;
+                    let _ = self.upload_frame_recovering(&saved_frame);
+                    let updated_asset = DecodedAsset {
+                        width: w,
+                        height: h,
+                        frames: vec![saved_frame],
+                        format_label: self
+                            .current_asset
+                            .as_ref()
+                            .map(|a| a.format_label.clone())
+                            .unwrap_or_else(|| "PNG".to_string()),
+                        decode_ms: 0,
+                        svg_tree: None,
+                        svg_raster_scale: 1.0,
+                    };
+                    self.insert_cache(dst.clone(), updated_asset.clone());
+                    self.current_asset = Some(updated_asset);
+                    // An animated WebP saved with 仍继续 is now a single static frame:
+                    // stop the frame timer so the old animation cannot keep ticking.
+                    self.current_frame_idx = 0;
+                    self.anim_playing = false;
+                    self.stop_anim_timer();
+                    self.doc.reset();
+                    self.view = ViewTransform::default();
+                    self.mode = EditorMode::View;
+                    self.render_now();
+                    self.push_ui_state(Some("已覆盖原图"));
+                } else {
+                    self.doc.mark_saved();
+                    // P1-1: an in-memory clipboard image has no backing file yet, so the Save
+                    // dialog WAS the Save-As path. Adopt the chosen file as its path: the next
+                    // Ctrl+S overwrites it directly instead of asking again.
+                    if self.current_path.is_none() {
+                        self.current_path = Some(dst.clone());
+                        if let Some(asset) = self.current_asset.as_mut() {
+                            asset.format_label = format_label_for_path(&dst);
+                        }
+                        self.folder_nav = FolderNav::empty();
+                        self.spawn_folder_scan(dst.clone());
+                    }
+                    self.push_ui_state(Some(&format!(
+                        "已另存为 {}",
+                        dst.file_name().and_then(|n| n.to_str()).unwrap_or("新文件")
+                    )));
+                }
+                true
+            }
+            Err(e) => {
+                self.push_ui_state(Some(&format!("保存失败: {e}")));
+                false
+            }
+        }
+    }
+
+    fn perform_copy(&mut self) {
+        let Some(frame) = self.current_frame().cloned() else {
+            return;
+        };
+        let final_frame = if self.doc.dirty {
+            match export::composite_document(&frame, &self.doc) {
+                Ok(f) => f,
+                Err(e) => {
+                    self.push_ui_state(Some(&format!("合成复制失败: {e}")));
+                    return;
+                }
+            }
+        } else {
+            frame
+        };
+
+        match clipboard::copy_frame_to_clipboard(self.hwnd, &final_frame) {
+            Ok(()) => self.push_ui_state(Some(if self.doc.dirty {
+                "已复制带标注的成品图到剪贴板"
+            } else {
+                "已复制到剪贴板"
+            })),
+            Err(e) => self.push_ui_state(Some(&format!("复制失败: {e}"))),
+        }
+    }
+
+    fn handle_ui_action(&mut self, action: UiAction) {
+        // P2-5: the WebView's popover visibility mirror is pure state — record it before
+        // any modal gate or context-menu auto-dismiss so it stays accurate in every state
+        // and never counts as "a real action" that would close the context menu.
+        if let UiAction::PopoverState(open) = &action {
+            self.popover_open = *open;
+            return;
+        }
+        // P2-1: while the glass "移入回收站" dialog is open it is modal: only its own two
+        // buttons (plus the pure layout reports) get through, so no shortcut can act on a
+        // file that is waiting for confirmation.
+        if self.pending_recycle.is_some() {
+            match action {
+                UiAction::ConfirmRecycle => self.confirm_recycle(),
+                UiAction::CancelRecycle => self.cancel_recycle(),
+                UiAction::HitRegions(rects) => self.webview.borrow_mut().update_hit_regions(rects),
+                UiAction::GlassRegions(regions) => {
+                    self.glass_regions_css = regions;
+                    self.apply_glass_regions();
+                }
+                _ => {}
+            }
+            return;
+        }
+        // P2-3: the static-rasterization risk dialog (animated GIF/WebP, SVG) is modal the
+        // same way: only its own three answers (plus the pure layout reports) get through,
+        // so no shortcut can save behind the question.
+        if self.pending_static_save.is_some() {
+            match action {
+                UiAction::StaticSaveChoice(choice) => self.resolve_static_save(&choice),
+                UiAction::HitRegions(rects) => self.webview.borrow_mut().update_hit_regions(rects),
+                UiAction::GlassRegions(regions) => {
+                    self.glass_regions_css = regions;
+                    self.apply_glass_regions();
+                }
+                _ => {}
+            }
+            return;
+        }
+        // P2-1: any real action taken while the canvas context menu is on screen (menu item,
+        // keyboard shortcut) dismisses the menu; layout reports and background thumbnail
+        // replies leave it open.
+        if self.context_menu_open
+            && !matches!(
+                action,
+                UiAction::HitRegions(_)
+                    | UiAction::GlassRegions(_)
+                    | UiAction::FilmstripThumbs { .. }
+            )
+        {
+            self.context_menu_open = false;
+            self.webview.borrow_mut().exec_script(
+                "if(window.__glassview_close_context_menu)window.__glassview_close_context_menu();",
+            );
+        }
+        match action {
+            UiAction::UiReady => {
+                self.webview.borrow_mut().flush_pending_script();
+                self.push_ui_state(None);
+                if let Some(renderer) = self.renderer.as_ref() {
+                    renderer.commit_composition();
+                }
+            }
+            UiAction::HitRegions(rects) => {
+                self.webview.borrow_mut().update_hit_regions(rects);
+            }
+            UiAction::GlassRegions(regions) => {
+                self.glass_regions_css = regions;
+                self.apply_glass_regions();
+            }
+            UiAction::DragWindow => {
+                self.ui_mouse_captured = false;
+                begin_native_window_drag(self.hwnd);
+            }
+            UiAction::SetOpacity {
+                window_opacity,
+                pill_opacity,
+                blur_radius,
+            } => {
+                self.config.window_opacity = window_opacity;
+                self.config.pill_opacity = pill_opacity;
+                self.config.blur_radius = blur_radius;
+                self.config.clamp();
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.window_opacity = self.config.window_opacity;
+                    let _ = renderer.set_glass_blur_px(self.config.blur_radius as f32);
+                }
+                self.render_now();
+                self.config.save();
+            }
+            UiAction::SetThemeMode(mode) => {
+                self.config.theme_mode = mode;
+                self.config.save();
+                self.apply_visual_settings();
+                self.push_ui_state(None);
+            }
+            UiAction::SetBgPlate(plate) => {
+                self.config.bg_plate = plate;
+                self.config.save();
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.bg_plate = plate;
+                }
+                self.render_now();
+                self.push_ui_state(Some(match plate {
+                    BgPlate::Checker => "透明底纹已切换为棋盘格",
+                    BgPlate::Dark => "透明底纹已切换为深色底板",
+                    BgPlate::Light => "透明底纹已切换为浅色底板",
+                }));
+            }
+            UiAction::SetAutoHide(val) => {
+                self.config.auto_hide_chrome = val;
+                self.config.save();
+                self.push_ui_state(Some(if val {
+                    "已开启纯享自动隐身"
+                } else {
+                    "已锁定悬浮控件常显"
+                }));
+            }
+            UiAction::SetSingleInstance(val) => {
+                self.config.single_instance = val;
+                self.config.save();
+                self.push_ui_state(Some(if val {
+                    "已切换为单窗口复用模式"
+                } else {
+                    "已切换为多窗口独立打开"
+                }));
+            }
+            UiAction::ResetSettings => {
+                self.config = AppConfig::default();
+                self.config.save();
+                self.apply_visual_settings();
+                self.push_ui_state(Some("已恢复默认琉璃外观设置"));
+            }
+            UiAction::TogglePin => {
+                self.pinned = !self.pinned;
+                unsafe {
+                    let insert = if self.pinned {
+                        HWND_TOPMOST
+                    } else {
+                        HWND_NOTOPMOST
+                    };
+                    let _ = SetWindowPos(self.hwnd, insert, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                }
+                self.push_ui_state(Some(if self.pinned { "已置顶窗口" } else { "已取消置顶" }));
+            }
+            UiAction::Minimize => unsafe {
+                let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+            },
+            UiAction::ToggleMaximize => unsafe {
+                let zoomed = IsZoomed(self.hwnd).as_bool();
+                let _ = ShowWindow(self.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+            },
+            UiAction::Close => {
+                self.guard_dirty_or_run(PendingNav::Close);
+            }
+            UiAction::Prev => {
+                self.guard_dirty_or_run(PendingNav::StepFolder(-1));
+            }
+            UiAction::Next => {
+                self.guard_dirty_or_run(PendingNav::StepFolder(1));
+            }
+            UiAction::ZoomIn => self.zoom_by(1.25, None),
+            UiAction::ZoomOut => self.zoom_by(0.8, None),
+            UiAction::ZoomFit => self.toggle_fit_actual(),
+            UiAction::RotateCw => {
+                if self.current_asset.is_some() {
+                    // Unified rule for rotation & flip: View mode = non-destructive viewing
+                    // adjustment (no undo entry, never dirties); Annotate/Crop = undoable edit.
+                    if self.mode == EditorMode::View {
+                        self.doc.rotate_view_cw();
+                    } else {
+                        self.doc.rotate_edit_cw();
+                    }
+                    self.view.fit_mode = true;
+                    self.render_now();
+                    self.push_ui_state(None);
+                }
+            }
+            UiAction::FlipH => {
+                if self.current_asset.is_some() {
+                    if self.mode == EditorMode::View {
+                        self.doc.flip_view_h();
+                    } else {
+                        self.doc.flip_edit_h();
+                    }
+                    self.render_now();
+                    self.push_ui_state(None);
+                }
+            }
+            UiAction::OpenFile => {
+                if let Some(path) = open_file_dialog(self.hwnd) {
+                    self.guard_dirty_or_run(PendingNav::OpenPath(path, true));
+                }
+            }
+            UiAction::CopyImage => self.perform_copy(),
+            UiAction::PasteImage => self.paste_from_clipboard(),
+            UiAction::ToggleAnim => {
+                if self
+                    .current_asset
+                    .as_ref()
+                    .map(|a| a.is_animated())
+                    .unwrap_or(false)
+                {
+                    self.anim_playing = !self.anim_playing;
+                    self.schedule_anim_tick();
+                    self.push_ui_state(None);
+                }
+            }
+            UiAction::OpenUri(uri) => open_external_uri(self.hwnd, &uri),
+            // Phase 3 Editor Actions
+            UiAction::SetMode(m) => self.enter_mode(m),
+            UiAction::SetTool(t) => {
+                self.tool = t;
+                if t != ToolKind::Select {
+                    self.doc.selected_id = None;
+                }
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::SetColor(rgb) => {
+                // P2-2: any 24-bit RGB from the preset swatches or the custom color picker
+                // applies to the selected annotation live and becomes the color for new ones.
+                let rgb = rgb & 0x00FF_FFFF;
+                self.style.color_rgb = rgb;
+                self.doc.apply_color_to_selected(rgb);
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::SetStrokeWidth(w) => {
+                self.style.stroke_width = w.clamp(1.0, 24.0);
+                self.style.mosaic_size = (w * 3.5).clamp(8.0, 32.0);
+                // P2-2: stroke width no longer touches the text font size — the two are
+                // independent properties and each applies only to the kinds that use it.
+                self.doc
+                    .apply_stroke_width_to_selected(self.style.stroke_width, self.style.mosaic_size);
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::SetBoxShape(shape) => {
+                self.style.box_shape = shape;
+                self.doc.apply_box_shape_to_selected(shape);
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::SetMosaicMode(mode) => {
+                self.style.mosaic_mode = mode;
+                self.doc.apply_mosaic_mode_to_selected(mode);
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::SetStrokeVariant(v) => {
+                self.style.stroke_variant = v;
+                self.doc.apply_stroke_variant_to_selected(v);
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::SetTextBg(bg) => {
+                self.style.text_bg_rgb = bg.map(|c| c & 0x00FF_FFFF);
+                self.doc.apply_text_bg_to_selected(self.style.text_bg_rgb);
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::SetFontSize(size) => {
+                // P2-2: the `− 24px +` stepper — independent of stroke_width, applies to the
+                // selected text annotation when there is one and to new text otherwise.
+                // `snap_font_size` clamps to 20..=72 and lands on the 4px stepper grid.
+                self.style.font_size = snap_font_size(size);
+                self.doc.apply_font_size_to_selected(self.style.font_size);
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::SetCalloutSize(radius) => {
+                // P2-2: callout size presets (小 / 中 / 大). The tool's default radius stays
+                // inside the preset range; a selected badge follows the chip too.
+                let lo = CALLOUT_SIZE_PRESETS[0];
+                let hi = CALLOUT_SIZE_PRESETS[CALLOUT_SIZE_PRESETS.len() - 1];
+                self.style.callout_radius = radius.clamp(lo, hi);
+                self.doc.apply_callout_radius_to_selected(self.style.callout_radius);
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::Undo => {
+                if self.doc.undo() {
+                    self.render_now();
+                    self.push_ui_state(None);
+                }
+            }
+            UiAction::Redo => {
+                if self.doc.redo() {
+                    self.render_now();
+                    self.push_ui_state(None);
+                }
+            }
+            UiAction::DeleteSelected => {
+                if self.doc.delete_selected() {
+                    self.render_now();
+                    self.push_ui_state(None);
+                }
+            }
+            UiAction::SetCropAspect(aspect) => {
+                self.crop_aspect = aspect;
+                if let (Some(ratio), Some(asset), Some(cur)) =
+                    (aspect.ratio(), &self.current_asset, self.crop_draft)
+                {
+                    let iw = asset.width as f32;
+                    let ih = asset.height as f32;
+                    let cx = cur.x + cur.w * 0.5;
+                    let cy = cur.y + cur.h * 0.5;
+                    let mut nw = cur.w;
+                    let mut nh = nw / ratio;
+                    if nh > ih {
+                        nh = ih * 0.9;
+                        nw = nh * ratio;
+                    }
+                    if nw > iw {
+                        nw = iw * 0.9;
+                        nh = nw / ratio;
+                    }
+                    self.crop_draft = Some(
+                        RectF {
+                            x: (cx - nw * 0.5).clamp(0.0, (iw - nw).max(0.0)),
+                            y: (cy - nh * 0.5).clamp(0.0, (ih - nh).max(0.0)),
+                            w: nw,
+                            h: nh,
+                        }
+                        .clamp_to_image(iw, ih),
+                    );
+                    self.render_now();
+                }
+                self.push_ui_state(None);
+            }
+            UiAction::ApplyCrop => {
+                if let (Some(c), Some(asset)) = (self.crop_draft.take(), &self.current_asset) {
+                    let clamped = c.clamp_to_image(asset.width as f32, asset.height as f32);
+                    if clamped.w >= 8.0 && clamped.h >= 8.0 {
+                        self.doc.push_undo_snapshot();
+                        self.doc.crop = Some(clamped);
+                        self.doc.dirty = true;
+                    }
+                }
+                self.mode = EditorMode::Annotate;
+                self.view.fit_mode = true;
+                self.render_now();
+                self.push_ui_state(Some("已应用非破坏性裁剪（Ctrl+Z 可撤回）"));
+            }
+            UiAction::CancelCrop => {
+                self.crop_draft = None;
+                self.mode = EditorMode::View;
+                self.view.fit_mode = true;
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::ResetCrop => {
+                if let Some(asset) = &self.current_asset {
+                    self.doc.push_undo_snapshot();
+                    self.doc.crop = None;
+                    self.crop_draft = Some(RectF {
+                        x: 0.0,
+                        y: 0.0,
+                        w: asset.width as f32,
+                        h: asset.height as f32,
+                    });
+                    self.render_now();
+                    self.push_ui_state(Some("已重置裁剪框"));
+                }
+            }
+            UiAction::CommitText { edit_id, text } => {
+                self.ime_active = false;
+                unsafe {
+                    let _ = SetFocus(self.hwnd);
+                }
+                if edit_id > 0 {
+                    if text.is_empty() {
+                        self.doc.selected_id = Some(edit_id);
+                        self.doc.delete_selected();
+                    } else if self.doc.items.iter().any(|i| i.id == edit_id) {
+                        self.doc.push_undo_snapshot();
+                        if let Some(item) = self.doc.items.iter_mut().find(|i| i.id == edit_id) {
+                            if let AnnotationKind::Text { content, .. } = &mut item.kind {
+                                *content = text;
+                                self.doc.dirty = true;
+                            }
+                        }
+                    }
+                } else if !text.is_empty() {
+                    if let Some(pos) = self.pending_text_pos.take() {
+                        self.doc.add_item(AnnotationKind::Text {
+                            pos,
+                            content: text,
+                            color_rgb: self.style.color_rgb,
+                            font_size: self.style.font_size,
+                            bg_rgb: self.style.text_bg_rgb,
+                        });
+                    }
+                }
+                self.pending_text_pos = None;
+                self.render_now();
+                self.push_ui_state(None);
+            }
+            UiAction::CancelText => {
+                self.ime_active = false;
+                self.pending_text_pos = None;
+                unsafe {
+                    let _ = SetFocus(self.hwnd);
+                }
+            }
+            UiAction::Save => {
+                self.perform_save(false);
+            }
+            UiAction::SaveAs => {
+                self.perform_save(true);
+            }
+            UiAction::UnsavedChoice(choice) => {
+                let pending = self.pending_nav.take();
+                match choice.as_str() {
+                    "save" => {
+                        // P2-3: park the navigation on the state so it survives the
+                        // static-rasterization dialog; perform_save_inner resumes it once
+                        // a save actually succeeds (and drops it on cancel/failure).
+                        self.after_save_nav = pending;
+                        let _ = self.perform_save(false);
+                    }
+                    "discard" => {
+                        self.doc.dirty = false;
+                        if let Some(nav) = pending {
+                            self.execute_nav(nav);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            UiAction::CheckUpdate => self.trigger_check_update(false),
+            UiAction::InstallUpdate => self.trigger_install_update(),
+            UiAction::SetAutoCheckUpdates(val) => {
+                self.config.auto_check_updates = val;
+                self.config.save();
+                self.push_ui_state(Some(if val {
+                    "已开启启动静默检查更新"
+                } else {
+                    "已关闭自动检查更新"
+                }));
+            }
+            UiAction::SetUpdateUrl(url) => {
+                self.config.update_manifest_url = url;
+                self.config.save();
+                self.push_ui_state(Some("已保存自定义更新源地址"));
+            }
+            UiAction::OpenDefaultApps => {
+                open_external_uri(self.hwnd, "ms-settings:defaultapps?registeredAppUser=GlassView");
+                self.push_ui_state(Some("已打开系统默认应用页，点击顶部「设为默认值」即可"));
+            }
+            // P2-1: filmstrip, info overlay, Recycle Bin & canvas context menu
+            UiAction::ToggleFilmstrip => {
+                self.config.filmstrip_visible = !self.config.filmstrip_visible;
+                self.config.save();
+                self.push_ui_state(Some(if self.config.filmstrip_visible {
+                    "已显示缩略图胶片条"
+                } else {
+                    "已隐藏缩略图胶片条"
+                }));
+            }
+            UiAction::OpenFolderIndex(index) => {
+                let Some(path) = self.folder_nav.files.get(index).cloned() else {
+                    return;
+                };
+                if self.current_path.as_ref() == Some(&path) {
+                    return;
+                }
+                // Keep the navigation cursor in sync: Prev/Next step from this index.
+                self.folder_nav.index = index;
+                // Same flow as Prev/Next: unsaved annotations ask before switching.
+                self.guard_dirty_or_run(PendingNav::OpenPath(path, false));
+            }
+            UiAction::FilmstripThumbs { start, count } => self.spawn_thumb_batch(start, count),
+            UiAction::RequestInfo => self.push_info_to_ui(),
+            UiAction::RecycleCurrent => self.request_recycle_current(),
+            UiAction::ConfirmRecycle => self.confirm_recycle(),
+            UiAction::CancelRecycle => self.cancel_recycle(),
+            // P2-3: JPEG export quality slider + static-rasterization risk dialog answers.
+            UiAction::SetJpegQuality(quality) => {
+                self.config.jpeg_quality = quality.clamp(JPEG_QUALITY_MIN, JPEG_QUALITY_MAX);
+                self.config.save();
+                self.push_ui_state(None);
+            }
+            UiAction::StaticSaveChoice(choice) => self.resolve_static_save(&choice),
+            // Handled at the top of this function (pure state mirror).
+            UiAction::PopoverState(_) => {}
+            UiAction::RevealInExplorer => {
+                let Some(path) = self.current_path.clone() else {
+                    return;
+                };
+                if let Err(err) = recycle::reveal_in_explorer(&path) {
+                    self.push_ui_state(Some(&format!("无法在资源管理器中显示: {err}")));
+                }
+            }
+        }
+    }
+
+    fn handle_canvas_mousedown(&mut self, x: i32, y: i32) {
+        let dpi = self.webview.borrow().dpi_scale();
+        // Top 56px titlebar strip (excluding top-right buttons) or Welcome screen always drags the window natively!
+        if (y as f32 / dpi) <= 56.0 || self.current_asset.is_none() {
+            begin_native_window_drag(self.hwnd);
+            return;
+        }
+        let Some(asset) = &self.current_asset else {
+            return;
+        };
+        let iw = asset.width as f32;
+        let ih = asset.height as f32;
+        let Some(pt) = self
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer.screen_to_image(x as f32, y as f32, &self.view, &self.doc, self.mode))
+        else {
+            return;
+        };
+        let tol = (12.0 / self.view.zoom.max(0.1)).clamp(4.0, 48.0);
+
+        match self.mode {
+            EditorMode::View => {
+                if !self.view.fit_mode {
+                    self.canvas_drag = CanvasDrag::Pan;
+                    self.last_mouse = POINT { x, y };
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                } else {
+                    begin_native_window_drag(self.hwnd);
+                }
+            }
+            EditorMode::Crop => {
+                let c = self.crop_draft.unwrap_or(RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: iw,
+                    h: ih,
+                });
+                let corners = [
+                    (0u8, PointF { x: c.x, y: c.y }),
+                    (
+                        1u8,
+                        PointF {
+                            x: c.right(),
+                            y: c.y,
+                        },
+                    ),
+                    (
+                        2u8,
+                        PointF {
+                            x: c.x,
+                            y: c.bottom(),
+                        },
+                    ),
+                    (
+                        3u8,
+                        PointF {
+                            x: c.right(),
+                            y: c.bottom(),
+                        },
+                    ),
+                ];
+                if let Some((corner, _)) = corners
+                    .into_iter()
+                    .find(|(_, cp)| ((pt.x - cp.x).powi(2) + (pt.y - cp.y).powi(2)).sqrt() <= tol * 1.6)
+                {
+                    self.canvas_drag = CanvasDrag::CropResize { corner };
+                } else if c.contains(pt, 0.0) {
+                    self.canvas_drag = CanvasDrag::CropMove { last: pt };
+                } else {
+                    self.crop_draft = Some(RectF {
+                        x: pt.x.clamp(0.0, iw),
+                        y: pt.y.clamp(0.0, ih),
+                        w: 1.0,
+                        h: 1.0,
+                    });
+                    self.canvas_drag = CanvasDrag::CropNew { start: pt };
+                }
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+            }
+            EditorMode::Annotate => {
+                // 1. Always check active selection handles first so resizing works seamlessly
+                if let Some((id, handle)) = self.doc.hit_test_handle(pt, tol * 1.2) {
+                    self.doc.push_undo_snapshot();
+                    self.canvas_drag = CanvasDrag::DragHandle { id, handle };
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                    return;
+                }
+
+                // 2. Select mode (or clicking an existing item in Select mode)
+                if self.tool == ToolKind::Select {
+                    if let Some(hit_id) = self.doc.hit_test_item(pt, tol) {
+                        self.doc.selected_id = Some(hit_id);
+                        self.doc.push_undo_snapshot();
+                        self.canvas_drag = CanvasDrag::MoveItem {
+                            id: hit_id,
+                            last: pt,
+                        };
+                        unsafe {
+                            SetCapture(self.hwnd);
+                        }
+                    } else {
+                        self.doc.selected_id = None;
+                    }
+                    self.render_now();
+                    self.push_ui_state(None);
+                    return;
+                }
+
+                // 3. Text tool opens native Chinese IME overlay right at click position
+                if self.tool == ToolKind::Text {
+                    self.open_ime_at(pt, None);
+                    return;
+                }
+
+                // 3b. P2-2: the callout tool drops an auto-numbered badge right at the
+                //     click. The number is the document's current max + 1, so undo,
+                //     delete and a fresh document roll the sequence back naturally.
+                if self.tool == ToolKind::Callout {
+                    self.doc.selected_id = None;
+                    self.doc
+                        .add_callout(pt, self.style.callout_radius, self.style.color_rgb);
+                    self.render_now();
+                    self.push_ui_state(None);
+                    return;
+                }
+
+                // 4. Begin drawing a brand-new vector annotation (Box / Arrow / Mosaic / Stroke)
+                self.doc.selected_id = None;
+                let draft_kind = match self.tool {
+                    ToolKind::RectBox => AnnotationKind::RectBox {
+                        rect: RectF {
+                            x: pt.x,
+                            y: pt.y,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                        shape: self.style.box_shape,
+                        color_rgb: self.style.color_rgb,
+                        stroke_width: self.style.stroke_width,
+                    },
+                    ToolKind::Arrow => AnnotationKind::Arrow {
+                        start: pt,
+                        end: pt,
+                        color_rgb: self.style.color_rgb,
+                        stroke_width: self.style.stroke_width,
+                    },
+                    ToolKind::Mosaic => AnnotationKind::Mosaic {
+                        rect: RectF {
+                            x: pt.x,
+                            y: pt.y,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                        mode: self.style.mosaic_mode,
+                        block_size: self.style.mosaic_size,
+                    },
+                    ToolKind::Stroke => AnnotationKind::Stroke {
+                        points: vec![pt, pt],
+                        color_rgb: self.style.color_rgb,
+                        stroke_width: self.style.stroke_width,
+                        highlighter: self.style.stroke_variant == StrokeVariant::Highlighter,
+                    },
+                    _ => return,
+                };
+                self.draft_item = Some(AnnotationItem {
+                    id: 0,
+                    kind: draft_kind,
+                });
+                self.canvas_drag = CanvasDrag::DrawNew { start: pt };
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                self.render_now();
+            }
+        }
+    }
+
+    fn handle_canvas_mousemove(&mut self, x: i32, y: i32) {
+        let drag = self.canvas_drag.clone();
+        if matches!(drag, CanvasDrag::None) {
+            return;
+        }
+        let Some(pt) = self
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer.screen_to_image(x as f32, y as f32, &self.view, &self.doc, self.mode))
+        else {
+            self.canvas_drag = CanvasDrag::None;
+            return;
+        };
+        let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
+
+        match drag {
+            CanvasDrag::Pan => {
+                let dx = (x - self.last_mouse.x) as f32;
+                let dy = (y - self.last_mouse.y) as f32;
+                self.last_mouse = POINT { x, y };
+                self.view.fit_mode = false;
+                self.view.pan_x += dx;
+                self.view.pan_y += dy;
+                self.render_now();
+            }
+            CanvasDrag::DrawNew { start } => {
+                if let Some(draft) = &mut self.draft_item {
+                    match &mut draft.kind {
+                        AnnotationKind::RectBox { rect, .. }
+                        | AnnotationKind::Mosaic { rect, .. } => {
+                            *rect = RectF::from_points(start, pt);
+                        }
+                        AnnotationKind::Arrow { end, .. } => {
+                            *end = pt;
+                        }
+                        AnnotationKind::Stroke { points, .. } => {
+                            if self.style.stroke_variant == StrokeVariant::StraightLine || shift {
+                                if points.len() >= 2 {
+                                    points.truncate(2);
+                                    points[1] = pt;
+                                }
+                            } else if let Some(last) = points.last() {
+                                let d2 = (pt.x - last.x).powi(2) + (pt.y - last.y).powi(2);
+                                if d2 >= 4.0 {
+                                    points.push(pt);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.render_now();
+                }
+            }
+            CanvasDrag::MoveItem { id, last } => {
+                let dx = pt.x - last.x;
+                let dy = pt.y - last.y;
+                if let Some(item) = self.doc.items.iter_mut().find(|i| i.id == id) {
+                    item.translate(dx, dy);
+                    self.doc.dirty = true;
+                }
+                self.canvas_drag = CanvasDrag::MoveItem { id, last: pt };
+                self.render_now();
+            }
+            CanvasDrag::DragHandle { id, handle } => {
+                if let Some(item) = self.doc.items.iter_mut().find(|i| i.id == id) {
+                    item.apply_handle_drag(handle, pt);
+                    self.doc.dirty = true;
+                }
+                self.render_now();
+            }
+            CanvasDrag::CropMove { last } => {
+                if let (Some(c), Some(asset)) = (self.crop_draft, &self.current_asset) {
+                    let iw = asset.width as f32;
+                    let ih = asset.height as f32;
+                    let nx = (c.x + (pt.x - last.x)).clamp(0.0, (iw - c.w).max(0.0));
+                    let ny = (c.y + (pt.y - last.y)).clamp(0.0, (ih - c.h).max(0.0));
+                    self.crop_draft = Some(RectF {
+                        x: nx,
+                        y: ny,
+                        w: c.w,
+                        h: c.h,
+                    });
+                    self.canvas_drag = CanvasDrag::CropMove { last: pt };
+                    self.render_now();
+                }
+            }
+            CanvasDrag::CropResize { corner } => {
+                if let (Some(c), Some(asset)) = (self.crop_draft, &self.current_asset) {
+                    let iw = asset.width as f32;
+                    let ih = asset.height as f32;
+                    let px = pt.x.clamp(0.0, iw);
+                    let py = pt.y.clamp(0.0, ih);
+                    let anchor = match corner {
+                        0 => PointF {
+                            x: c.right(),
+                            y: c.bottom(),
+                        },
+                        1 => PointF {
+                            x: c.x,
+                            y: c.bottom(),
+                        },
+                        2 => PointF {
+                            x: c.right(),
+                            y: c.y,
+                        },
+                        _ => PointF { x: c.x, y: c.y },
+                    };
+                    self.crop_draft = Some(constrain_crop_rect(
+                        anchor,
+                        PointF { x: px, y: py },
+                        self.crop_aspect.ratio(),
+                        iw,
+                        ih,
+                    ));
+                    self.render_now();
+                }
+            }
+            CanvasDrag::CropNew { start } => {
+                if let Some(asset) = &self.current_asset {
+                    let iw = asset.width as f32;
+                    let ih = asset.height as f32;
+                    self.crop_draft = Some(constrain_crop_rect(
+                        PointF {
+                            x: start.x.clamp(0.0, iw),
+                            y: start.y.clamp(0.0, ih),
+                        },
+                        PointF {
+                            x: pt.x.clamp(0.0, iw),
+                            y: pt.y.clamp(0.0, ih),
+                        },
+                        self.crop_aspect.ratio(),
+                        iw,
+                        ih,
+                    ));
+                    self.render_now();
+                }
+            }
+            CanvasDrag::None => {}
+        }
+    }
+
+    fn handle_canvas_mouseup(&mut self) {
+        let drag = std::mem::replace(&mut self.canvas_drag, CanvasDrag::None);
+        if matches!(drag, CanvasDrag::None) {
+            return;
+        }
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        if let CanvasDrag::DrawNew { .. } = drag {
+            if let Some(draft) = self.draft_item.take() {
+                let valid = match &draft.kind {
+                    AnnotationKind::RectBox { rect, .. }
+                    | AnnotationKind::Mosaic { rect, .. } => rect.w >= 4.0 && rect.h >= 4.0,
+                    AnnotationKind::Arrow { start, end, .. } => {
+                        ((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt() >= 6.0
+                    }
+                    AnnotationKind::Stroke { points, .. } => points.len() >= 2,
+                    AnnotationKind::Text { .. } | AnnotationKind::Callout { .. } => true,
+                };
+                if valid {
+                    self.doc.add_item(draft.kind);
+                }
+                self.render_now();
+                self.push_ui_state(None);
+            }
+        } else {
+            self.push_ui_state(None);
+        }
+    }
+}
+
+fn constrain_crop_rect(
+    anchor: PointF,
+    cur: PointF,
+    aspect: Option<f32>,
+    img_w: f32,
+    img_h: f32,
+) -> RectF {
+    let mut dx = cur.x - anchor.x;
+    let mut dy = cur.y - anchor.y;
+    if let Some(ratio) = aspect {
+        let sx = if dx >= 0.0 { 1.0 } else { -1.0 };
+        let sy = if dy >= 0.0 { 1.0 } else { -1.0 };
+        let adx = dx.abs().max(4.0);
+        let ady = (adx / ratio).max(4.0);
+        dx = sx * adx;
+        dy = sy * ady;
+    }
+    RectF::from_points(
+        anchor,
+        PointF {
+            x: (anchor.x + dx).clamp(0.0, img_w),
+            y: (anchor.y + dy).clamp(0.0, img_h),
+        },
+    )
+    .clamp_to_image(img_w, img_h)
+}
+
+/// Computes where and how large the window should open for an image, in physical pixels.
+///
+/// work (left, top, right, bottom) is the work area of the monitor the window sits on in
+/// physical pixels and dpi is that monitor's effective DPI. One image pixel maps to one
+/// logical (96-DPI) pixel, so the same 800×600 picture opens at 800×600 on a 100% display
+/// and at 1200×900 on a 150% display instead of looking tiny. The result never exceeds 84%
+/// of the work area, never upscales past 1:1 logical, keeps the 640×440 logical minimum
+/// (shrunk when the work area is smaller) and is centred inside the work area.
+fn fit_window_rect(
+    img_w: u32,
+    img_h: u32,
+    work: (i32, i32, i32, i32),
+    dpi: u32,
+) -> (i32, i32, i32, i32) {
+    let (left, top, right, bottom) = work;
+    let work_w = (right - left).max(1) as f64;
+    let work_h = (bottom - top).max(1) as f64;
+    let dpi_scale = (dpi.max(96) as f64) / 96.0;
+    let max_w = (work_w * 0.84).floor().max(1.0);
+    let max_h = (work_h * 0.84).floor().max(1.0);
+    let desired_w = (img_w.max(1) as f64) * dpi_scale;
+    let desired_h = (img_h.max(1) as f64) * dpi_scale;
+    let fit = (max_w / desired_w).min(max_h / desired_h).min(1.0);
+    let min_w = (640.0 * dpi_scale).min(max_w);
+    let min_h = (440.0 * dpi_scale).min(max_h);
+    let win_w = (desired_w * fit).max(min_w).min(max_w).round() as i32;
+    let win_h = (desired_h * fit).max(min_h).min(max_h).round() as i32;
+    let x = left + (work_w.round() as i32 - win_w) / 2;
+    let y = top + (work_h.round() as i32 - win_h) / 2;
+    (x, y, win_w, win_h)
+}
+
+/// Format label shown in the meta pill for a freshly saved file (mirrors the decoder's
+/// labels: PNG / JPEG / BMP / TIFF …).
+fn format_label_for_path(path: &Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "PNG",
+        "jpg" | "jpeg" | "jfif" => "JPEG",
+        "bmp" => "BMP",
+        "tif" | "tiff" => "TIFF",
+        "gif" => "GIF",
+        "webp" => "WebP",
+        "ico" => "ICO",
+        _ => "PNG",
+    }
+    .to_string()
+}
+
+pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String> {
+    let startup_instant = Instant::now();
+    let config = AppConfig::load();
+
+    if config.single_instance && !bench_mode {
+        if single_instance::try_forward_to_existing(initial_path.as_deref()) {
+            return Ok(());
+        }
+    }
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // The UI thread needs OLE (not plain CoInitializeEx): RegisterDragDrop below
+        // fails with E_OUTOFMEMORY (0x8007000E) unless OleInitialize has run on this
+        // thread, which silently disabled the hover drop overlay on real machines.
+        // OleInitialize also initializes COM as STA, so CoCreateInstance for the
+        // shell dialogs keeps working unchanged. Paired with OleUninitialize on exit.
+        let _ = OleInitialize(None);
+    }
+
+    let (decode_tx, decode_rx) = mpsc::channel::<DecodeResultMsg>();
+    let (preload_tx, preload_rx) = mpsc::channel::<PreloadResultMsg>();
+    let (svg_tx, svg_rx) = mpsc::channel::<SvgRerasterMsg>();
+    let (folder_tx, folder_rx) = mpsc::channel::<FolderNav>();
+    let (external_tx, external_rx) = mpsc::channel::<Option<PathBuf>>();
+    let (update_tx, update_rx) = mpsc::channel::<UpdateEvent>();
+    let (thumb_tx, thumb_rx) = mpsc::channel::<ThumbResultMsg>();
+    let decode_gen = Arc::new(AtomicU64::new(0));
+
+    let pending_initial = initial_path.filter(|p| p.exists());
+    let mut initial_decode_handle = None;
+    if let Some(path) = pending_initial.clone() {
+        let gen_id = decode_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let tx = decode_tx.clone();
+        initial_decode_handle = Some(std::thread::spawn(move || {
+            let result = decode::decode_image(&path);
+            let _ = tx.send(DecodeResultMsg {
+                gen_id,
+                path,
+                result,
+            });
+        }));
+    }
+
+    let hinstance = unsafe {
+        GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?
+    };
+    let class_name = w!("GlassViewWindowClass");
+
+    let app_icon = unsafe { LoadIconW(hinstance, PCWSTR(1 as *const u16)).unwrap_or_default() };
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: hinstance.into(),
+        hIcon: app_icon,
+        hIconSm: app_icon,
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+
+    unsafe {
+        if RegisterClassExW(&wc) == 0 {
+            return Err("RegisterClassExW failed".to_string());
+        }
+    }
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_ACCEPTFILES,
+            class_name,
+            w!("GlassView · 琉璃看图"),
+            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
+            200,
+            120,
+            960,
+            640,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW failed: {e}"))?
+    };
+
+    unsafe {
+        DragAcceptFiles(hwnd, true);
+    }
+    // OLE drop target for hover feedback (DragEnter/DragLeave). If registration fails the
+    // legacy WM_DROPFILES path above still handles drops, just without the hover overlay.
+    let drop_target: Option<IDropTarget> = unsafe {
+        let target: IDropTarget = FileDropTarget { hwnd }.into();
+        if RegisterDragDrop(hwnd, &target).is_ok() {
+            Some(target)
+        } else {
+            None
+        }
+    };
+
+    let light_theme = match config.theme_mode {
+        ThemeMode::Light => true,
+        ThemeMode::Dark => false,
+        ThemeMode::System => is_windows_light_theme(),
+    };
+    // P1-2: Win11 DWM system acrylic → Win10 legacy acrylic tint → semi-transparent solid.
+    let _ = apply_window_backdrop(hwnd, light_theme);
+
+    let mut renderer = Renderer::new(hwnd, light_theme, config.window_opacity, config.blur_radius as f32)?;
+    renderer.bg_plate = config.bg_plate;
+    let dpi_scale = unsafe { GetDpiForWindow(hwnd).max(96) as f32 / 96.0 };
+    let webview = WebViewHost::new(dpi_scale);
+
+    single_instance::spawn_pipe_listener(hwnd, external_tx, WM_APP_EXTERNAL_OPEN);
+    updater::apply::spawn_graceful_shutdown_listener(hwnd, WM_APP_GRACEFUL_SHUTDOWN);
+
+    let auto_check_updates = config.auto_check_updates;
+    let state = Box::new(AppState {
+        hwnd,
+        startup_instant,
+        bench_mode,
+        first_frame_reported: false,
+        config,
+        renderer: Some(renderer),
+        renderer_recoveries: 0,
+        renderer_retry_armed: false,
+        webview,
+        view: ViewTransform::default(),
+        current_path: None,
+        current_asset: None,
+        current_frame_idx: 0,
+        anim_playing: false,
+        folder_nav: FolderNav::empty(),
+        preload_cache: HashMap::new(),
+        preload_order: Vec::new(),
+        decode_gen,
+        decode_tx,
+        decode_rx,
+        preload_tx,
+        preload_rx,
+        svg_tx,
+        svg_rx,
+        folder_tx,
+        folder_rx,
+        external_rx,
+        update_tx,
+        update_rx,
+        available_update: None,
+        update_busy: false,
+        pinned: false,
+        ui_mouse_captured: false,
+        last_mouse: POINT::default(),
+        webview_mounted: false,
+        codec_missing: None,
+        mode: EditorMode::View,
+        tool: ToolKind::RectBox,
+        style: ToolStyle::default(),
+        doc: AnnotationDocument::default(),
+        draft_item: None,
+        crop_draft: None,
+        crop_aspect: CropAspect::Free,
+        canvas_drag: CanvasDrag::None,
+        pending_text_pos: None,
+        ime_active: false,
+        pending_nav: None,
+        glass_regions_css: Vec::new(),
+        glass_rects_phys: Vec::new(),
+        drop_target,
+        thumb_cache: HashMap::new(),
+        thumb_order: Vec::new(),
+        thumb_pending: HashMap::new(),
+        thumb_tx,
+        thumb_rx,
+        context_menu_open: false,
+        popover_open: false,
+        pending_recycle: None,
+        pending_static_save: None,
+        after_save_nav: None,
+    });
+    let state_ptr = Box::into_raw(state);
+
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+    }
+
+    if let Some(handle) = initial_decode_handle {
+        let _ = handle.join();
+        unsafe {
+            let st = &mut *state_ptr;
+            while let Ok(msg) = st.decode_rx.try_recv() {
+                st.apply_decoded(msg);
+            }
+            if !st.webview_mounted {
+                let _ = PostMessageW(hwnd, WM_APP_MOUNT_WEBVIEW, WPARAM(0), LPARAM(0));
+            }
+            if let Some(path) = pending_initial {
+                st.spawn_folder_scan(path);
+            }
+        }
+    } else {
+        unsafe {
+            let st = &mut *state_ptr;
+            st.render_now();
+            let _ = PostMessageW(hwnd, WM_APP_MOUNT_WEBVIEW, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        // Zero cold-start overhead: delay background silent update check by 3000ms after window is shown
+        if auto_check_updates && !bench_mode {
+            let _ = SetTimer(hwnd, UPDATE_DELAY_TIMER_ID, 3000, None);
+        }
+    }
+
+    let mut msg = MSG::default();
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = Box::from_raw(state_ptr);
+        OleUninitialize();
+    }
+
+    Ok(())
+}
+
+fn mount_webview_overlay(state: &mut AppState) {
+    if state.webview_mounted {
+        return;
+    }
+    // A device-loss rebuild in progress leaves no visual tree to host the overlay yet; the
+    // rebuild posts WM_APP_MOUNT_WEBVIEW again once the fresh renderer exists.
+    let Some(visual) = state
+        .renderer
+        .as_ref()
+        .map(|renderer| renderer.webview_visual.clone())
+    else {
+        return;
+    };
+    state.webview_mounted = true;
+    let hwnd = state.hwnd;
+    let wv_rc = state.webview.clone();
+    let state_raw = state as *mut AppState as usize;
+
+    WebViewHost::init_async(wv_rc, hwnd, visual, move |action| unsafe {
+        let st = &mut *(state_raw as *mut AppState);
+        st.handle_ui_action(action);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// P1-2: window backdrop material — Win11 DWM acrylic → Win10 legacy acrylic → solid
+// ---------------------------------------------------------------------------
+
+/// Build number where `DWMWA_SYSTEMBACKDROP_TYPE` (DWM system backdrop / acrylic) shipped:
+/// Windows 11 22H2 (build 22621). Windows 10 only has the legacy accent API.
+const DWM_SYSTEM_BACKDROP_MIN_BUILD: u32 = 22621;
+/// `WCA_ACCENT_POLICY` from uxtheme.h (undocumented, unchanged since Windows 10 1607).
+const WCA_ACCENT_POLICY: u32 = 19;
+/// `ACCENT_ENABLE_ACRYLICBLURBEHIND` — acrylic blur behind the window (Windows 10 1803+).
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+/// `ACCENT_DISABLED` — clears any accent policy previously applied to the window.
+const ACCENT_DISABLED: u32 = 0;
+
+/// `ACCENT_POLICY` (uxtheme.h).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    /// `AABBGGRR` — tint painted over the blurred backdrop.
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+/// `WINDOWCOMPOSITIONATTRIBDATA` (uxtheme.h).
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    data: *mut c_void,
+    size: usize,
+}
+
+/// Options for `GLASSVIEW_FORCE_BACKDROP`, used to exercise every fallback on one machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackdropOverride {
+    Dwm,
+    LegacyAcrylic,
+    Solid,
+}
+
+/// Which backdrop material the window actually ended up using.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackdropStrategy {
+    /// Win11 22H2+: `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW` (DWM acrylic).
+    DwmSystemBackdrop,
+    /// Win10: `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)` + theme tint.
+    LegacyAcrylic,
+    /// Both APIs unavailable/failed: nothing extra applied — the canvas keeps drawing its own
+    /// semi-transparent solid substrate, which composites cleanly over the desktop (lossless).
+    SemiTransparentSolid,
+}
+
+impl BackdropStrategy {
+    pub fn label(self) -> &'static str {
+        match self {
+            BackdropStrategy::DwmSystemBackdrop => "dwm-acrylic",
+            BackdropStrategy::LegacyAcrylic => "legacy-acrylic",
+            BackdropStrategy::SemiTransparentSolid => "semi-transparent-solid",
+        }
+    }
+}
+
+/// `DWMWA_SYSTEMBACKDROP_TYPE` only exists on Windows 11 22H2 (build 22621) and newer.
+pub fn supports_dwm_system_backdrop(build: u32) -> bool {
+    build >= DWM_SYSTEM_BACKDROP_MIN_BUILD
+}
+
+/// Parses `GLASSVIEW_FORCE_BACKDROP` (`dwm` | `legacy` | `solid`); unknown values are ignored.
+pub fn parse_backdrop_override(value: Option<&str>) -> Option<BackdropOverride> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "dwm" => Some(BackdropOverride::Dwm),
+        "legacy" | "acrylic" | "win10" => Some(BackdropOverride::LegacyAcrylic),
+        "solid" | "none" => Some(BackdropOverride::Solid),
+        _ => None,
+    }
+}
+
+/// The backdrop backends to try, in order, for this OS build and override. Every list ends in
+/// `SemiTransparentSolid`, which cannot fail (it is the canvas's own translucent substrate).
+pub fn backdrop_candidates(build: u32, force: Option<BackdropOverride>) -> Vec<BackdropStrategy> {
+    use BackdropStrategy::*;
+    match force {
+        Some(BackdropOverride::Solid) => vec![SemiTransparentSolid],
+        Some(BackdropOverride::LegacyAcrylic) => vec![LegacyAcrylic, SemiTransparentSolid],
+        Some(BackdropOverride::Dwm) => {
+            vec![DwmSystemBackdrop, LegacyAcrylic, SemiTransparentSolid]
+        }
+        None if supports_dwm_system_backdrop(build) => {
+            vec![DwmSystemBackdrop, LegacyAcrylic, SemiTransparentSolid]
+        }
+        None => vec![LegacyAcrylic, SemiTransparentSolid],
+    }
+}
+
+/// Acrylic tint (`AABBGGRR`) for the legacy accent API, derived from the same obsidian /
+/// alabaster substrate colours the canvas draws itself: dark #0E1118, light #EDF2FA at 80%.
+pub fn acrylic_tint(light_theme: bool) -> u32 {
+    if light_theme {
+        // A=0xCC, RGB(0xED, 0xF2, 0xFA) → 0xCCFAF2ED
+        0xCCFA_F2ED
+    } else {
+        // A=0xCC, RGB(0x0E, 0x11, 0x18) → 0xCC18110E
+        0xCC18_110E
+    }
+}
+
+/// Tries each candidate in order and returns the first strategy whose API call succeeded.
+/// `SemiTransparentSolid` always succeeds (it needs no API at all).
+pub fn pick_backdrop(
+    candidates: &[BackdropStrategy],
+    mut try_dwm: impl FnMut() -> bool,
+    mut try_legacy: impl FnMut() -> bool,
+) -> BackdropStrategy {
+    for candidate in candidates {
+        let applied = match candidate {
+            BackdropStrategy::DwmSystemBackdrop => try_dwm(),
+            BackdropStrategy::LegacyAcrylic => try_legacy(),
+            BackdropStrategy::SemiTransparentSolid => return BackdropStrategy::SemiTransparentSolid,
+        };
+        if applied {
+            return *candidate;
+        }
+    }
+    BackdropStrategy::SemiTransparentSolid
+}
+
+/// OS build number from `ntdll!RtlGetVersion` (the only version API not subject to the
+/// compatibility manifest). Returns 0 when unavailable, which skips the Win11-only path.
+fn windows_build_number() -> u32 {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        csd: [u16; 128],
+    }
+    unsafe {
+        let Ok(ntdll) = GetModuleHandleW(w!("ntdll.dll")) else {
+            return 0;
+        };
+        let Some(proc) = GetProcAddress(ntdll, s!("RtlGetVersion")) else {
+            return 0;
+        };
+        let rtl_get_version: unsafe extern "system" fn(*mut OsVersionInfoW) -> i32 =
+            std::mem::transmute(proc);
+        let mut info: OsVersionInfoW = std::mem::zeroed();
+        info.size = std::mem::size_of::<OsVersionInfoW>() as u32;
+        if rtl_get_version(&mut info) == 0 {
+            info.build
+        } else {
+            0
+        }
+    }
+}
+
+/// Calls `user32!SetWindowCompositionAttribute(WCA_ACCENT_POLICY, policy)`, resolved at run
+/// time so the binary still loads on systems without the export.
+fn set_window_composition_accent(hwnd: HWND, policy: &AccentPolicy) -> bool {
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
+            return false;
+        };
+        let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else {
+            return false;
+        };
+        let set_accent: unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32 =
+            std::mem::transmute(proc);
+        let mut data = WindowCompositionAttribData {
+            attrib: WCA_ACCENT_POLICY,
+            data: policy as *const AccentPolicy as *mut c_void,
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        set_accent(hwnd, &mut data) != 0
+    }
+}
+
+/// P1-2: applies the best backdrop material this OS offers and reports which one won:
+///   1. Win11 22H2+: DWM `DWMWA_SYSTEMBACKDROP_TYPE` acrylic;
+///   2. otherwise / if that fails: `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)`
+///      with the dark/light tint (`acrylic_tint`);
+///   3. if that fails too: `SemiTransparentSolid` — nothing extra is applied and the canvas
+///      keeps its own semi-transparent solid substrate (lossless fallback, never an error).
+fn apply_window_backdrop(hwnd: HWND, light_theme: bool) -> BackdropStrategy {
+    let build = windows_build_number();
+    let force = parse_backdrop_override(std::env::var("GLASSVIEW_FORCE_BACKDROP").ok().as_deref());
+    let candidates = backdrop_candidates(build, force);
+    let dark_mode = !light_theme;
+
+    unsafe {
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+        apply_window_corner_preference(hwnd);
+
+        let dark_val: i32 = if dark_mode { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_val as *const _ as *const c_void,
+            std::mem::size_of_val(&dark_val) as u32,
+        );
+    }
+
+    // Drop any accent policy left over from an earlier pass (e.g. a theme switch while the
+    // legacy acrylic was active); the winning strategy re-applies what it needs.
+    let _ = set_window_composition_accent(
+        hwnd,
+        &AccentPolicy {
+            accent_state: ACCENT_DISABLED,
+            ..Default::default()
+        },
+    );
+
+    let strategy = pick_backdrop(
+        &candidates,
+        || unsafe {
+            let backdrop: i32 = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &backdrop as *const _ as *const c_void,
+                std::mem::size_of_val(&backdrop) as u32,
+            )
+            .is_ok()
+        },
+        || {
+            let policy = AccentPolicy {
+                accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                accent_flags: 2, // draw the tint over the whole window
+                gradient_color: acrylic_tint(light_theme),
+                animation_id: 0,
+            };
+            set_window_composition_accent(hwnd, &policy)
+        },
+    );
+
+    match strategy {
+        BackdropStrategy::DwmSystemBackdrop => {
+            eprintln!(
+                "[GlassView] window backdrop: {} (DWM system acrylic, build {build})",
+                strategy.label()
+            );
+        }
+        BackdropStrategy::LegacyAcrylic => {
+            eprintln!(
+                "[GlassView] window backdrop: {} (Win10 accent acrylic, build {build}, tint #{:08X})",
+                strategy.label(),
+                acrylic_tint(light_theme)
+            );
+        }
+        BackdropStrategy::SemiTransparentSolid => {
+            eprintln!(
+                "[GlassView] window backdrop: {} (no backdrop API succeeded on build {build}; canvas keeps its own translucent substrate)",
+                strategy.label()
+            );
+        }
+    }
+    strategy
+}
+
+/// Keeps the DWM corner state in sync with the maximize state: rounded corners on a restored
+/// window, square corners while maximized (so the maximized client area fills the monitor edge
+/// to edge without DWM rounding/clipping its corners). Safe to call at any time.
+fn apply_window_corner_preference(hwnd: HWND) {
+    unsafe {
+        let maximized = IsZoomed(hwnd).as_bool();
+        let corner = if maximized {
+            DWMWCP_DONOTROUND
+        } else {
+            DWMWCP_ROUND
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const c_void,
+            std::mem::size_of_val(&corner) as u32,
+        );
+    }
+}
+
+/// Size in bytes of the given file (0 when the path is missing or unreadable).
+fn file_size_of(path: Option<&Path>) -> u64 {
+    path.and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+/// P2-1: guard for the `Del` / 移入回收站 action. Only a real file open in View mode may be
+/// recycled: a clipboard image has no path, annotate/crop mode uses `Del` to delete the
+/// selected annotation instead, and an open IME text box or unsaved-changes modal owns the
+/// keystroke. Pure, so the rules are unit tested without a window.
+fn can_recycle_current(
+    mode: EditorMode,
+    has_path: bool,
+    ime_active: bool,
+    modal_open: bool,
+) -> bool {
+    mode == EditorMode::View && has_path && !ime_active && !modal_open
+}
+
+/// P2-5: what a native `Esc` key press means given what is currently on screen. The modal
+/// dialogs (Recycle Bin confirmation, static-rasterization risk) are handled before this
+/// and own Esc outright. Layering mirrors the WebView keydown bridge: the canvas context
+/// menu first, then any other dismissible popover (EXIF info / settings / update card /
+/// custom color picker), and only when nothing is open does Esc reach the mode shortcuts
+/// (cancel crop / leave annotate) or close the window. Pure, so the layering is unit tested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EscapeTarget {
+    /// Close the canvas context menu (host-side flag + UI close script).
+    CloseContextMenu,
+    /// Ask the WebView to dismiss its top-most popover; the window stays open.
+    DismissPopover,
+    /// Nothing is in the way: run the mode's own Esc (View mode closes the window).
+    ModeShortcut,
+}
+
+fn escape_target(context_menu_open: bool, popover_open: bool) -> EscapeTarget {
+    if context_menu_open {
+        EscapeTarget::CloseContextMenu
+    } else if popover_open {
+        EscapeTarget::DismissPopover
+    } else {
+        EscapeTarget::ModeShortcut
+    }
+}
+
+fn is_windows_light_theme() -> bool {
+    let mut val: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut val as *mut u32 as *mut c_void),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    ok && val != 0
+}
+
+fn open_file_dialog(hwnd: HWND) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("所有支持的图片格式"),
+                pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.gif;*.svg;*.svgz;*.bmp;*.tif;*.tiff;*.ico;*.psd;*.tga;*.qoi;*.ppm;*.heic;*.avif;*.dng;*.cr2;*.nef;*.arw"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("所有文件"),
+                pszSpec: w!("*.*"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        dialog.Show(hwnd).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path_str = pwstr.to_string().ok()?;
+        windows::Win32::System::Com::CoTaskMemFree(Some(pwstr.0 as *const _));
+        Some(PathBuf::from(path_str))
+    }
+}
+
+fn save_file_dialog(hwnd: HWND, current: Option<&Path>) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("PNG 无损图片 (*.png)"),
+                pszSpec: w!("*.png"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("JPEG 图片 (*.jpg)"),
+                pszSpec: w!("*.jpg"),
+            },
+            // P2-3: WebP export (lossless, pure-Rust image-webp encoder).
+            COMDLG_FILTERSPEC {
+                pszName: w!("WebP 无损图片 (*.webp)"),
+                pszSpec: w!("*.webp"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("BMP 位图 (*.bmp)"),
+                pszSpec: w!("*.bmp"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        let _ = dialog.SetDefaultExtension(w!("png"));
+        let suggested = match current.and_then(|p| p.file_stem()).and_then(|s| s.to_str()) {
+            Some(stem) => format!("{stem}_edited.png"),
+            // Clipboard images have no source name: offer a sensible PNG file name.
+            None => format!("{CLIPBOARD_IMAGE_NAME}.png"),
+        };
+        let suggested = HSTRING::from(suggested);
+        let _ = dialog.SetFileName(PCWSTR(suggested.as_ptr()));
+        dialog.Show(hwnd).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path_str = pwstr.to_string().ok()?;
+        windows::Win32::System::Com::CoTaskMemFree(Some(pwstr.0 as *const _));
+        Some(PathBuf::from(path_str))
+    }
+}
+
+fn open_external_uri(hwnd: HWND, uri: &str) {
+    let h_uri = HSTRING::from(uri);
+    unsafe {
+        let _ = ShellExecuteW(
+            hwnd,
+            w!("open"),
+            PCWSTR(h_uri.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOW,
+        );
+    }
+}
+
+fn begin_native_window_drag(hwnd: HWND) {
+    unsafe {
+        let _ = ReleaseCapture();
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let lp = (((pt.y as u16) as usize) << 16) | ((pt.x as u16) as usize);
+        SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(lp as isize));
+    }
+}
+
+fn loword(l: usize) -> i32 {
+    (l & 0xFFFF) as i16 as i32
+}
+
+fn hiword(l: usize) -> i32 {
+    ((l >> 16) & 0xFFFF) as i16 as i32
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let _cs = &*(lparam.0 as *const CREATESTRUCTW);
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+        // Frameless window: the whole window rect becomes the client area. When maximized, the
+        // window rect overhangs the monitor by the invisible resize border, so inset the client
+        // rect by that thickness (classic custom-titlebar fix) to keep content on-screen.
+        if IsZoomed(hwnd).as_bool() {
+            let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
+            if !params.is_null() {
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                let border_x = GetSystemMetricsForDpi(SM_CXFRAME, dpi)
+                    + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                let border_y = GetSystemMetricsForDpi(SM_CYFRAME, dpi)
+                    + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                let rc = &mut (*params).rgrc[0];
+                rc.left += border_x;
+                rc.right -= border_x;
+                rc.top += border_y;
+                rc.bottom -= border_y;
+            }
+        }
+        return LRESULT(0);
+    }
+
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *ptr;
+
+    match msg {
+        WM_APP_DECODE_DONE => {
+            while let Ok(res) = state.decode_rx.try_recv() {
+                state.apply_decoded(res);
+            }
+            LRESULT(0)
+        }
+        WM_APP_FOLDER_SCANNED => {
+            while let Ok(nav) = state.folder_rx.try_recv() {
+                // A scan that finishes after the user pasted a clipboard image must not
+                // resurrect the previous folder's prev/next navigation.
+                if state.current_path.is_none() {
+                    continue;
+                }
+                state.folder_nav = nav;
+                state.push_ui_state(None);
+                state.trigger_adjacent_preload();
+            }
+            LRESULT(0)
+        }
+        WM_APP_PRELOAD_DONE => {
+            while let Ok(msg) = state.preload_rx.try_recv() {
+                state.insert_cache(msg.path, msg.asset);
+            }
+            LRESULT(0)
+        }
+        WM_APP_SVG_RERASTER_DONE => {
+            while let Ok(msg) = state.svg_rx.try_recv() {
+                if msg.gen_id == state.decode_gen.load(Ordering::SeqCst) {
+                    if let Some(asset) = &mut state.current_asset {
+                        let scale_ratio = msg.scale / asset.svg_raster_scale.max(0.01);
+                        asset.width = msg.frame.width;
+                        asset.height = msg.frame.height;
+                        asset.svg_raster_scale = msg.scale;
+                        asset.frames = vec![msg.frame];
+                        if !state.view.fit_mode {
+                            state.view.zoom /= scale_ratio;
+                        }
+                        let frame_copy = asset.primary_frame().clone();
+                        if state.upload_frame_recovering(&frame_copy).is_ok() {
+                            state.render_now();
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_THUMBS_DONE => {
+            state.drain_thumb_results();
+            LRESULT(0)
+        }
+        WM_APP_EXTERNAL_OPEN => {
+            while let Ok(opt_path) = state.external_rx.try_recv() {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(hwnd);
+                if let Some(p) = opt_path {
+                    if p.is_file() {
+                        state.guard_dirty_or_run(PendingNav::OpenPath(p, true));
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_MOUNT_WEBVIEW => {
+            mount_webview_overlay(state);
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_EVENT => {
+            while let Ok(ev) = state.update_rx.try_recv() {
+                state.process_update_event(ev);
+            }
+            LRESULT(0)
+        }
+        WM_APP_GRACEFUL_SHUTDOWN => {
+            state.guard_dirty_or_run(PendingNav::Close);
+            LRESULT(0)
+        }
+        WM_APP_DRAG_OVER => {
+            let active = wparam.0 != 0;
+            let script = format!(
+                "if(window.__glassview_set_drag_over)window.__glassview_set_drag_over({active});"
+            );
+            state.webview.borrow_mut().exec_script(&script);
+            LRESULT(0)
+        }
+        WM_APP_DROP_PATH => {
+            let raw = lparam.0 as *mut PathBuf;
+            if !raw.is_null() {
+                let path = *Box::from_raw(raw);
+                if path.is_file() {
+                    state.guard_dirty_or_run(PendingNav::OpenPath(path, true));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == ANIM_TIMER_ID {
+                state.advance_anim_frame();
+            } else if wparam.0 == SVG_DEBOUNCE_TIMER_ID {
+                let _ = KillTimer(hwnd, SVG_DEBOUNCE_TIMER_ID);
+                state.maybe_spawn_svg_reraster();
+            } else if wparam.0 == UPDATE_DELAY_TIMER_ID {
+                let _ = KillTimer(hwnd, UPDATE_DELAY_TIMER_ID);
+                state.trigger_check_update(true);
+            } else if wparam.0 == RENDER_RETRY_TIMER_ID {
+                // P1-2: the rebuild after a device loss failed (graphics stack still
+                // restarting) — try again; the timer is killed once a frame renders cleanly.
+                if state.renderer.is_none() {
+                    state.rebuild_renderer(DeviceLossKind::Removed);
+                }
+                if state.renderer.is_some() {
+                    state.render_now();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as u32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
+            if w > 0 && h > 0 {
+                if let Some(renderer) = state.renderer.as_mut() {
+                    let _ = renderer.resize(w, h);
+                }
+                state.webview.borrow().resize(w as i32, h as i32);
+                state.render_now();
+            }
+            // Push maximize/restore state so the WebView can swap the maximize/restore glyph,
+            // and keep the DWM corner preference in sync (rounded restored / square maximized).
+            let size_kind = wparam.0 as u32;
+            if size_kind == SIZE_MAXIMIZED || size_kind == SIZE_RESTORED {
+                apply_window_corner_preference(hwnd);
+                state.push_ui_state(None);
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xFFFF) as f32;
+            state.webview.borrow_mut().set_dpi_scale(new_dpi / 96.0);
+            // M1b-4: the glass blur sigma and the reported CSS-px rects both scale with DPI.
+            // Re-scale the widgets cached so far instead of waiting for the next UI report.
+            if let Some(renderer) = state.renderer.as_mut() {
+                let _ = renderer.set_glass_dpi_scale(new_dpi / 96.0);
+            }
+            state.glass_rects_phys.clear();
+            state.apply_glass_regions();
+            let suggested = &*(lparam.0 as *const RECT);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOZORDER,
+            );
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            if state.config.theme_mode == ThemeMode::System {
+                state.apply_visual_settings();
+                state.push_ui_state(None);
+            }
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            let hdrop = HDROP(wparam.0 as *mut _);
+            // P1-1: buffer sized from DragQueryFileW's own length query — the old fixed
+            // [u16; 1024] stack buffer truncated dropped paths past 1023 characters.
+            let path = clipboard::hdrop_paths(hdrop).into_iter().next();
+            DragFinish(hdrop);
+            if let Some(path) = path {
+                if path.is_file() {
+                    state.guard_dirty_or_run(PendingNav::OpenPath(path, true));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let x = loword(lparam.0 as usize);
+            let y = hiword(lparam.0 as usize);
+
+            if !matches!(state.canvas_drag, CanvasDrag::None) {
+                state.handle_canvas_mousemove(x, y);
+                return LRESULT(0);
+            }
+
+            let keys = if (wparam.0 & 1) != 0 {
+                COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON
+            } else {
+                COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE
+            };
+            state
+                .webview
+                .borrow()
+                .send_mouse_input(COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE, keys, 0, x, y);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = loword(lparam.0 as usize);
+            let y = hiword(lparam.0 as usize);
+            // P2-1: any left click dismisses the canvas context menu (the WebView closes its
+            // own copy on pointerdown / via `__glassview_dismiss_popovers`).
+            state.context_menu_open = false;
+            if state.webview.borrow().is_point_in_ui(x, y) {
+                state.ui_mouse_captured = true;
+                SetCapture(hwnd);
+                state.webview.borrow().send_mouse_input(
+                    COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN,
+                    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON,
+                    0,
+                    x,
+                    y,
+                );
+            } else {
+                // P2-1: a canvas click hands keyboard focus back to the native window, so the
+                // single-key shortcuts (E / R / arrows / ...) keep working after a dock button
+                // or filmstrip tile click moved focus into the WebView.
+                let _ = SetFocus(hwnd);
+                state.webview.borrow_mut().exec_script(
+                    "if(window.__glassview_dismiss_popovers)window.__glassview_dismiss_popovers();",
+                );
+                state.handle_canvas_mousedown(x, y);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x = loword(lparam.0 as usize);
+            let y = hiword(lparam.0 as usize);
+            if !matches!(state.canvas_drag, CanvasDrag::None) {
+                state.handle_canvas_mouseup();
+            } else if state.ui_mouse_captured {
+                state.ui_mouse_captured = false;
+                let _ = ReleaseCapture();
+                state.webview.borrow().send_mouse_input(
+                    COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP,
+                    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE,
+                    0,
+                    x,
+                    y,
+                );
+            } else {
+                state.webview.borrow().send_mouse_input(
+                    COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP,
+                    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE,
+                    0,
+                    x,
+                    y,
+                );
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let x = loword(lparam.0 as usize);
+            let y = hiword(lparam.0 as usize);
+            if !state.webview.borrow().is_point_in_ui(x, y) {
+                if state.mode == EditorMode::Annotate {
+                    let Some(pt) = state.renderer.as_ref().map(|renderer| {
+                        renderer.screen_to_image(
+                            x as f32,
+                            y as f32,
+                            &state.view,
+                            &state.doc,
+                            state.mode,
+                        )
+                    }) else {
+                        return LRESULT(0);
+                    };
+                    let tol = (14.0 / state.view.zoom.max(0.1)).clamp(4.0, 48.0);
+                    if let Some(hit_id) = state.doc.hit_test_item(pt, tol) {
+                        if let Some(item) = state.doc.items.iter().find(|i| i.id == hit_id).cloned()
+                        {
+                            if let AnnotationKind::Text {
+                                pos,
+                                content,
+                                color_rgb,
+                                font_size,
+                                bg_rgb,
+                            } = item.kind
+                            {
+                                state.open_ime_at(
+                                    pos,
+                                    Some((hit_id, content, color_rgb, font_size, bg_rgb)),
+                                );
+                                return LRESULT(0);
+                            }
+                        }
+                    }
+                } else if state.mode == EditorMode::View {
+                    let dpi = state.webview.borrow().dpi_scale();
+                    if (y as f32 / dpi) <= 56.0 || state.current_asset.is_none() {
+                        state.handle_ui_action(UiAction::ToggleMaximize);
+                    } else {
+                        state.toggle_fit_actual();
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            let x = loword(lparam.0 as usize);
+            let y = hiword(lparam.0 as usize);
+            if state.webview.borrow().is_point_in_ui(x, y) {
+                state.webview.borrow().send_mouse_input(
+                    COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN,
+                    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS(2),
+                    0,
+                    x,
+                    y,
+                );
+            } else if state.mode == EditorMode::View
+                && state.current_asset.is_some()
+                && !state.ime_active
+                && state.pending_nav.is_none()
+                && state.pending_recycle.is_none()
+                && state.pending_static_save.is_none()
+            {
+                // P2-1: canvas context menu. Physical pixels -> CSS px for the WebView.
+                let _ = SetFocus(hwnd);
+                let dpi = state.webview.borrow().dpi_scale();
+                let cx = (x as f32 / dpi).round() as i32;
+                let cy = (y as f32 / dpi).round() as i32;
+                state.context_menu_open = true;
+                state.webview.borrow_mut().exec_script(&format!(
+                    "if(window.__glassview_context_menu)window.__glassview_context_menu({cx},{cy});"
+                ));
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let x = loword(lparam.0 as usize);
+            let y = hiword(lparam.0 as usize);
+            if state.webview.borrow().is_point_in_ui(x, y) {
+                state.webview.borrow().send_mouse_input(
+                    COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP,
+                    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE,
+                    0,
+                    x,
+                    y,
+                );
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            let mut pt = POINT {
+                x: loword(lparam.0 as usize),
+                y: hiword(lparam.0 as usize),
+            };
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+
+            // P2-1: scrolling dismisses the canvas context menu.
+            if state.context_menu_open {
+                state.context_menu_open = false;
+                state.webview.borrow_mut().exec_script(
+                    "if(window.__glassview_close_context_menu)window.__glassview_close_context_menu();",
+                );
+            }
+            if state.webview.borrow().is_point_in_ui(pt.x, pt.y) {
+                state.webview.borrow().send_mouse_input(
+                    COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL,
+                    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE,
+                    delta as u32,
+                    pt.x,
+                    pt.y,
+                );
+            } else {
+                let factor = if delta > 0 { 1.15 } else { 1.0 / 1.15 };
+                state.zoom_by(factor, Some((pt.x as f32, pt.y as f32)));
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if state.ime_active {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let vk = wparam.0 as u16;
+            let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+
+            // P2-1: the glass "移入回收站" dialog is modal — Esc cancels it and every other
+            // key is swallowed so no shortcut can act on the file awaiting confirmation.
+            if state.pending_recycle.is_some() {
+                if vk == VK_ESCAPE.0 {
+                    state.handle_ui_action(UiAction::CancelRecycle);
+                }
+                return LRESULT(0);
+            }
+            // P2-3: the static-rasterization risk dialog is modal too — Esc cancels it and
+            // every other key is swallowed so no shortcut can save behind the question.
+            if state.pending_static_save.is_some() {
+                if vk == VK_ESCAPE.0 {
+                    state.handle_ui_action(UiAction::StaticSaveChoice("cancel".to_string()));
+                }
+                return LRESULT(0);
+            }
+            if vk == VK_ESCAPE.0 {
+                // P2-1 + P2-5: Esc is layered. An open canvas context menu is closed first;
+                // then any other dismissible popover (EXIF info, settings, update card,
+                // custom color picker) — the UI closes its top-most surface through
+                // `__glassview_escape_popover` and the window stays open. Only when nothing
+                // is open does Esc fall through to the mode shortcut (View mode closes).
+                match escape_target(state.context_menu_open, state.popover_open) {
+                    EscapeTarget::CloseContextMenu => {
+                        state.context_menu_open = false;
+                        state.webview.borrow_mut().exec_script(
+                            "if(window.__glassview_close_context_menu)window.__glassview_close_context_menu();",
+                        );
+                        return LRESULT(0);
+                    }
+                    EscapeTarget::DismissPopover => {
+                        state.webview.borrow_mut().exec_script(
+                            "if(window.__glassview_escape_popover)window.__glassview_escape_popover();",
+                        );
+                        return LRESULT(0);
+                    }
+                    EscapeTarget::ModeShortcut => {}
+                }
+                match state.mode {
+                    EditorMode::Crop => state.handle_ui_action(UiAction::CancelCrop),
+                    EditorMode::Annotate => state.handle_ui_action(UiAction::SetMode(EditorMode::View)),
+                    EditorMode::View => state.handle_ui_action(UiAction::Close),
+                }
+            } else if ctrl && vk == b'Z' as u16 {
+                state.handle_ui_action(UiAction::Undo);
+            } else if ctrl && vk == b'Y' as u16 {
+                state.handle_ui_action(UiAction::Redo);
+            } else if ctrl && shift && vk == b'S' as u16 {
+                state.handle_ui_action(UiAction::SaveAs);
+            } else if ctrl && vk == b'S' as u16 {
+                state.handle_ui_action(UiAction::Save);
+            } else if ctrl && vk == b'C' as u16 {
+                state.handle_ui_action(UiAction::CopyImage);
+            } else if ctrl && vk == b'V' as u16 {
+                state.paste_from_clipboard();
+            } else if ctrl && vk == b'O' as u16 {
+                state.handle_ui_action(UiAction::OpenFile);
+            } else if ctrl && vk == VK_OEM_COMMA.0 {
+                state.webview.borrow_mut().exec_script(
+                    "if(window.__glassview_toggle_settings)window.__glassview_toggle_settings();",
+                );
+            } else if vk == VK_DELETE.0 || vk == VK_BACK.0 {
+                if state.mode == EditorMode::Annotate {
+                    state.handle_ui_action(UiAction::DeleteSelected);
+                } else if vk == VK_DELETE.0 {
+                    // P2-1: View mode Del moves the file to the Recycle Bin. Backspace keeps
+                    // its old no-op so a stray Backspace can never recycle anything.
+                    state.handle_ui_action(UiAction::RecycleCurrent);
+                }
+            } else if vk == VK_LEFT.0 && state.mode == EditorMode::View {
+                state.handle_ui_action(UiAction::Prev);
+            } else if vk == VK_RIGHT.0 && state.mode == EditorMode::View {
+                state.handle_ui_action(UiAction::Next);
+            } else if vk == VK_SPACE.0 && state.mode == EditorMode::View {
+                state.handle_ui_action(UiAction::ToggleAnim);
+            } else if vk == VK_OEM_PLUS.0 {
+                state.handle_ui_action(UiAction::ZoomIn);
+            } else if vk == VK_OEM_MINUS.0 {
+                state.handle_ui_action(UiAction::ZoomOut);
+            } else if vk == b'0' as u16 {
+                state.handle_ui_action(UiAction::ZoomFit);
+            } else if !ctrl && vk == b'E' as u16 {
+                let next = if state.mode == EditorMode::Annotate {
+                    EditorMode::View
+                } else {
+                    EditorMode::Annotate
+                };
+                state.handle_ui_action(UiAction::SetMode(next));
+            } else if !ctrl && vk == b'I' as u16 && state.mode == EditorMode::View {
+                // P2-1: `I` toggles the right-side EXIF info overlay (View mode only).
+                state.handle_ui_action(UiAction::RequestInfo);
+            } else if !ctrl && vk == b'T' as u16 && state.mode == EditorMode::View {
+                // P2-1: `T` toggles the bottom thumbnail filmstrip (Annotate mode keeps `T`
+                // for the text tool below).
+                state.handle_ui_action(UiAction::ToggleFilmstrip);
+            } else if !ctrl && vk == b'C' as u16 {
+                state.handle_ui_action(UiAction::SetMode(EditorMode::Crop));
+            } else if !ctrl && state.mode == EditorMode::Annotate {
+                match vk as u8 {
+                    b'V' => state.handle_ui_action(UiAction::SetTool(ToolKind::Select)),
+                    b'R' => state.handle_ui_action(UiAction::SetTool(ToolKind::RectBox)),
+                    b'A' => state.handle_ui_action(UiAction::SetTool(ToolKind::Arrow)),
+                    b'M' => state.handle_ui_action(UiAction::SetTool(ToolKind::Mosaic)),
+                    b'P' => state.handle_ui_action(UiAction::SetTool(ToolKind::Stroke)),
+                    b'T' => state.handle_ui_action(UiAction::SetTool(ToolKind::Text)),
+                    b'B' => state.handle_ui_action(UiAction::SetTool(ToolKind::Callout)),
+                    _ => {}
+                }
+            } else if !ctrl && vk == b'R' as u16 {
+                state.handle_ui_action(UiAction::RotateCw);
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            // A maximized window's rect overhangs the monitor by the invisible resize border;
+            // exposing resize edges there would show resize cursors and let the user drag a
+            // maximized window loose. Treat the whole maximized window as client area.
+            if IsZoomed(hwnd).as_bool() {
+                return LRESULT(HTCLIENT as isize);
+            }
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rc);
+            let x = loword(lparam.0 as usize);
+            let y = hiword(lparam.0 as usize);
+            let border = 6;
+            let left = x < rc.left + border;
+            let right = x >= rc.right - border;
+            let top = y < rc.top + border;
+            let bottom = y >= rc.bottom - border;
+            if top && left {
+                return LRESULT(HTTOPLEFT as isize);
+            }
+            if top && right {
+                return LRESULT(HTTOPRIGHT as isize);
+            }
+            if bottom && left {
+                return LRESULT(HTBOTTOMLEFT as isize);
+            }
+            if bottom && right {
+                return LRESULT(HTBOTTOMRIGHT as isize);
+            }
+            if left {
+                return LRESULT(HTLEFT as isize);
+            }
+            if right {
+                return LRESULT(HTRIGHT as isize);
+            }
+            if top {
+                return LRESULT(HTTOP as isize);
+            }
+            if bottom {
+                return LRESULT(HTBOTTOM as isize);
+            }
+            LRESULT(HTCLIENT as isize)
+        }
+        WM_CLOSE => {
+            state.guard_dirty_or_run(PendingNav::Close);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            state.stop_anim_timer();
+            if state.drop_target.take().is_some() {
+                unsafe {
+                    let _ = RevokeDragDrop(hwnd);
+                }
+            }
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn file_size_of_reads_metadata_and_handles_missing_paths() {
+        assert_eq!(file_size_of(None), 0);
+        let missing = std::env::temp_dir()
+            .join("glassview-missing-dir-for-test")
+            .join("nope.bin");
+        assert_eq!(file_size_of(Some(&missing)), 0);
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "glassview-filesize-{}-{}.bin",
+            std::process::id(),
+            stamp
+        ));
+        std::fs::write(&path, [0u8; 37]).expect("write temp fixture");
+        assert_eq!(file_size_of(Some(&path)), 37);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fit_window_rect_scales_with_monitor_dpi_and_work_area() {
+        let work = (0, 0, 1920, 1040);
+        // 96 DPI: an 800×600 image opens 1:1 and centred in the work area.
+        assert_eq!(fit_window_rect(800, 600, work, 96), (560, 220, 800, 600));
+        // A DPI below 96 is treated as 96 (never shrinks below 1:1 logical).
+        assert_eq!(fit_window_rect(800, 600, work, 0), (560, 220, 800, 600));
+        // 150% DPI: the same image maps to 1200×900 physical, clamped to 84% of work height.
+        assert_eq!(fit_window_rect(800, 600, work, 144), (378, 83, 1164, 873));
+        // 200% DPI on a large work area: full 2× physical copy (800×600 → 1600×1200 physical).
+        assert_eq!(
+            fit_window_rect(800, 600, (0, 0, 2560, 1600), 192),
+            (480, 200, 1600, 1200)
+        );
+        // A 400×300 image at 200% would be 800×600 physical, below the 640×440 logical
+        // minimum (1280×880 physical) — the minimum wins, exactly like at 96 DPI.
+        assert_eq!(fit_window_rect(400, 300, (0, 0, 2560, 1400), 192), (640, 260, 1280, 880));
+        // Tiny images keep the 640×440 logical minimum, scaled with the monitor DPI.
+        assert_eq!(fit_window_rect(100, 100, work, 96), (640, 300, 640, 440));
+        assert_eq!(fit_window_rect(100, 100, (0, 0, 2560, 1400), 192), (640, 260, 1280, 880));
+        // A work area smaller than the minimum wins: 84% of the work area, never overflowing.
+        assert_eq!(fit_window_rect(100, 100, (0, 0, 500, 400), 96), (40, 32, 420, 336));
+        // Oversized images are clamped to 84% of the work area with the aspect ratio kept.
+        assert_eq!(fit_window_rect(8000, 6000, work, 96), (378, 83, 1164, 873));
+        // Secondary monitor to the right of the primary: centred inside its own work area.
+        assert_eq!(
+            fit_window_rect(800, 600, (1920, 0, 3840, 1040), 96),
+            (2480, 220, 800, 600)
+        );
+        // Sweep: every result stays fully inside the work area and keeps a positive size.
+        for dpi in [96u32, 120, 144, 192, 240] {
+            for (w, h) in [(1u32, 1u32), (640, 480), (1920, 1080), (3840, 2160), (12000, 400)] {
+                let (x, y, ww, wh) = fit_window_rect(w, h, (100, 50, 2020, 1090), dpi);
+                assert!(
+                    x >= 100 && y >= 50 && x + ww <= 2020 && y + wh <= 1090,
+                    "dpi {dpi} {w}x{h} -> {x},{y} {ww}x{wh}"
+                );
+                assert!(ww > 0 && wh > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn saved_file_format_label_matches_extension() {
+        assert_eq!(format_label_for_path(Path::new("a/b/c.png")), "PNG");
+        assert_eq!(format_label_for_path(Path::new("a/photo.JPG")), "JPEG");
+        assert_eq!(format_label_for_path(Path::new("x.jpeg")), "JPEG");
+        assert_eq!(format_label_for_path(Path::new("x.bmp")), "BMP");
+        assert_eq!(format_label_for_path(Path::new("x.TIFF")), "TIFF");
+        // P2-3: WebP exports adopt the decoder's own "WebP" label.
+        assert_eq!(format_label_for_path(Path::new("x.webp")), "WebP");
+        assert_eq!(format_label_for_path(Path::new("x.WEBP")), "WebP");
+        assert_eq!(format_label_for_path(Path::new("noext")), "PNG");
+    }
+
+    // -------------------------------------------------------------------------------------
+    // P1-2: window backdrop material cascade (Win11 DWM acrylic → Win10 legacy → solid)
+    // -------------------------------------------------------------------------------------
+
+    #[test]
+    fn backdrop_candidates_follow_os_build_and_override() {
+        use BackdropStrategy::*;
+        // Windows 10 (19045) and anything before 22621: no DWMWA_SYSTEMBACKDROP_TYPE —
+        // legacy acrylic first, semi-transparent solid behind it.
+        assert!(!supports_dwm_system_backdrop(19045));
+        assert!(!supports_dwm_system_backdrop(22620));
+        assert_eq!(
+            backdrop_candidates(19045, None),
+            vec![LegacyAcrylic, SemiTransparentSolid]
+        );
+        assert_eq!(backdrop_candidates(0, None), vec![LegacyAcrylic, SemiTransparentSolid]);
+        // Windows 11 22H2 (22621) and newer: DWM system acrylic first, legacy + solid behind.
+        assert!(supports_dwm_system_backdrop(22621));
+        assert!(supports_dwm_system_backdrop(28000));
+        assert_eq!(
+            backdrop_candidates(22621, None),
+            vec![DwmSystemBackdrop, LegacyAcrylic, SemiTransparentSolid]
+        );
+        // GLASSVIEW_FORCE_BACKDROP overrides for exercising every branch on one machine.
+        assert_eq!(
+            backdrop_candidates(28000, Some(BackdropOverride::LegacyAcrylic)),
+            vec![LegacyAcrylic, SemiTransparentSolid]
+        );
+        assert_eq!(
+            backdrop_candidates(28000, Some(BackdropOverride::Solid)),
+            vec![SemiTransparentSolid]
+        );
+        assert_eq!(
+            backdrop_candidates(19045, Some(BackdropOverride::Dwm)),
+            vec![DwmSystemBackdrop, LegacyAcrylic, SemiTransparentSolid]
+        );
+        // Parsing.
+        assert_eq!(parse_backdrop_override(Some("dwm")), Some(BackdropOverride::Dwm));
+        assert_eq!(
+            parse_backdrop_override(Some(" Legacy ")),
+            Some(BackdropOverride::LegacyAcrylic)
+        );
+        assert_eq!(
+            parse_backdrop_override(Some("win10")),
+            Some(BackdropOverride::LegacyAcrylic)
+        );
+        assert_eq!(parse_backdrop_override(Some("SOLID")), Some(BackdropOverride::Solid));
+        assert_eq!(parse_backdrop_override(Some("bogus")), None);
+        assert_eq!(parse_backdrop_override(None), None);
+    }
+
+    #[test]
+    fn backdrop_cascade_falls_through_to_solid_losslessly() {
+        use BackdropStrategy::*;
+        let win11 = backdrop_candidates(28000, None);
+        let win10 = backdrop_candidates(19045, None);
+
+        // Win11: DWM succeeds → DWM; the legacy accent is never called.
+        let mut legacy_calls = 0;
+        let s = pick_backdrop(&win11, || true, || {
+            legacy_calls += 1;
+            true
+        });
+        assert_eq!(s, DwmSystemBackdrop);
+        assert_eq!(legacy_calls, 0);
+
+        // Win11: DWM fails → legacy acrylic is tried next and wins.
+        assert_eq!(pick_backdrop(&win11, || false, || true), LegacyAcrylic);
+
+        // Win10: DWM is never attempted; legacy acrylic wins when the accent call succeeds.
+        let mut dwm_calls = 0;
+        let s = pick_backdrop(&win10, || {
+            dwm_calls += 1;
+            true
+        }, || true);
+        assert_eq!(s, LegacyAcrylic);
+        assert_eq!(dwm_calls, 0);
+
+        // Win10 with the accent API failing → semi-transparent solid: no error, no panic.
+        let s = pick_backdrop(&win10, || true, || false);
+        assert_eq!(s, SemiTransparentSolid);
+        assert_eq!(s.label(), "semi-transparent-solid");
+
+        // Forced solid: neither backdrop API is even attempted.
+        let solid = backdrop_candidates(28000, Some(BackdropOverride::Solid));
+        let s = pick_backdrop(
+            &solid,
+            || panic!("DWM must not be tried when solid is forced"),
+            || panic!("legacy accent must not be tried when solid is forced"),
+        );
+        assert_eq!(s, SemiTransparentSolid);
+
+        // An empty candidate list still lands on the lossless fallback.
+        assert_eq!(pick_backdrop(&[], || true, || true), SemiTransparentSolid);
+    }
+
+    #[test]
+    fn acrylic_tint_is_theme_specific_abgr() {
+        let dark = acrylic_tint(false);
+        let light = acrylic_tint(true);
+        assert_ne!(dark, light);
+        // AABBGGRR: 80% alpha over the canvas substrate colours (#0E1118 dark, #EDF2FA light).
+        assert_eq!(dark >> 24, 0xCC);
+        assert_eq!(light >> 24, 0xCC);
+        assert_eq!(dark & 0xFF, 0x0E); // R
+        assert_eq!((dark >> 8) & 0xFF, 0x11); // G
+        assert_eq!((dark >> 16) & 0xFF, 0x18); // B
+        assert_eq!(light & 0xFF, 0xED); // R
+        assert_eq!((light >> 8) & 0xFF, 0xF2); // G
+        assert_eq!((light >> 16) & 0xFF, 0xFA); // B
+    }
+
+    #[test]
+    fn recycle_guard_only_fires_for_a_real_file_in_view_mode() {
+        // The happy path: a file on disk, View mode, nothing in the way.
+        assert!(can_recycle_current(EditorMode::View, true, false, false));
+        // Clipboard images have no path — Del is silently ignored.
+        assert!(!can_recycle_current(EditorMode::View, false, false, false));
+        // Annotate / Crop: Del deletes the selected annotation instead of the file.
+        assert!(!can_recycle_current(EditorMode::Annotate, true, false, false));
+        assert!(!can_recycle_current(EditorMode::Crop, true, false, false));
+        // The IME text box owns the keystroke.
+        assert!(!can_recycle_current(EditorMode::View, true, true, false));
+        // The unsaved-changes modal is asking a question: never delete behind it.
+        assert!(!can_recycle_current(EditorMode::View, true, false, true));
+    }
+
+    /// P2-5: native Esc layering. A popover on screen (EXIF info via `I`, settings via
+    /// `Ctrl+,`, update card, custom color picker) must consume Esc before it can ever be
+    /// treated as the View-mode "close the window" shortcut; the context menu comes first;
+    /// only when nothing is open does Esc reach the mode shortcut.
+    #[test]
+    fn esc_closes_popovers_before_the_window_shortcut() {
+        use EscapeTarget::*;
+        // Nothing open → the mode shortcut (View closes the window, as before).
+        assert_eq!(escape_target(false, false), ModeShortcut);
+        // EXIF info / settings / update card / color picker open → dismiss the popover only.
+        assert_eq!(escape_target(false, true), DismissPopover);
+        // Canvas context menu open → close the menu (it also reports popover_open, and the
+        // context-menu branch still wins).
+        assert_eq!(escape_target(true, true), CloseContextMenu);
+        assert_eq!(escape_target(true, false), CloseContextMenu);
+        // Exhaustive: the only way to reach the mode shortcut is both flags false, i.e. a
+        // popover can never fall through to Close.
+        for menu in [false, true] {
+            for pop in [false, true] {
+                if menu || pop {
+                    assert_ne!(escape_target(menu, pop), ModeShortcut);
+                }
+            }
+        }
+    }
+}
