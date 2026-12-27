@@ -40,7 +40,7 @@ pub fn visible_tile_range(
     total: usize,
     overscan: usize,
 ) -> (usize, usize) {
-    if total == 0 || !(tile > 0.0) || !tile.is_finite() {
+    if total == 0 || tile.is_nan() || tile <= 0.0 || !tile.is_finite() {
         return (0, 0);
     }
     let scroll = if scroll_left.is_finite() {
@@ -96,12 +96,7 @@ pub fn thumb_dimensions(src_w: u32, src_h: u32, max_side: u32) -> (u32, u32) {
 
 /// Area-averaged box filter in premultiplied BGRA space (alpha-weighted averaging is
 /// correct for transparent images because the colour is already multiplied by alpha).
-pub fn downscale_pbgra(
-    src_w: u32,
-    src_h: u32,
-    pbgra: &[u8],
-    max_side: u32,
-) -> (u32, u32, Vec<u8>) {
+pub fn downscale_pbgra(src_w: u32, src_h: u32, pbgra: &[u8], max_side: u32) -> (u32, u32, Vec<u8>) {
     let (sw, sh) = (src_w.max(1) as usize, src_h.max(1) as usize);
     let (tw, th) = thumb_dimensions(src_w, src_h, max_side);
     if pbgra.len() < sw * sh * 4 {
@@ -115,10 +110,10 @@ pub fn downscale_pbgra(
     let mut out = vec![0u8; twu * thu * 4];
     for ty in 0..thu {
         let y0 = ty * sh / thu;
-        let y1 = (((ty + 1) * sh + thu - 1) / thu).min(sh).max(y0 + 1);
+        let y1 = ((ty + 1) * sh).div_ceil(thu).min(sh).max(y0 + 1);
         for tx in 0..twu {
             let x0 = tx * sw / twu;
-            let x1 = (((tx + 1) * sw + twu - 1) / twu).min(sw).max(x0 + 1);
+            let x1 = ((tx + 1) * sw).div_ceil(twu).min(sw).max(x0 + 1);
             let (mut b, mut g, mut r, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
             for y in y0..y1 {
                 let row = y * sw * 4;
@@ -224,7 +219,9 @@ fn wic_thumb_png(path: &Path, max_side: u32) -> Option<Vec<u8>> {
         let stride = tw.checked_mul(4)?;
         let len = (stride as usize).checked_mul(th as usize)?;
         let mut bgra = vec![0u8; len];
-        converter.CopyPixels(std::ptr::null(), stride, &mut bgra).ok()?;
+        converter
+            .CopyPixels(std::ptr::null(), stride, &mut bgra)
+            .ok()?;
 
         let frame = DecodedFrame {
             width: tw,
@@ -239,7 +236,7 @@ fn wic_thumb_png(path: &Path, max_side: u32) -> Option<Vec<u8>> {
 /// Standard base64 (RFC 4648, with padding) - enough to build data: URLs without a crate.
 pub fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = *chunk.get(1).unwrap_or(&0) as u32;
@@ -380,7 +377,10 @@ mod tests {
         assert_eq!((frame.width, frame.height), (96, 48));
         // Centre pixel keeps the source colour (opaque red-ish; BGRA premultiplied).
         let px = &frame.pixels_pbgra[(24 * 96 + 48) * 4..][..4];
-        assert!(px[2] > 200 && px[1] < 60 && px[3] == 255, "centre pixel {px:?}");
+        assert!(
+            px[2] > 200 && px[1] < 60 && px[3] == 255,
+            "centre pixel {px:?}"
+        );
     }
 
     #[test]

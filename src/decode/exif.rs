@@ -169,8 +169,8 @@ pub fn join_camera(make: Option<&str>, model: Option<&str>) -> Option<String> {
             let mk_l = mk.to_ascii_lowercase();
             let md_l = md.to_ascii_lowercase();
             let first_word = mk_l.split_whitespace().next().unwrap_or("");
-            let repeats_brand = md_l.contains(&mk_l)
-                || (!first_word.is_empty() && md_l.starts_with(first_word));
+            let repeats_brand =
+                md_l.contains(&mk_l) || (!first_word.is_empty() && md_l.starts_with(first_word));
             if repeats_brand {
                 Some(md.to_string())
             } else {
@@ -315,8 +315,8 @@ fn read_image_exif_wic(path: &Path) -> ImageExif {
         out.focal_length =
             query_rational(&reader, &exif_ifd_paths(0x920A)).and_then(format_focal_length);
         // 0x9003 DateTimeOriginal
-        out.taken_at = query_string(&reader, &exif_ifd_paths(0x9003))
-            .and_then(|s| format_exif_datetime(&s));
+        out.taken_at =
+            query_string(&reader, &exif_ifd_paths(0x9003)).and_then(|s| format_exif_datetime(&s));
         out
     }
 }
@@ -655,32 +655,32 @@ impl SourceExif {
     }
 
     fn from_wic_reader(reader: &IWICMetadataQueryReader) -> Self {
-        let mut out = Self::default();
-        out.make = query_string(reader, &ifd0_paths(0x010F));
-        out.model = query_string(reader, &ifd0_paths(0x0110));
-        out.datetime = query_string(reader, &ifd0_paths(0x0132));
-        out.orientation = query_u32(reader, &ifd0_paths(0x0112)).map(|v| v as u16);
-        out.exposure_time = query_rational(reader, &exif_ifd_paths(0x829A));
-        out.f_number = query_rational(reader, &exif_ifd_paths(0x829D));
-        out.exposure_program = query_u32(reader, &exif_ifd_paths(0x8822)).map(|v| v as u16);
-        out.iso = query_iso(reader, &exif_ifd_paths(0x8827));
-        out.exif_version = query_string(reader, &exif_ifd_paths(0x9000))
-            .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
-            .or_else(|| {
-                // UNDEFINED(4) tags such as ExifVersion come back as VT_VECTOR|VT_UI1.
-                query_bytes(reader, &exif_ifd_paths(0x9000))
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
-            });
-        out.datetime_original = query_string(reader, &exif_ifd_paths(0x9003));
-        out.datetime_digitized = query_string(reader, &exif_ifd_paths(0x9004));
-        out.metering_mode = query_u32(reader, &exif_ifd_paths(0x9207)).map(|v| v as u16);
-        out.flash = query_u32(reader, &exif_ifd_paths(0x9209)).map(|v| v as u16);
-        out.focal_length = query_rational(reader, &exif_ifd_paths(0x920A));
-        out.white_balance = query_u32(reader, &exif_ifd_paths(0xA403)).map(|v| v as u16);
-        out.focal_length_35mm = query_u32(reader, &exif_ifd_paths(0xA405)).map(|v| v as u16);
-        out.lens_model = query_string(reader, &exif_ifd_paths(0xA434));
-        out
+        Self {
+            make: query_string(reader, &ifd0_paths(0x010F)),
+            model: query_string(reader, &ifd0_paths(0x0110)),
+            datetime: query_string(reader, &ifd0_paths(0x0132)),
+            orientation: query_u32(reader, &ifd0_paths(0x0112)).map(|v| v as u16),
+            exposure_time: query_rational(reader, &exif_ifd_paths(0x829A)),
+            f_number: query_rational(reader, &exif_ifd_paths(0x829D)),
+            exposure_program: query_u32(reader, &exif_ifd_paths(0x8822)).map(|v| v as u16),
+            iso: query_iso(reader, &exif_ifd_paths(0x8827)),
+            exif_version: query_string(reader, &exif_ifd_paths(0x9000))
+                .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
+                .or_else(|| {
+                    // UNDEFINED(4) tags such as ExifVersion come back as VT_VECTOR|VT_UI1.
+                    query_bytes(reader, &exif_ifd_paths(0x9000))
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
+                }),
+            datetime_original: query_string(reader, &exif_ifd_paths(0x9003)),
+            datetime_digitized: query_string(reader, &exif_ifd_paths(0x9004)),
+            metering_mode: query_u32(reader, &exif_ifd_paths(0x9207)).map(|v| v as u16),
+            flash: query_u32(reader, &exif_ifd_paths(0x9209)).map(|v| v as u16),
+            focal_length: query_rational(reader, &exif_ifd_paths(0x920A)),
+            white_balance: query_u32(reader, &exif_ifd_paths(0xA403)).map(|v| v as u16),
+            focal_length_35mm: query_u32(reader, &exif_ifd_paths(0xA405)).map(|v| v as u16),
+            lens_model: query_string(reader, &exif_ifd_paths(0xA434)),
+        }
     }
 
     /// The EXIF orientation tag of the file at `path` (1..=8), `None` when the file carries
@@ -774,7 +774,10 @@ impl SourceExif {
         exif.extend(rational(0x829A, self.exposure_time));
         exif.extend(rational(0x829D, self.f_number));
         exif.extend(short(0x8822, self.exposure_program));
-        exif.extend(short(0x8827, self.iso.map(|v| v.min(u16::MAX as u32) as u16)));
+        exif.extend(short(
+            0x8827,
+            self.iso.map(|v| v.min(u16::MAX as u32) as u16),
+        ));
         let version = self
             .exif_version
             .clone()
@@ -856,7 +859,12 @@ impl SourceExif {
     }
 }
 
-fn write_tiff_ifd_le(out: &mut Vec<u8>, data: &mut Vec<u8>, entries: &[TiffTag], data_start: usize) {
+fn write_tiff_ifd_le(
+    out: &mut Vec<u8>,
+    data: &mut Vec<u8>,
+    entries: &[TiffTag],
+    data_start: usize,
+) {
     out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
     for e in entries {
         out.extend_from_slice(&e.tag.to_le_bytes());
@@ -1126,7 +1134,8 @@ fn webp_exif_chunk(path: &Path) -> Option<Vec<u8>> {
     if &head[0..4] != b"RIFF" || &head[8..12] != b"WEBP" {
         return None;
     }
-    let riff_end = 8u64.checked_add(u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64)?;
+    let riff_end =
+        8u64.checked_add(u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64)?;
     let mut pos: u64 = 12;
     while pos + 8 <= riff_end {
         let mut ch = [0u8; 8];
@@ -1223,7 +1232,11 @@ unsafe fn set_wic_tag(writer: &IWICMetadataQueryWriter, path: &str, value: &PROP
         .is_ok()
 }
 
-unsafe fn wic_put_string(writer: &IWICMetadataQueryWriter, path: &str, value: &Option<String>) -> bool {
+unsafe fn wic_put_string(
+    writer: &IWICMetadataQueryWriter,
+    path: &str,
+    value: &Option<String>,
+) -> bool {
     match value {
         Some(text) => {
             let pv = propvariant_lpwstr(text);
@@ -1295,8 +1308,16 @@ pub(crate) unsafe fn write_source_exif_wic(
         let pv = propvariant_blob(ver.as_bytes());
         bump(set_wic_tag(writer, &deep(0x9000), &pv));
     }
-    bump(wic_put_string(writer, &deep(0x9003), &src.datetime_original));
-    bump(wic_put_string(writer, &deep(0x9004), &src.datetime_digitized));
+    bump(wic_put_string(
+        writer,
+        &deep(0x9003),
+        &src.datetime_original,
+    ));
+    bump(wic_put_string(
+        writer,
+        &deep(0x9004),
+        &src.datetime_digitized,
+    ));
     bump(wic_put_short(writer, &deep(0x9207), src.metering_mode));
     bump(wic_put_short(writer, &deep(0x9209), src.flash));
     bump(wic_put_rational(writer, &deep(0x920A), src.focal_length));
@@ -1356,7 +1377,10 @@ mod tests {
             Some("SONY ILCE-7M4")
         );
         assert_eq!(join_camera(None, Some("  ")).as_deref(), None);
-        assert_eq!(join_camera(None, Some("Pixel 9")).as_deref(), Some("Pixel 9"));
+        assert_eq!(
+            join_camera(None, Some("Pixel 9")).as_deref(),
+            Some("Pixel 9")
+        );
         assert_eq!(join_camera(Some("Leica"), None).as_deref(), Some("Leica"));
     }
 
@@ -1460,10 +1484,8 @@ mod tests {
     fn read_image_exif_decodes_a_real_jpeg_with_exif() {
         let bytes = b64_decode(EXIF_JPEG_B64);
         assert_eq!(&bytes[..3], &[0xFF, 0xD8, 0xFF]);
-        let path = std::env::temp_dir().join(format!(
-            "glassview-exif-real-{}.jpg",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("glassview-exif-real-{}.jpg", std::process::id()));
         std::fs::write(&path, &bytes).expect("write fixture");
         let exif = read_image_exif(&path);
         let _ = std::fs::remove_file(&path);
@@ -1490,10 +1512,8 @@ mod tests {
     fn read_image_exif_decodes_short_pair_rationals() {
         let bytes = b64_decode(PIL_SHORT_RATIONALS_JPEG_B64);
         assert_eq!(&bytes[..3], &[0xFF, 0xD8, 0xFF]);
-        let path = std::env::temp_dir().join(format!(
-            "glassview-exif-pil-{}.jpg",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("glassview-exif-pil-{}.jpg", std::process::id()));
         std::fs::write(&path, &bytes).expect("write fixture");
         let exif = read_image_exif(&path);
         let raw = SourceExif::read(&path);
@@ -1526,10 +1546,8 @@ mod tests {
             w.write_image_data(&rgba).expect("png data");
             w.finish().expect("png finish");
         }
-        let path = std::env::temp_dir().join(format!(
-            "glassview-exif-plain-{}.png",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("glassview-exif-plain-{}.png", std::process::id()));
         std::fs::write(&path, &png_bytes).expect("write fixture");
         let exif = read_image_exif(&path);
         let _ = std::fs::remove_file(&path);
@@ -1599,10 +1617,8 @@ mod tests {
         let at = 8 + 25;
         png_bytes.splice(at..at, chunk);
 
-        let path = std::env::temp_dir().join(format!(
-            "glassview-exif-png-{}.png",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("glassview-exif-png-{}.png", std::process::id()));
         std::fs::write(&path, &png_bytes).expect("write png fixture");
         let exif = read_image_exif(&path);
         let _ = std::fs::remove_file(&path);
@@ -1629,13 +1645,16 @@ mod tests {
             let mut payload = b"Exif\0\0".to_vec();
             payload.extend_from_slice(&src.to_tiff_block());
             enc.set_exif_metadata(payload);
-            enc.encode(&[10u8, 60, 200, 255].repeat(4), 2, 2, image_webp::ColorType::Rgba8)
-                .expect("encode webp fixture");
+            enc.encode(
+                &[10u8, 60, 200, 255].repeat(4),
+                2,
+                2,
+                image_webp::ColorType::Rgba8,
+            )
+            .expect("encode webp fixture");
         }
-        let path = std::env::temp_dir().join(format!(
-            "glassview-exif-webp-{}.webp",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("glassview-exif-webp-{}.webp", std::process::id()));
         std::fs::write(&path, &out).expect("write webp fixture");
         let exif = read_image_exif(&path);
         let raw = SourceExif::read(&path);

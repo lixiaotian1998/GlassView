@@ -15,13 +15,13 @@ pub struct UpdateManifest {
 impl UpdateManifest {
     /// Parses the generic HTTPS `latest.json` update manifest without pulling heavy JSON crates.
     pub fn parse_json(raw: &str) -> Result<Self, String> {
-        let version = extract_str(raw, "version")
-            .ok_or_else(|| "更新清单缺少 version 字段".to_string())?;
+        let version =
+            extract_str(raw, "version").ok_or_else(|| "更新清单缺少 version 字段".to_string())?;
         let notes = extract_str_unescaped(raw, "notes_zh")
             .or_else(|| extract_str_unescaped(raw, "notes"))
             .unwrap_or_else(|| "包含性能优化与体验改进。".to_string());
-        let installer_url = extract_str(raw, "url")
-            .ok_or_else(|| "更新清单缺少 installer.url 字段".to_string())?;
+        let installer_url =
+            extract_str(raw, "url").ok_or_else(|| "更新清单缺少 installer.url 字段".to_string())?;
         let sha256 = extract_str(raw, "sha256")
             .ok_or_else(|| "更新清单缺少 installer.sha256 校验值".to_string())?
             .to_ascii_lowercase();
@@ -67,7 +67,8 @@ impl UpdateManifest {
         if self.size_bytes == 0 {
             return Err("更新清单缺少有效的安装包大小".to_string());
         }
-        if self.min_windows_build > 0 && current_build > 0 && current_build < self.min_windows_build {
+        if self.min_windows_build > 0 && current_build > 0 && current_build < self.min_windows_build
+        {
             return Err(format!(
                 "当前 Windows build {} 低于此版本要求的最低 build {}",
                 current_build, self.min_windows_build
@@ -153,7 +154,9 @@ fn extract_str_unescaped(s: &str, key: &str) -> Option<String> {
 fn extract_u64(s: &str, key: &str) -> Option<u64> {
     let rest = find_val(s, key)?;
     let rest = rest.trim_start_matches('-');
-    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
     rest[..end].parse::<u64>().ok()
 }
 
@@ -230,11 +233,17 @@ mod tests {
         }"#;
         let m = UpdateManifest::parse_json(valid).expect("manifest should parse");
         assert!(m.validate(19045).is_ok());
-        assert!(m.validate(17763).is_err(), "old Windows build must be rejected");
+        assert!(
+            m.validate(17763).is_err(),
+            "old Windows build must be rejected"
+        );
 
         let insecure = valid.replace("https://example.com", "http://example.com");
         let m = UpdateManifest::parse_json(&insecure).expect("manifest should parse");
-        assert!(m.validate(19045).is_err(), "HTTP download URLs are rejected");
+        assert!(
+            m.validate(19045).is_err(),
+            "HTTP download URLs are rejected"
+        );
 
         let bad_hash = valid.replace(
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

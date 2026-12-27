@@ -91,11 +91,10 @@ pub fn compare_entries(a: &FileEntry, b: &FileEntry, spec: SortSpec) -> Ordering
     let dir = |o: Ordering| if spec.ascending { o } else { o.reverse() };
     match spec.mode {
         SortMode::Name => dir(compare_logical(&a.path, &b.path)),
-        SortMode::Modified => dir(a.modified.cmp(&b.modified))
-            .then_with(|| compare_logical(&a.path, &b.path)),
-        SortMode::Size => {
-            dir(a.size.cmp(&b.size)).then_with(|| compare_logical(&a.path, &b.path))
+        SortMode::Modified => {
+            dir(a.modified.cmp(&b.modified)).then_with(|| compare_logical(&a.path, &b.path))
         }
+        SortMode::Size => dir(a.size.cmp(&b.size)).then_with(|| compare_logical(&a.path, &b.path)),
     }
 }
 
@@ -113,7 +112,11 @@ pub fn sort_files(files: &mut Vec<PathBuf>, spec: SortSpec) {
 
 /// Re-sorts an existing folder list (sort key changed) and returns the new index of
 /// `current` (case-insensitive file-name match), so the open picture stays selected.
-pub fn resort_files(files: &mut Vec<PathBuf>, current: Option<&Path>, spec: SortSpec) -> Option<usize> {
+pub fn resort_files(
+    files: &mut Vec<PathBuf>,
+    current: Option<&Path>,
+    spec: SortSpec,
+) -> Option<usize> {
     sort_files(files, spec);
     current.and_then(|c| index_of(files, c))
 }
@@ -208,16 +211,12 @@ impl FolderNav {
 /// last. Returns `None` when the folder ran empty (caller returns to the welcome screen).
 /// When `deleted` is not in the list, the list is left untouched and `None` is returned.
 pub fn next_after_delete(files: &mut Vec<PathBuf>, deleted: &Path) -> Option<usize> {
-    let Some(cur) = deleted.file_name().map(|n| n.to_ascii_lowercase()) else {
-        return None;
-    };
-    let Some(pos) = files.iter().position(|p| {
+    let cur = deleted.file_name().map(|n| n.to_ascii_lowercase())?;
+    let pos = files.iter().position(|p| {
         p.file_name()
             .map(|n| n.to_ascii_lowercase() == cur)
             .unwrap_or(false)
-    }) else {
-        return None;
-    };
+    })?;
     files.remove(pos);
     if files.is_empty() {
         None
@@ -292,12 +291,12 @@ mod tests {
         assert_eq!(one_based_index(&files, Path::new("C:\\pics\\a.png")), 1);
         assert_eq!(one_based_index(&files, Path::new("C:\\pics\\b.png")), 2);
         assert_eq!(one_based_index(&files, Path::new("C:\\pics\\c.jpg")), 3);
-        assert_eq!(one_based_index(&files, Path::new("C:\\pics\\missing.png")), 0);
-        assert_eq!(one_based_index(&[], Path::new("C:\\pics\\a.png")), 0);
         assert_eq!(
-            index_of(&files, Path::new("C:\\pics\\c.jpg")),
-            Some(2)
+            one_based_index(&files, Path::new("C:\\pics\\missing.png")),
+            0
         );
+        assert_eq!(one_based_index(&[], Path::new("C:\\pics\\a.png")), 0);
+        assert_eq!(index_of(&files, Path::new("C:\\pics\\c.jpg")), Some(2));
         assert_eq!(index_of(&files, Path::new("C:\\pics\\missing.png")), None);
     }
 
@@ -309,19 +308,31 @@ mod tests {
     fn next_after_delete_picks_the_neighbour_that_slid_into_the_slot() {
         // Middle item deleted → the next image takes its index.
         let mut files = paths(&["C:\\p\\a.png", "C:\\p\\b.png", "C:\\p\\c.png"]);
-        assert_eq!(next_after_delete(&mut files, Path::new("C:\\p\\b.png")), Some(1));
+        assert_eq!(
+            next_after_delete(&mut files, Path::new("C:\\p\\b.png")),
+            Some(1)
+        );
         assert_eq!(files, paths(&["C:\\p\\a.png", "C:\\p\\c.png"]));
         // Last item deleted → fall back to the new last (previous) image.
         let mut files = paths(&["C:\\p\\a.png", "C:\\p\\c.png"]);
-        assert_eq!(next_after_delete(&mut files, Path::new("C:\\p\\c.png")), Some(0));
+        assert_eq!(
+            next_after_delete(&mut files, Path::new("C:\\p\\c.png")),
+            Some(0)
+        );
         assert_eq!(files, paths(&["C:\\p\\a.png"]));
         // Only item deleted → folder is empty, caller shows the welcome screen.
         let mut files = paths(&["C:\\p\\a.png"]);
-        assert_eq!(next_after_delete(&mut files, Path::new("C:\\P\\A.PNG")), None);
+        assert_eq!(
+            next_after_delete(&mut files, Path::new("C:\\P\\A.PNG")),
+            None
+        );
         assert!(files.is_empty());
         // Unknown path → list untouched.
         let mut files = paths(&["C:\\p\\a.png"]);
-        assert_eq!(next_after_delete(&mut files, Path::new("C:\\p\\zzz.png")), None);
+        assert_eq!(
+            next_after_delete(&mut files, Path::new("C:\\p\\zzz.png")),
+            None
+        );
         assert_eq!(files.len(), 1);
     }
 
@@ -343,18 +354,36 @@ mod tests {
         let mut files = paths(&["img10.png", "img2.png", "IMG1.png", "img02.png"]);
         sort_files(
             &mut files,
-            SortSpec { mode: SortMode::Name, ascending: true },
+            SortSpec {
+                mode: SortMode::Name,
+                ascending: true,
+            },
         );
-        assert_eq!(names(&files), vec!["IMG1.png", "img02.png", "img2.png", "img10.png"]);
+        assert_eq!(
+            names(&files),
+            vec!["IMG1.png", "img02.png", "img2.png", "img10.png"]
+        );
         // Descending is the exact reverse of ascending.
         let mut files = paths(&["img10.png", "img2.png", "IMG1.png", "img02.png"]);
         sort_files(
             &mut files,
-            SortSpec { mode: SortMode::Name, ascending: false },
+            SortSpec {
+                mode: SortMode::Name,
+                ascending: false,
+            },
         );
-        assert_eq!(names(&files), vec!["img10.png", "img2.png", "img02.png", "IMG1.png"]);
+        assert_eq!(
+            names(&files),
+            vec!["img10.png", "img2.png", "img02.png", "IMG1.png"]
+        );
         // Default spec is natural name ascending.
-        assert_eq!(SortSpec::default(), SortSpec { mode: SortMode::Name, ascending: true });
+        assert_eq!(
+            SortSpec::default(),
+            SortSpec {
+                mode: SortMode::Name,
+                ascending: true
+            }
+        );
     }
 
     fn entry(name: &str, mtime_secs: u64, size: u64) -> FileEntry {
@@ -373,12 +402,30 @@ mod tests {
             entry("big.png", 1, 9000),
             entry("small.png", 1, 100),
         ];
-        sort_entries(&mut entries, SortSpec { mode: SortMode::Size, ascending: true });
-        let asc: Vec<String> = entries.iter().map(|e| e.path.file_name().unwrap().to_string_lossy().to_string()).collect();
+        sort_entries(
+            &mut entries,
+            SortSpec {
+                mode: SortMode::Size,
+                ascending: true,
+            },
+        );
+        let asc: Vec<String> = entries
+            .iter()
+            .map(|e| e.path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
         assert_eq!(asc, vec!["small.png", "b2.png", "b10.png", "big.png"]);
         // Descending: biggest first, but equal sizes still tie-break on natural name ASC.
-        sort_entries(&mut entries, SortSpec { mode: SortMode::Size, ascending: false });
-        let desc: Vec<String> = entries.iter().map(|e| e.path.file_name().unwrap().to_string_lossy().to_string()).collect();
+        sort_entries(
+            &mut entries,
+            SortSpec {
+                mode: SortMode::Size,
+                ascending: false,
+            },
+        );
+        let desc: Vec<String> = entries
+            .iter()
+            .map(|e| e.path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
         assert_eq!(desc, vec!["big.png", "b2.png", "b10.png", "small.png"]);
     }
 
@@ -389,28 +436,63 @@ mod tests {
             entry("old.png", 100, 1),
             entry("mid10.png", 200, 1),
             entry("mid2.png", 200, 1),
-            FileEntry { path: PathBuf::from("C:\\pics\\unknown.png"), modified: None, size: 1 },
+            FileEntry {
+                path: PathBuf::from("C:\\pics\\unknown.png"),
+                modified: None,
+                size: 1,
+            },
         ];
-        sort_entries(&mut entries, SortSpec { mode: SortMode::Modified, ascending: true });
-        let asc: Vec<String> = entries.iter().map(|e| e.path.file_name().unwrap().to_string_lossy().to_string()).collect();
+        sort_entries(
+            &mut entries,
+            SortSpec {
+                mode: SortMode::Modified,
+                ascending: true,
+            },
+        );
+        let asc: Vec<String> = entries
+            .iter()
+            .map(|e| e.path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
         // Unknown mtime (None) sorts before every real timestamp; equal times by natural name.
-        assert_eq!(asc, vec!["unknown.png", "old.png", "mid2.png", "mid10.png", "new.png"]);
-        sort_entries(&mut entries, SortSpec { mode: SortMode::Modified, ascending: false });
-        let desc: Vec<String> = entries.iter().map(|e| e.path.file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(
+            asc,
+            vec!["unknown.png", "old.png", "mid2.png", "mid10.png", "new.png"]
+        );
+        sort_entries(
+            &mut entries,
+            SortSpec {
+                mode: SortMode::Modified,
+                ascending: false,
+            },
+        );
+        let desc: Vec<String> = entries
+            .iter()
+            .map(|e| e.path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
         // Newest first; the tie still breaks on natural name ascending (mid2 before mid10).
-        assert_eq!(desc, vec!["new.png", "mid2.png", "mid10.png", "old.png", "unknown.png"]);
+        assert_eq!(
+            desc,
+            vec!["new.png", "mid2.png", "mid10.png", "old.png", "unknown.png"]
+        );
     }
 
     #[test]
     fn resort_keeps_the_current_picture_selected() {
         let mut nav = FolderNav {
-            files: paths(&["C:\\pics\\img2.png", "C:\\pics\\img10.png", "C:\\pics\\img1.png"]),
+            files: paths(&[
+                "C:\\pics\\img2.png",
+                "C:\\pics\\img10.png",
+                "C:\\pics\\img1.png",
+            ]),
             index: 0, // img2.png is open
         };
         // Name descending: img2 moves from index 0 to index 1 — the index follows it.
         let idx = nav.resort(
             Some(Path::new("C:\\pics\\img2.png")),
-            SortSpec { mode: SortMode::Name, ascending: false },
+            SortSpec {
+                mode: SortMode::Name,
+                ascending: false,
+            },
         );
         assert_eq!(idx, Some(1));
         assert_eq!(nav.index, 1);
@@ -419,7 +501,10 @@ mod tests {
         // Case-insensitive match, like every other folder lookup.
         let idx = nav.resort(
             Some(Path::new("C:\\PICS\\IMG10.PNG")),
-            SortSpec { mode: SortMode::Name, ascending: true },
+            SortSpec {
+                mode: SortMode::Name,
+                ascending: true,
+            },
         );
         assert_eq!(idx, Some(2));
         assert_eq!(nav.index, 2);
@@ -430,7 +515,10 @@ mod tests {
             None
         );
         assert_eq!(nav.index, before);
-        assert_eq!(resort_files(&mut nav.files, None, SortSpec::default()), None);
+        assert_eq!(
+            resort_files(&mut nav.files, None, SortSpec::default()),
+            None
+        );
     }
 
     #[test]
@@ -440,23 +528,50 @@ mod tests {
             index: 1, // b.png is open
         };
         // Forward: next (c) first, then prev (a).
-        assert_eq!(nav.adjacent_paths_dir(1), paths(&["C:\\p\\c.png", "C:\\p\\a.png"]));
+        assert_eq!(
+            nav.adjacent_paths_dir(1),
+            paths(&["C:\\p\\c.png", "C:\\p\\a.png"])
+        );
         // Backward: prev (a) first, then next (c).
-        assert_eq!(nav.adjacent_paths_dir(-1), paths(&["C:\\p\\a.png", "C:\\p\\c.png"]));
+        assert_eq!(
+            nav.adjacent_paths_dir(-1),
+            paths(&["C:\\p\\a.png", "C:\\p\\c.png"])
+        );
         // A zero direction (no step recorded yet) uses the forward order.
-        assert_eq!(nav.adjacent_paths_dir(0), paths(&["C:\\p\\c.png", "C:\\p\\a.png"]));
+        assert_eq!(
+            nav.adjacent_paths_dir(0),
+            paths(&["C:\\p\\c.png", "C:\\p\\a.png"])
+        );
         // Two-image folder: next and prev are the same file — listed once.
-        let two = FolderNav { files: paths(&["C:\\p\\a.png", "C:\\p\\b.png"]), index: 0 };
+        let two = FolderNav {
+            files: paths(&["C:\\p\\a.png", "C:\\p\\b.png"]),
+            index: 0,
+        };
         assert_eq!(two.adjacent_paths_dir(1), paths(&["C:\\p\\b.png"]));
         assert_eq!(two.adjacent_paths_dir(-1), paths(&["C:\\p\\b.png"]));
         // Single image: nothing to preload.
-        let one = FolderNav { files: paths(&["C:\\p\\a.png"]), index: 0 };
+        let one = FolderNav {
+            files: paths(&["C:\\p\\a.png"]),
+            index: 0,
+        };
         assert!(one.adjacent_paths_dir(1).is_empty());
         // Wrapping at both ends.
-        let first = FolderNav { files: paths(&["C:\\p\\a.png", "C:\\p\\b.png", "C:\\p\\c.png"]), index: 0 };
-        assert_eq!(first.adjacent_paths_dir(1), paths(&["C:\\p\\b.png", "C:\\p\\c.png"]));
-        let last = FolderNav { files: paths(&["C:\\p\\a.png", "C:\\p\\b.png", "C:\\p\\c.png"]), index: 2 };
-        assert_eq!(last.adjacent_paths_dir(-1), paths(&["C:\\p\\b.png", "C:\\p\\a.png"]));
+        let first = FolderNav {
+            files: paths(&["C:\\p\\a.png", "C:\\p\\b.png", "C:\\p\\c.png"]),
+            index: 0,
+        };
+        assert_eq!(
+            first.adjacent_paths_dir(1),
+            paths(&["C:\\p\\b.png", "C:\\p\\c.png"])
+        );
+        let last = FolderNav {
+            files: paths(&["C:\\p\\a.png", "C:\\p\\b.png", "C:\\p\\c.png"]),
+            index: 2,
+        };
+        assert_eq!(
+            last.adjacent_paths_dir(-1),
+            paths(&["C:\\p\\b.png", "C:\\p\\a.png"])
+        );
     }
 
     #[test]
@@ -478,27 +593,51 @@ mod tests {
         let current = dir.join("img2.png");
 
         let name_asc = FolderNav::scan_for_with(&current, SortSpec::default());
-        assert_eq!(names(&name_asc.files), vec!["img1.png", "img2.png", "img10.png"]);
-        assert_eq!(name_asc.index, 1, "img2.png stays selected under name order");
+        assert_eq!(
+            names(&name_asc.files),
+            vec!["img1.png", "img2.png", "img10.png"]
+        );
+        assert_eq!(
+            name_asc.index, 1,
+            "img2.png stays selected under name order"
+        );
 
         let size_asc = FolderNav::scan_for_with(
             &current,
-            SortSpec { mode: SortMode::Size, ascending: true },
+            SortSpec {
+                mode: SortMode::Size,
+                ascending: true,
+            },
         );
-        assert_eq!(names(&size_asc.files), vec!["img2.png", "img1.png", "img10.png"]);
+        assert_eq!(
+            names(&size_asc.files),
+            vec!["img2.png", "img1.png", "img10.png"]
+        );
         assert_eq!(size_asc.index, 0);
 
         let size_desc = FolderNav::scan_for_with(
             &current,
-            SortSpec { mode: SortMode::Size, ascending: false },
+            SortSpec {
+                mode: SortMode::Size,
+                ascending: false,
+            },
         );
-        assert_eq!(names(&size_desc.files), vec!["img10.png", "img1.png", "img2.png"]);
-        assert_eq!(size_desc.index, 2, "img2.png moved to the end but is still selected");
+        assert_eq!(
+            names(&size_desc.files),
+            vec!["img10.png", "img1.png", "img2.png"]
+        );
+        assert_eq!(
+            size_desc.index, 2,
+            "img2.png moved to the end but is still selected"
+        );
 
         // Modified order with distinct mtimes: set img10 oldest, img2 middle, img1 newest.
         let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let set_mtime = |name: &str, secs: u64| {
-            let f = std::fs::OpenOptions::new().write(true).open(dir.join(name)).unwrap();
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join(name))
+                .unwrap();
             f.set_modified(t0 + Duration::from_secs(secs)).unwrap();
         };
         set_mtime("img10.png", 10);
@@ -506,15 +645,27 @@ mod tests {
         set_mtime("img1.png", 30);
         let mod_desc = FolderNav::scan_for_with(
             &current,
-            SortSpec { mode: SortMode::Modified, ascending: false },
+            SortSpec {
+                mode: SortMode::Modified,
+                ascending: false,
+            },
         );
-        assert_eq!(names(&mod_desc.files), vec!["img1.png", "img2.png", "img10.png"]);
+        assert_eq!(
+            names(&mod_desc.files),
+            vec!["img1.png", "img2.png", "img10.png"]
+        );
         assert_eq!(mod_desc.index, 1);
         let mod_asc = FolderNav::scan_for_with(
             &current,
-            SortSpec { mode: SortMode::Modified, ascending: true },
+            SortSpec {
+                mode: SortMode::Modified,
+                ascending: true,
+            },
         );
-        assert_eq!(names(&mod_asc.files), vec!["img10.png", "img2.png", "img1.png"]);
+        assert_eq!(
+            names(&mod_asc.files),
+            vec!["img10.png", "img2.png", "img1.png"]
+        );
         assert_eq!(mod_asc.index, 1);
 
         let _ = std::fs::remove_dir_all(&dir);

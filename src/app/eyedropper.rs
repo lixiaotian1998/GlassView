@@ -65,7 +65,11 @@ pub fn unpremultiply_pbgra(px: [u8; 4]) -> StraightRgba {
 /// inside pixel `(i, j)` to that pixel (the top-left corner belongs to the pixel, the
 /// bottom/right edge does not); points outside `[0, width) × [0, height)` — or non-finite
 /// ones — return `None`.
-pub fn sample_frame(frame: &DecodedFrame, img_x: f32, img_y: f32) -> Option<(u32, u32, StraightRgba)> {
+pub fn sample_frame(
+    frame: &DecodedFrame,
+    img_x: f32,
+    img_y: f32,
+) -> Option<(u32, u32, StraightRgba)> {
     if !img_x.is_finite() || !img_y.is_finite() || img_x < 0.0 || img_y < 0.0 {
         return None;
     }
@@ -137,28 +141,53 @@ mod tests {
         // Opaque pixels come back bit-exact (B, G, R, A layout → r, g, b, a).
         assert_eq!(
             unpremultiply_pbgra([0xF8, 0xBD, 0x38, 0xFF]),
-            StraightRgba { r: 0x38, g: 0xBD, b: 0xF8, a: 0xFF }
+            StraightRgba {
+                r: 0x38,
+                g: 0xBD,
+                b: 0xF8,
+                a: 0xFF
+            }
         );
         assert_eq!(
             unpremultiply_pbgra([0, 0, 0, 255]),
-            StraightRgba { r: 0, g: 0, b: 0, a: 255 }
+            StraightRgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255
+            }
         );
         // Fully transparent carries no colour.
         assert_eq!(
             unpremultiply_pbgra([0, 0, 0, 0]),
-            StraightRgba { r: 0, g: 0, b: 0, a: 0 }
+            StraightRgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0
+            }
         );
         // Half-transparent red: premultiplied (0, 0, 128, 128) un-premultiplies back to 255.
         assert_eq!(
             unpremultiply_pbgra([0, 0, 128, 128]),
-            StraightRgba { r: 255, g: 0, b: 0, a: 128 }
+            StraightRgba {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 128
+            }
         );
         // A dark translucent pixel: straight (200, 100, 50) at alpha 128 premultiplies to
         // (100, 50, 25) and un-premultiplies back to 199/100/50 (8-bit premultiplication
         // loses at most one step).
         assert_eq!(
             unpremultiply_pbgra([25, 50, 100, 128]),
-            StraightRgba { r: 199, g: 100, b: 50, a: 128 }
+            StraightRgba {
+                r: 199,
+                g: 100,
+                b: 50,
+                a: 128
+            }
         );
         // Round-trip through the decoder's premultiply for every (channel, alpha) pair.
         // 8-bit premultiplication quantises: the recovered straight value is exact for
@@ -171,9 +200,17 @@ mod tests {
                 let got = unpremultiply_pbgra([p, p, p, a]);
                 assert_eq!(got.a, a);
                 let diff = (got.r as i32 - c as i32).abs();
-                assert!(diff <= tol, "alpha {a} channel {c}: premultiplied {p} recovered {}", got.r);
+                assert!(
+                    diff <= tol,
+                    "alpha {a} channel {c}: premultiplied {p} recovered {}",
+                    got.r
+                );
                 if a >= 128 {
-                    assert!(diff <= 1, "alpha {a} channel {c}: premultiplied {p} recovered {}", got.r);
+                    assert!(
+                        diff <= 1,
+                        "alpha {a} channel {c}: premultiplied {p} recovered {}",
+                        got.r
+                    );
                 }
                 if a == 255 {
                     assert_eq!(got.r, c, "opaque pixels must round-trip bit-exact");
@@ -184,13 +221,28 @@ mod tests {
 
     #[test]
     fn hex_and_rgba_text_are_uppercase_and_exact() {
-        let c = StraightRgba { r: 0x38, g: 0xBD, b: 0xF8, a: 255 };
+        let c = StraightRgba {
+            r: 0x38,
+            g: 0xBD,
+            b: 0xF8,
+            a: 255,
+        };
         assert_eq!(c.hex(), "#38BDF8");
         assert_eq!(c.rgba_text(), "RGBA(56, 189, 248, 255)");
-        let t = StraightRgba { r: 0, g: 0, b: 0, a: 0 };
+        let t = StraightRgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        };
         assert_eq!(t.hex(), "#000000");
         assert_eq!(t.rgba_text(), "RGBA(0, 0, 0, 0)");
-        let w = StraightRgba { r: 0xAB, g: 0xCD, b: 0xEF, a: 0x80 };
+        let w = StraightRgba {
+            r: 0xAB,
+            g: 0xCD,
+            b: 0xEF,
+            a: 0x80,
+        };
         assert_eq!(w.hex(), "#ABCDEF");
         assert_eq!(w.rgba_text(), "RGBA(171, 205, 239, 128)");
     }
@@ -201,17 +253,79 @@ mod tests {
         //   (0,0) opaque red   (1,0) opaque green  (2,0) opaque blue
         //   (0,1) opaque white (1,1) 50% black     (2,1) transparent
         let pixels = vec![
-            0, 0, 255, 255, /* (0,0) */ 0, 255, 0, 255, /* (1,0) */ 255, 0, 0, 255, /* (2,0) */
-            255, 255, 255, 255, /* (0,1) */ 0, 0, 0, 128, /* (1,1) */ 0, 0, 0, 0, /* (2,1) */
+            0, 0, 255, 255, /* (0,0) */ 0, 255, 0, 255, /* (1,0) */ 255, 0, 0,
+            255, /* (2,0) */
+            255, 255, 255, 255, /* (0,1) */ 0, 0, 0, 128, /* (1,1) */ 0, 0, 0,
+            0, /* (2,1) */
         ];
         let frame = frame_from_pbgra(3, 2, pixels);
         // A point anywhere inside a pixel resolves to that pixel — the bottom-right edge
         // belongs to the next pixel (or is outside the frame).
-        assert_eq!(sample_frame(&frame, 0.0, 0.0), Some((0, 0, StraightRgba { r: 255, g: 0, b: 0, a: 255 })));
-        assert_eq!(sample_frame(&frame, 1.99, 0.01), Some((1, 0, StraightRgba { r: 0, g: 255, b: 0, a: 255 })));
-        assert_eq!(sample_frame(&frame, 2.0, 0.5), Some((2, 0, StraightRgba { r: 0, g: 0, b: 255, a: 255 })));
-        assert_eq!(sample_frame(&frame, 1.5, 1.5), Some((1, 1, StraightRgba { r: 0, g: 0, b: 0, a: 128 })));
-        assert_eq!(sample_frame(&frame, 2.5, 1.5), Some((2, 1, StraightRgba { r: 0, g: 0, b: 0, a: 0 })));
+        assert_eq!(
+            sample_frame(&frame, 0.0, 0.0),
+            Some((
+                0,
+                0,
+                StraightRgba {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a: 255
+                }
+            ))
+        );
+        assert_eq!(
+            sample_frame(&frame, 1.99, 0.01),
+            Some((
+                1,
+                0,
+                StraightRgba {
+                    r: 0,
+                    g: 255,
+                    b: 0,
+                    a: 255
+                }
+            ))
+        );
+        assert_eq!(
+            sample_frame(&frame, 2.0, 0.5),
+            Some((
+                2,
+                0,
+                StraightRgba {
+                    r: 0,
+                    g: 0,
+                    b: 255,
+                    a: 255
+                }
+            ))
+        );
+        assert_eq!(
+            sample_frame(&frame, 1.5, 1.5),
+            Some((
+                1,
+                1,
+                StraightRgba {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 128
+                }
+            ))
+        );
+        assert_eq!(
+            sample_frame(&frame, 2.5, 1.5),
+            Some((
+                2,
+                1,
+                StraightRgba {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0
+                }
+            ))
+        );
         // Outside the frame: negative, at the right/bottom edge, or non-finite.
         assert_eq!(sample_frame(&frame, -0.01, 0.0), None);
         assert_eq!(sample_frame(&frame, 0.0, -0.01), None);
@@ -220,7 +334,12 @@ mod tests {
         assert_eq!(sample_frame(&frame, f32::NAN, 0.0), None);
         assert_eq!(sample_frame(&frame, 0.0, f32::INFINITY), None);
         // A frame whose pixel buffer is shorter than its declared size never panics.
-        let short = DecodedFrame { width: 4, height: 4, pixels_pbgra: vec![0; 16], delay_ms: 0 };
+        let short = DecodedFrame {
+            width: 4,
+            height: 4,
+            pixels_pbgra: vec![0; 16],
+            delay_ms: 0,
+        };
         assert_eq!(sample_frame(&short, 2.0, 2.0), None);
     }
 

@@ -57,26 +57,35 @@ Write-Host "==================================================" -ForegroundColor
 Write-Host " GlassView Release Pipeline v$version" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
-Write-Host "`n[1/5] Running unit & integration tests..."
+Write-Host "`n[1/6] Checking formatting and Clippy gates..."
+& cargo fmt --all -- --check
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$clippyArgs = @('clippy', '--all-targets', '--locked')
+if ($Offline) { $clippyArgs += '--offline' }
+$clippyArgs += @('--', '-D', 'warnings')
+& cargo @clippyArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Write-Host "`n[2/6] Running unit & integration tests..."
 $cargoArgs = @('test', '--locked')
 if ($Offline) { $cargoArgs += '--offline' }
 & cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "`n[2/5] Building optimized release binary..."
+Write-Host "`n[3/6] Building optimized release binary..."
 $buildArgs = @('build', '--release', '--locked')
 if ($Offline) { $buildArgs += '--offline' }
 & cargo @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "`n[3/5] Enforcing target/ <= 1GB guardrail..."
+Write-Host "`n[4/6] Enforcing target/ <= 1GB guardrail..."
 pwsh -NoProfile -File .\scripts\check_target_size.ps1 -Prune
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $distDir = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
-Write-Host "`n[4/5] Compiling Per-User Inno Setup overwrite installer..."
+Write-Host "`n[5/6] Compiling Per-User Inno Setup overwrite installer..."
 $iscc = Get-Command iscc -ErrorAction SilentlyContinue
 if (-not $iscc) {
     throw "ISCC.exe (Inno Setup 6) not found in PATH."
@@ -90,7 +99,7 @@ if (-not (Test-Path $installerPath)) {
     throw "Expected installer not found at $installerPath"
 }
 
-Write-Host "`n[5/5] Packaging portable edition & generating latest.json manifest..."
+Write-Host "`n[6/6] Packaging portable edition & generating latest.json manifest..."
 $portableStage = Join-Path $distDir "portable_stage"
 Remove-Item $portableStage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $portableStage | Out-Null

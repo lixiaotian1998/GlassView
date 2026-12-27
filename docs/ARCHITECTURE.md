@@ -19,12 +19,14 @@ Win32 窗口 / 消息循环 (src/app/window.rs)
 | 模块 | 职责 | 关键契约 |
 | --- | --- | --- |
 | `app/window.rs` | 窗口生命周期、快捷键、导航、UI 消息分发、保存与更新流程 | 主线程状态机；模态弹窗期间吞掉冲突快捷键 |
+| `app/workers.rs` | 有界后台任务池 | 固定 worker 数、满队列淘汰最旧任务并执行取消回调；worker panic 被隔离 |
+| `app/update_flow.rs` | 更新检查/下载编排 | 后台 I/O 与 SHA-256 校验；UI 按 `UpdateJob` 丢弃过期事件 |
 | `app/config.rs` | JSON 配置读写与范围约束 | 便携模式由可执行文件旁 `.portable` 决定 |
 | `app/folder_nav.rs` | 文件夹扫描、自然排序、删除后邻位选择 | 排序只读文件元数据，结果可复现 |
 | `app/preload.rs` | 邻图预解码缓存 | 有界 LRU，当前图不被淘汰 |
 | `editor/document.rs` | 标注、裁剪、旋转/翻转、撤销/重做 | `SavedCheckpoint` 决定 `dirty`；浏览态变换不标脏 |
 | `decode/` | 按魔数与扩展名路由解码；WIC、GIF/WebP、SVG、EXIF、缩略图 | 输出 premultiplied BGRA8；保留原始尺寸 |
-| `io/export.rs` | 离屏 Direct2D 合成与原子保存 | 先写同目录临时文件，再替换；EXIF Orientation 归一为 1 |
+| `io/export.rs` | 离屏 Direct2D 合成与原子保存 | 先写同目录临时文件，再替换；EXIF Orientation 归一为 1；导出像素/内存预算与 checked 运算 |
 | `io/clipboard.rs` | PNG / DIB / HDROP 读写 | 对外使用 straight alpha，对内使用 premultiplied BGRA |
 | `render/device.rs` | D3D11/WARP 设备、分块上传、画布、对比、取色、打印目标 | 设备丢失可重建；单张位图超限时走分块 |
 | `updater/` | 清单解析、HTTPS 下载、大小与 SHA-256 校验、静默覆盖 | 更新失败必须删除受损下载；有其他未保存窗口时中止 |
@@ -57,8 +59,7 @@ Win32 窗口 / 消息循环 (src/app/window.rs)
 
 ## 演进与待偿还债务
 
-- `window.rs` 仍偏大，后续应把更新下载流程、后台任务调度、拼接会话拆成独立模块
-- 当前解码/缩略图任务每次直接创建线程，v0.2.2 改为有界工作池
-- 文件夹扫描目前没有请求序号，旧扫描晚到可能覆盖新目录，v0.2.2 修复
+- `window.rs` 仍偏大，后续应继续把拼接会话、拖放与对话框流程拆成独立模块
 - `ui/index.html` 为单文件内嵌，后续可按样式/脚本拆分并在构建时组装，发行仍保持单文件
-- 渲染每帧仍克隆当前帧，v0.2.2 改为借用引用
+- 渲染路径已直接借用当前帧；解码、预加载、缩略图、SVG 重栅格化、对比与文件夹扫描已统一进入有界工作池
+- 文件夹扫描已带请求序号与目录校验；更新下载已独立为 `app/update_flow.rs`，过期事件按 `UpdateJob` 丢弃

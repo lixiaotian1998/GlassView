@@ -9,14 +9,14 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.2.1-0284c7)
+![version](https://img.shields.io/badge/version-0.2.2-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.2.1%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.1/GlassViewSetup-0.2.1-x64.exe)
-[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.2.1%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.1/GlassView-0.2.1-win64-portable.zip)
+[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.2.2%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.2/GlassViewSetup-0.2.2-x64.exe)
+[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.2.2%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.2/GlassView-0.2.2-win64-portable.zip)
 
-最新版 **v0.2.1** · 安装包约 3.8 MB · 便携版约 1.3 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
+最新版 **v0.2.2** · 安装包约 3.8 MB · 便携版约 1.3 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 
@@ -208,6 +208,13 @@ docs/         README 用截图
 ## 更新日志
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)。
+
+### 0.2.2
+
+- 渲染路径直接借用当前帧，消除每帧深拷贝 `DecodedFrame`
+- 解码、预加载、缩略图、SVG 重栅格化、双图对比、文件夹扫描与更新下载统一进入有界工作池，支持过期任务淘汰与取消回调，解码异常不拖垮后台线程
+- 文件夹扫描增加请求序号与目录校验；导出/编码路径增加像素与内存预算、溢出检查和长图回归验证
+- 全量格式化、Clippy `-D warnings` 清零，CI、Release 与本地发布脚本统一加入 fmt/clippy 门禁
 
 ### 0.2.1
 

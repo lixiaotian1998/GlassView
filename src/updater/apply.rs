@@ -3,7 +3,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use windows::core::w;
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, SendMessageTimeoutW,
@@ -30,7 +30,8 @@ unsafe extern "system" fn enum_probe_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = unsafe { &mut *(lparam.0 as *mut ProbeContext) };
     let mut class_buf = [0u16; 64];
     let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
-    if class_len <= 0 || String::from_utf16_lossy(&class_buf[..class_len as usize]) != WINDOW_CLASS {
+    if class_len <= 0 || String::from_utf16_lossy(&class_buf[..class_len as usize]) != WINDOW_CLASS
+    {
         return BOOL(1);
     }
     let mut pid = 0u32;
@@ -81,7 +82,8 @@ unsafe extern "system" fn enum_sibling_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     let ctx = unsafe { &mut *(lparam.0 as *mut ProbeContext) };
     let mut class_buf = [0u16; 64];
     let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
-    if class_len <= 0 || String::from_utf16_lossy(&class_buf[..class_len as usize]) != WINDOW_CLASS {
+    if class_len <= 0 || String::from_utf16_lossy(&class_buf[..class_len as usize]) != WINDOW_CLASS
+    {
         return BOOL(1);
     }
     let mut pid = 0u32;
@@ -149,9 +151,9 @@ pub fn launch_silent_overwrite(
         };
         let _ = SetEvent(ev);
         let siblings_closed = wait_for_siblings_to_close(4000);
-            // Keep the shutdown event signalled through the installer launch. If an
-            // instance starts between the sibling wait and the installer's own window
-            // enumeration, its listener still receives the event and exits cleanly.
+        // Keep the shutdown event signalled through the installer launch. If an
+        // instance starts between the sibling wait and the installer's own window
+        // enumeration, its listener still receives the event and exits cleanly.
         let _ = CloseHandle(ev);
         if !siblings_closed {
             return Err("其他窗口未能安全关闭，已中止更新".to_string());
@@ -181,8 +183,14 @@ mod tests {
     #[test]
     fn update_probe_rejects_dirty_or_prompting_windows() {
         assert!(update_probe_safe(false, false));
-        assert!(!update_probe_safe(true, false), "unsaved edits block overwrite");
-        assert!(!update_probe_safe(false, true), "pending prompts block overwrite");
+        assert!(
+            !update_probe_safe(true, false),
+            "unsaved edits block overwrite"
+        );
+        assert!(
+            !update_probe_safe(false, true),
+            "pending prompts block overwrite"
+        );
         assert!(!update_probe_safe(true, true));
     }
 }

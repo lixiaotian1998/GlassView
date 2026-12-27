@@ -4,11 +4,11 @@
 //! (non-premultiplied) alpha so every receiver sees correct colours with no dark fringe
 //! around transparent pixels:
 //!   * `"PNG"`    registered format — a standard 8-bit RGBA PNG byte stream (`IHDR` colour
-//!                type 6, straight alpha, no premultiplication anywhere in the pipeline)
+//!     type 6, straight alpha, no premultiplication anywhere in the pipeline)
 //!   * `CF_DIBV5` — 124-byte `BITMAPV5HEADER`, `BI_BITFIELDS`, `AlphaMask = 0xFF000000`,
-//!                sRGB colour space, top-down 32bpp straight BGRA
+//!     sRGB colour space, top-down 32bpp straight BGRA
 //!   * `CF_DIB`   — 40-byte `BITMAPINFOHEADER`, 32bpp `BI_RGB`, top-down straight BGRA
-//!                (legacy receivers that ignore alpha still get sensible colours)
+//!     (legacy receivers that ignore alpha still get sensible colours)
 //!
 //! Paste reads the clipboard in priority order `"PNG"` → `CF_DIBV5` → `CF_DIB` → `CF_HDROP`
 //! and returns a decoded, premultiplied `DecodedAsset` ready for the renderer. PNG decoding
@@ -81,7 +81,7 @@ pub struct ClipboardImage {
 /// untouched, so no darkened premultiplied colour can leak into the outgoing payload.
 pub fn pbgra_to_straight_bgra(pbgra: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(pbgra.len());
-    for px in pbgra.chunks_exact(4) {
+    for px in pbgra.as_chunks::<4>().0 {
         let a = px[3] as u32;
         if a == 0 {
             out.extend_from_slice(&[0, 0, 0, 0]);
@@ -101,7 +101,7 @@ pub fn pbgra_to_straight_bgra(pbgra: &[u8]) -> Vec<u8> {
 /// Straight BGRA8 → premultiplied PBGRA (the layout Direct2D / the renderer expect).
 pub fn straight_bgra_to_pbgra(bgra: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bgra.len());
-    for px in bgra.chunks_exact(4) {
+    for px in bgra.as_chunks::<4>().0 {
         let a = px[3] as u16;
         if a == 255 {
             out.extend_from_slice(px);
@@ -126,7 +126,7 @@ pub fn frame_to_png_bytes(img: &DecodedFrame) -> Result<Vec<u8>, String> {
     byte_len_of(img)?;
     let straight = pbgra_to_straight_bgra(&img.pixels_pbgra);
     let mut rgba = Vec::with_capacity(straight.len());
-    for px in straight.chunks_exact(4) {
+    for px in straight.as_chunks::<4>().0 {
         rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
     }
     let mut out = Vec::new();
@@ -140,9 +140,7 @@ pub fn frame_to_png_bytes(img: &DecodedFrame) -> Result<Vec<u8>, String> {
         writer
             .write_image_data(&rgba)
             .map_err(|e| format!("PNG 编码失败: {e}"))?;
-        writer
-            .finish()
-            .map_err(|e| format!("PNG 编码失败: {e}"))?;
+        writer.finish().map_err(|e| format!("PNG 编码失败: {e}"))?;
     }
     Ok(out)
 }
@@ -164,7 +162,9 @@ pub fn decode_png_to_frame(bytes: &[u8]) -> Result<DecodedFrame, String> {
     decoder.set_transformations(
         png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
     );
-    let mut reader = decoder.read_info().map_err(|e| format!("PNG 解码失败: {e}"))?;
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| format!("PNG 解码失败: {e}"))?;
     let out_size = reader.output_buffer_size();
     if out_size == 0 || out_size > MAX_CLIPBOARD_PIXEL_BYTES {
         return Err("PNG 尺寸过大".to_string());
@@ -178,14 +178,14 @@ pub fn decode_png_to_frame(bytes: &[u8]) -> Result<DecodedFrame, String> {
         (png::ColorType::Rgba, png::BitDepth::Eight) => data.to_vec(),
         (png::ColorType::Rgb, png::BitDepth::Eight) => {
             let mut v = Vec::with_capacity(data.len() / 3 * 4);
-            for p in data.chunks_exact(3) {
+            for p in data.as_chunks::<3>().0 {
                 v.extend_from_slice(&[p[0], p[1], p[2], 255]);
             }
             v
         }
         (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => {
             let mut v = Vec::with_capacity(data.len() / 2 * 4);
-            for p in data.chunks_exact(2) {
+            for p in data.as_chunks::<2>().0 {
                 v.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
             }
             v
@@ -276,10 +276,7 @@ pub fn frame_to_dib_bytes(img: &DecodedFrame) -> Vec<u8> {
     };
     let mut out = Vec::with_capacity(header_size + pixels.len());
     out.extend_from_slice(unsafe {
-        std::slice::from_raw_parts(
-            &header as *const BITMAPINFOHEADER as *const u8,
-            header_size,
-        )
+        std::slice::from_raw_parts(&header as *const BITMAPINFOHEADER as *const u8, header_size)
     });
     out.extend_from_slice(&pixels);
     out
@@ -387,7 +384,7 @@ pub fn decode_dib_to_frame(bytes: &[u8]) -> Result<DecodedFrame, String> {
         // BI_RGB pixels are 32bpp (BGRX) or 24bpp; a palette, when present, is RGBQUADs.
         pixel_offset = header_size + clr_used.saturating_mul(4);
     }
-    let stride = ((width * bit_count as usize + 31) / 32) * 4;
+    let stride = (width * bit_count as usize).div_ceil(32) * 4;
     let needed = stride
         .checked_mul(height)
         .and_then(|n| pixel_offset.checked_add(n))
@@ -400,7 +397,10 @@ pub fn decode_dib_to_frame(bytes: &[u8]) -> Result<DecodedFrame, String> {
     // GDI screen captures leave it at 0 everywhere (opaque); apps that stash real alpha
     // in the spare byte (CF_DIBV5 with BI_RGB and AlphaMask 0) get transparency.
     let mut use_byte_alpha = false;
-    if bit_count == 32 && alpha_mask == 0 && ((red_mask | green_mask | blue_mask) & 0xFF00_0000 == 0) {
+    if bit_count == 32
+        && alpha_mask == 0
+        && ((red_mask | green_mask | blue_mask) & 0xFF00_0000 == 0)
+    {
         'scan: for row in 0..height {
             let src_row = if top_down { row } else { height - 1 - row };
             let src = &bytes[pixel_offset + src_row * stride..];
@@ -424,7 +424,12 @@ pub fn decode_dib_to_frame(bytes: &[u8]) -> Result<DecodedFrame, String> {
                 (src[x * 3], src[x * 3 + 1], src[x * 3 + 2], 255)
             } else if !has_masks {
                 let px = &src[x * 4..x * 4 + 4];
-                (px[0], px[1], px[2], if use_byte_alpha { px[3] } else { 255 })
+                (
+                    px[0],
+                    px[1],
+                    px[2],
+                    if use_byte_alpha { px[3] } else { 255 },
+                )
             } else {
                 let px = &src[x * 4..x * 4 + 4];
                 let v = px[0] as u32
@@ -670,8 +675,9 @@ fn asset_from_frame(frame: DecodedFrame, label: &str) -> DecodedAsset {
 pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<ClipboardImage, ClipboardError> {
     let mut last_err: Option<String> = None;
 
-    if let Some(bytes) = with_open_clipboard(hwnd, || unsafe { clipboard_bytes(png_clipboard_format()) })?
-        .filter(|b| !b.is_empty())
+    if let Some(bytes) =
+        with_open_clipboard(hwnd, || unsafe { clipboard_bytes(png_clipboard_format()) })?
+            .filter(|b| !b.is_empty())
     {
         match decode_png_to_frame(&bytes) {
             Ok(frame) => {
@@ -700,7 +706,8 @@ pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<ClipboardImage, Clipboar
         }
     }
 
-    let files = with_open_clipboard(hwnd, || unsafe { clipboard_hdrop_paths() })?.unwrap_or_default();
+    let files =
+        with_open_clipboard(hwnd, || unsafe { clipboard_hdrop_paths() })?.unwrap_or_default();
     for path in files {
         if !path.is_file() {
             continue;
@@ -736,7 +743,8 @@ mod tests {
             pixels_pbgra: vec![
                 0, 0, 0, 0, // transparent
                 0, 0, 128, 128, // red @ 50%: straight (0,0,255,128) premult → (0,0,128,128)
-                0, 128, 0, 128, // green @ 50%: straight (0,255,0,128) premult → (0,128,0,128)
+                0, 128, 0,
+                128, // green @ 50%: straight (0,255,0,128) premult → (0,128,0,128)
                 255, 0, 0, 255, // opaque blue
             ],
             delay_ms: 0,
@@ -762,12 +770,14 @@ mod tests {
             vec![
                 0, 0, 0, 0, // transparent collapses to zero — never a premultiplied black
                 0, 0, 255, 128, // semi red comes back at full 255, not the premultiplied 128
-                0, 255, 0, 128,
-                255, 0, 0, 255,
+                0, 255, 0, 128, 255, 0, 0, 255,
             ]
         );
         let premult = straight_bgra_to_pbgra(&straight);
-        assert_eq!(premult, frame.pixels_pbgra, "round trip must be lossless here");
+        assert_eq!(
+            premult, frame.pixels_pbgra,
+            "round trip must be lossless here"
+        );
 
         // A non-trivial semi-transparent colour stays within ±1 after both conversions.
         let src: Vec<u8> = vec![40, 120, 200, 96];
@@ -795,8 +805,14 @@ mod tests {
         // Signature + IHDR fields: 8-bit, colour type 6 (RGBA), no tRNS chunk.
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&bytes[12..16], b"IHDR");
-        assert_eq!(u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]), 2);
-        assert_eq!(u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]), 2);
+        assert_eq!(
+            u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+            2
+        );
+        assert_eq!(
+            u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
+            2
+        );
         assert_eq!(bytes[24], 8, "bit depth");
         assert_eq!(bytes[25], 6, "colour type RGBA");
         assert!(!bytes.windows(4).any(|w| w == b"tRNS"));
@@ -885,7 +901,10 @@ mod tests {
         let frame = decode_png_to_frame(&ga_png).expect("GrayAlpha PNG");
         let p = px(&frame, 0, 0);
         assert_eq!(p[3], 128);
-        assert!(p[0].abs_diff(100) <= 1 && p[0] == p[1] && p[1] == p[2], "{p:?}");
+        assert!(
+            p[0].abs_diff(100) <= 1 && p[0] == p[1] && p[1] == p[2],
+            "{p:?}"
+        );
 
         // Garbage and truncated PNGs are rejected, never panic.
         assert!(decode_png_to_frame(b"not a png at all").is_err());
@@ -896,8 +915,7 @@ mod tests {
     #[test]
     fn png_roundtrip_keeps_every_alpha_class() {
         let frame = sample_frame();
-        let decoded =
-            decode_png_to_frame(&frame_to_png_bytes(&frame).unwrap()).expect("roundtrip");
+        let decoded = decode_png_to_frame(&frame_to_png_bytes(&frame).unwrap()).expect("roundtrip");
         assert_eq!(decoded.pixels_pbgra, frame.pixels_pbgra);
     }
 
@@ -918,7 +936,7 @@ mod tests {
         assert_eq!(read_u32_le(&dib, 48), 0x0000_00FF); // blue mask
         assert_eq!(read_u32_le(&dib, 52), 0xFF00_0000); // alpha mask
         assert_eq!(read_u32_le(&dib, 56), LCS_SRGB); // colour space
-        // Pixels are stored STRAIGHT: semi red is (0,0,255,128), not the premult (0,0,128,128).
+                                                     // Pixels are stored STRAIGHT: semi red is (0,0,255,128), not the premult (0,0,128,128).
         assert_eq!(
             &dib[DIBV5_HEADER_SIZE..],
             &[0, 0, 0, 0, 0, 0, 255, 128, 0, 255, 0, 128, 255, 0, 0, 255]
@@ -979,7 +997,11 @@ mod tests {
         dib.extend_from_slice(&[255, 0, 0, 0, 0, 255, 0, 0]); // bottom: blue, red (+2 pad)
         dib.extend_from_slice(&[0, 255, 0, 255, 255, 255, 0, 0]); // top: green, white
         let decoded = decode_dib_to_frame(&dib).expect("24bpp DIB");
-        assert_eq!(px(&decoded, 0, 0), [0, 255, 0, 255], "top-left is green → rows flipped");
+        assert_eq!(
+            px(&decoded, 0, 0),
+            [0, 255, 0, 255],
+            "top-left is green → rows flipped"
+        );
         assert_eq!(px(&decoded, 1, 0), [255, 255, 255, 255]);
         assert_eq!(px(&decoded, 0, 1), [255, 0, 0, 255], "bottom-left is blue");
         assert_eq!(px(&decoded, 1, 1), [0, 0, 255, 255], "bottom-right is red");
@@ -1001,7 +1023,11 @@ mod tests {
         v5.resize(124, 0);
         v5.extend_from_slice(&[255, 0, 0, 128]); // r=255, g=0, b=0, a=128
         let decoded = decode_dib_to_frame(&v5).expect("bitfields V5");
-        assert_eq!(px(&decoded, 0, 0), [0, 0, 128, 128], "red recovered via masks, not byte order");
+        assert_eq!(
+            px(&decoded, 0, 0),
+            [0, 0, 128, 128],
+            "red recovered via masks, not byte order"
+        );
     }
 
     #[test]
@@ -1022,8 +1048,14 @@ mod tests {
     fn hdrop_paths_reads_long_paths_without_truncation() {
         // A DROPFILES block: DWORD pFiles (offset), POINT pt, BOOL fNC, BOOL fWide = 20 bytes,
         // followed by a double-NUL-terminated UTF-16 file list.
-        let long_path = format!("C:\\{}\\final.png", "very_long_directory_segment\\".repeat(56));
-        assert!(long_path.len() > 1500, "fixture must exceed the old 1024-char buffer");
+        let long_path = format!(
+            "C:\\{}\\final.png",
+            "very_long_directory_segment\\".repeat(56)
+        );
+        assert!(
+            long_path.len() > 1500,
+            "fixture must exceed the old 1024-char buffer"
+        );
         let second = "D:\\pics\\b.png".to_string();
 
         let mut block = Vec::new();
@@ -1041,7 +1073,8 @@ mod tests {
         block.extend_from_slice(&0u16.to_le_bytes());
 
         unsafe {
-            let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, block.len()).expect("alloc HDROP");
+            let hmem =
+                GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, block.len()).expect("alloc HDROP");
             let ptr = GlobalLock(hmem) as *mut u8;
             std::ptr::copy_nonoverlapping(block.as_ptr(), ptr, block.len());
             let _ = GlobalUnlock(hmem);
@@ -1050,7 +1083,11 @@ mod tests {
             let _ = GlobalFree(hmem);
 
             assert_eq!(paths.len(), 2, "both list entries are returned");
-            assert_eq!(paths[0], PathBuf::from(&long_path), "no truncation past 1024 chars");
+            assert_eq!(
+                paths[0],
+                PathBuf::from(&long_path),
+                "no truncation past 1024 chars"
+            );
             assert_eq!(paths[1], PathBuf::from(&second));
         }
     }

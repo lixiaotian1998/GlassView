@@ -17,8 +17,9 @@ fn main() {
 
         // 1. Embed Per-Monitor V2 DPI manifest via MSVC linker, with the version synced
         // from Cargo.toml so assets/app.manifest never needs a manual bump.
-        let manifest_template = std::fs::read_to_string(manifest_dir.join("assets").join("app.manifest"))
-            .expect("read assets/app.manifest");
+        let manifest_template =
+            std::fs::read_to_string(manifest_dir.join("assets").join("app.manifest"))
+                .expect("read assets/app.manifest");
         let manifest_path = out_dir.join("app.manifest");
         std::fs::write(
             &manifest_path,
@@ -79,9 +80,7 @@ fn main() {
 
 fn parse_version(version: &str) -> (u32, u32, u32) {
     let main = version.split('-').next().unwrap_or(version);
-    let mut parts = main
-        .split('.')
-        .map(|p| p.parse::<u32>().unwrap_or(0));
+    let mut parts = main.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     (
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),

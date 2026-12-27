@@ -12,8 +12,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ILCreateFromPathW, ILFree, SHFileOperationW, SHOpenFolderAndSelectItems, SHFILEOPSTRUCTW,
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
+    ILCreateFromPathW, ILFree, SHFileOperationW, SHOpenFolderAndSelectItems, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
 };
 
 /// Double-NUL-terminated UTF-16 list for `SHFILEOPSTRUCTW.pFrom` / `pTo`.
@@ -104,7 +104,11 @@ mod tests {
     #[test]
     fn recycle_flags_always_allow_undo() {
         let flags = recycle_flags();
-        assert_ne!(flags & FOF_ALLOWUNDO.0 as u16, 0, "FOF_ALLOWUNDO must always be set");
+        assert_ne!(
+            flags & FOF_ALLOWUNDO.0 as u16,
+            0,
+            "FOF_ALLOWUNDO must always be set"
+        );
         assert_ne!(flags & FOF_NOCONFIRMATION.0 as u16, 0);
         assert_ne!(flags & FOF_SILENT.0 as u16, 0);
     }

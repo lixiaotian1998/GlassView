@@ -21,7 +21,7 @@ pub fn decode_qoi(data: &[u8]) -> Result<DecodedAsset, String> {
     let end = data.len().saturating_sub(8);
     let mut run = 0usize;
 
-    for out_px in out_rgba.chunks_exact_mut(4) {
+    for out_px in out_rgba.as_chunks_mut::<4>().0 {
         if run > 0 {
             run -= 1;
         } else if pos < end {
@@ -52,7 +52,8 @@ pub fn decode_qoi(data: &[u8]) -> Result<DecodedAsset, String> {
                         let b2 = data[pos];
                         pos += 1;
                         let vg = (b1 & 0x3F).wrapping_sub(32);
-                        px[0] = px[0].wrapping_add(vg.wrapping_sub(8).wrapping_add((b2 >> 4) & 0x0F));
+                        px[0] =
+                            px[0].wrapping_add(vg.wrapping_sub(8).wrapping_add((b2 >> 4) & 0x0F));
                         px[1] = px[1].wrapping_add(vg);
                         px[2] = px[2].wrapping_add(vg.wrapping_sub(8).wrapping_add(b2 & 0x0F));
                     }
@@ -110,7 +111,9 @@ pub fn decode_psd(data: &[u8]) -> Result<DecodedAsset, String> {
         return Err(format!("Unsupported PSD bit depth: {depth}"));
     }
     if color_mode != 1 && color_mode != 3 {
-        return Err(format!("Unsupported PSD color mode: {color_mode} (RGB/Grayscale supported)"));
+        return Err(format!(
+            "Unsupported PSD color mode: {color_mode} (RGB/Grayscale supported)"
+        ));
     }
 
     let mut pos = 26usize;
@@ -119,8 +122,8 @@ pub fn decode_psd(data: &[u8]) -> Result<DecodedAsset, String> {
         if pos + 4 > data.len() {
             return Err("Truncated PSD section header".to_string());
         }
-        let sec_len = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
-            as usize;
+        let sec_len =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
         pos = pos.checked_add(4 + sec_len).ok_or("PSD section overflow")?;
         if pos > data.len() {
             return Err("Truncated PSD section body".to_string());
@@ -147,12 +150,12 @@ pub fn decode_psd(data: &[u8]) -> Result<DecodedAsset, String> {
     match compression {
         0 => {
             // Raw planar data
-            for ch in 0..needed_channels {
+            for plane in planes.iter_mut().take(needed_channels) {
                 let end = pos + plane_bytes;
                 if end > data.len() {
                     return Err("Truncated PSD raw image data".to_string());
                 }
-                planes[ch].copy_from_slice(&data[pos..end]);
+                plane.copy_from_slice(&data[pos..end]);
                 pos = end;
             }
         }
@@ -166,7 +169,7 @@ pub fn decode_psd(data: &[u8]) -> Result<DecodedAsset, String> {
             let counts_start = pos;
             pos += counts_bytes;
 
-            for ch in 0..channels {
+            for (ch, plane) in planes.iter_mut().enumerate().take(channels) {
                 for row in 0..(height as usize) {
                     let idx = counts_start + (ch * (height as usize) + row) * 2;
                     let rle_len = u16::from_be_bytes([data[idx], data[idx + 1]]) as usize;
@@ -174,7 +177,7 @@ pub fn decode_psd(data: &[u8]) -> Result<DecodedAsset, String> {
                         return Err("Truncated PSD RLE scanline".to_string());
                     }
                     if ch < needed_channels {
-                        let dst = &mut planes[ch][row * row_bytes..(row + 1) * row_bytes];
+                        let dst = &mut plane[row * row_bytes..(row + 1) * row_bytes];
                         decode_packbits(&data[pos..pos + rle_len], dst);
                     }
                     pos += rle_len;
@@ -190,16 +193,32 @@ pub fn decode_psd(data: &[u8]) -> Result<DecodedAsset, String> {
         let s = i * bytes_per_sample;
         if color_mode == 1 {
             let g = planes[0][s];
-            let a = if needed_channels >= 2 { planes[1][s] } else { 255 };
+            let a = if needed_channels >= 2 {
+                planes[1][s]
+            } else {
+                255
+            };
             rgba[i * 4] = g;
             rgba[i * 4 + 1] = g;
             rgba[i * 4 + 2] = g;
             rgba[i * 4 + 3] = a;
         } else {
             rgba[i * 4] = planes[0][s];
-            rgba[i * 4 + 1] = if needed_channels >= 2 { planes[1][s] } else { planes[0][s] };
-            rgba[i * 4 + 2] = if needed_channels >= 3 { planes[2][s] } else { planes[0][s] };
-            rgba[i * 4 + 3] = if needed_channels >= 4 { planes[3][s] } else { 255 };
+            rgba[i * 4 + 1] = if needed_channels >= 2 {
+                planes[1][s]
+            } else {
+                planes[0][s]
+            };
+            rgba[i * 4 + 2] = if needed_channels >= 3 {
+                planes[2][s]
+            } else {
+                planes[0][s]
+            };
+            rgba[i * 4 + 3] = if needed_channels >= 4 {
+                planes[3][s]
+            } else {
+                255
+            };
         }
     }
 
@@ -275,7 +294,7 @@ pub fn decode_tga(data: &[u8]) -> Result<DecodedAsset, String> {
     };
 
     let cm_bytes = if color_map_type != 0 {
-        cm_len * ((cm_entry_bits + 7) / 8)
+        cm_len * cm_entry_bits.div_ceil(8)
     } else {
         0
     };

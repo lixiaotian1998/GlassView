@@ -11,6 +11,8 @@
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo build --release --locked
 pwsh -NoProfile -File .\scripts\check_target_size.ps1 -Prune

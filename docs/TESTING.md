@@ -4,23 +4,22 @@
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo build --release --locked
 pwsh -NoProfile -File .\scripts\check_target_size.ps1 -Prune
 ```
 
-CI 在 Windows runner 上执行相同命令。v0.2.2 完成格式化与 Clippy 清理后，CI 增加：
-
-```powershell
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-```
+CI、Release 工作流与 `scripts/build_release.ps1` 在 Windows runner 上执行相同门禁；发布脚本
+额外校验 `CHANGELOG.md`、打包安装包/便携包并生成 `latest.json`、`RELEASE_NOTES.md` 与
+`SHA256SUMS.txt`。
 
 ## 测试分层
 
 - 纯逻辑：排序、文档检查点、更新清单校验、取色、对比布局、缩略图窗口、打印布局
 - Windows 集成：WIC 解码/编码、EXIF、剪贴板、原子保存、Direct2D WARP 渲染、玻璃合成
-- 回归：保存后撤销/重做、另存后复制、多页 TIFF、未保存导航、更新探测、版本注入
+- 回归：保存后撤销/重做、另存后复制、多页 TIFF、未保存导航、更新探测、版本注入、有界工作池淘汰与异常恢复、长图导出预算与超长截图验证
 - 手工验收：安装包静默覆盖、便携版更新按钮、多实例更新中止、长图导出、多图拼接
 
 ## 临时数据与缓存

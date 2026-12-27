@@ -16,6 +16,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+      - name: Format check
+        shell: pwsh
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        shell: pwsh
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         shell: pwsh
         run: cargo test --locked

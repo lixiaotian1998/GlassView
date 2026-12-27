@@ -17,7 +17,10 @@ pub const SLIDESHOW_INTERVAL_DEFAULT: u32 = 3000;
 /// P3-2: snaps an arbitrary interval to the nearest offered slideshow step, so a
 /// hand-edited config.json (or a stray message) can only land on 2 s / 3 s / 5 s.
 pub fn snap_slideshow_interval(ms: u32) -> u32 {
-    let clamped = ms.clamp(SLIDESHOW_INTERVALS[0], SLIDESHOW_INTERVALS[SLIDESHOW_INTERVALS.len() - 1]);
+    let clamped = ms.clamp(
+        SLIDESHOW_INTERVALS[0],
+        SLIDESHOW_INTERVALS[SLIDESHOW_INTERVALS.len() - 1],
+    );
     SLIDESHOW_INTERVALS
         .iter()
         .copied()
@@ -51,20 +54,15 @@ impl ThemeMode {
 }
 
 /// Backing plate drawn behind transparent images (PNG/SVG/ICO...).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum BgPlate {
     /// 8px device-pixel checkerboard
+    #[default]
     Checker,
     /// Solid dark plate
     Dark,
     /// Solid light plate
     Light,
-}
-
-impl Default for BgPlate {
-    fn default() -> Self {
-        BgPlate::Checker
-    }
 }
 
 impl BgPlate {
@@ -146,9 +144,7 @@ impl AppConfig {
         self.window_opacity = self.window_opacity.clamp(0.05, 1.0);
         self.pill_opacity = self.pill_opacity.clamp(0.25, 1.0);
         self.blur_radius = self.blur_radius.clamp(8, 36);
-        self.jpeg_quality = self
-            .jpeg_quality
-            .clamp(JPEG_QUALITY_MIN, JPEG_QUALITY_MAX);
+        self.jpeg_quality = self.jpeg_quality.clamp(JPEG_QUALITY_MIN, JPEG_QUALITY_MAX);
         self.slideshow_interval_ms = snap_slideshow_interval(self.slideshow_interval_ms);
     }
 
@@ -375,10 +371,22 @@ mod tests {
         assert_eq!(sorted.slideshow_interval_ms, 5000);
         // A bogus sort key falls back to natural name order; an off-step interval snaps to
         // the nearest offered step (2 s / 3 s / 5 s).
-        assert_eq!(AppConfig::from_json("{\"sort_mode\":\"weird\"}").sort_mode, SortMode::Name);
-        assert_eq!(AppConfig::from_json("{\"slideshow_interval_ms\": 1500}").slideshow_interval_ms, 2000);
-        assert_eq!(AppConfig::from_json("{\"slideshow_interval_ms\": 4200}").slideshow_interval_ms, 5000);
-        assert_eq!(AppConfig::from_json("{\"slideshow_interval_ms\": 99999}").slideshow_interval_ms, 5000);
+        assert_eq!(
+            AppConfig::from_json("{\"sort_mode\":\"weird\"}").sort_mode,
+            SortMode::Name
+        );
+        assert_eq!(
+            AppConfig::from_json("{\"slideshow_interval_ms\": 1500}").slideshow_interval_ms,
+            2000
+        );
+        assert_eq!(
+            AppConfig::from_json("{\"slideshow_interval_ms\": 4200}").slideshow_interval_ms,
+            5000
+        );
+        assert_eq!(
+            AppConfig::from_json("{\"slideshow_interval_ms\": 99999}").slideshow_interval_ms,
+            5000
+        );
         assert_eq!(snap_slideshow_interval(0), 2000);
         assert_eq!(snap_slideshow_interval(2400), 2000);
         assert_eq!(snap_slideshow_interval(2600), 3000);
@@ -397,8 +405,14 @@ mod tests {
         cfg.clamp();
         assert_eq!(cfg.jpeg_quality, 100);
         // A hand-edited config.json cannot smuggle an out-of-range quality in either.
-        assert_eq!(AppConfig::from_json("{\"jpeg_quality\": 10}").jpeg_quality, 60);
-        assert_eq!(AppConfig::from_json("{\"jpeg_quality\": 250}").jpeg_quality, 100);
+        assert_eq!(
+            AppConfig::from_json("{\"jpeg_quality\": 10}").jpeg_quality,
+            60
+        );
+        assert_eq!(
+            AppConfig::from_json("{\"jpeg_quality\": 250}").jpeg_quality,
+            100
+        );
     }
 
     #[test]

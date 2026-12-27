@@ -16,10 +16,10 @@ use std::ffi::c_void;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GlobalFree, HWND};
 use windows::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, GetDeviceCaps, SetBrushOrgEx,
-    SetStretchBltMode, StretchDIBits, HALFTONE, HDC, HORZRES, SRCCOPY, VERTRES,
+    GetDeviceCaps, SetBrushOrgEx, SetStretchBltMode, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, DIB_RGB_COLORS, HALFTONE, HDC, HORZRES, SRCCOPY, VERTRES,
 };
-use windows::Win32::Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
+use windows::Win32::Storage::Xps::{AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
 use windows::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, PrintDlgW, PD_HIDEPRINTTOFILE, PD_NOPAGENUMS, PD_NOSELECTION,
     PD_NOWARNING, PD_RETURNDC, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGW,
@@ -115,7 +115,12 @@ pub fn fit_to_printable(img_w: u32, img_h: u32, area: PrintRect) -> PrintRect {
 /// an undefined colour, partially transparent ones are blended over white exactly.
 pub fn flatten_pbgra_to_bgrx(pbgra: &[u8]) -> Vec<u8> {
     let mut out = vec![0xFFu8; pbgra.len()];
-    for (src, dst) in pbgra.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+    for (src, dst) in pbgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<4>().0.iter_mut())
+    {
         let inv = 255 - src[3];
         // Premultiplied colour is ≤ alpha, so colour + (255 - alpha) ≤ 255: no overflow.
         dst[0] = src[0].saturating_add(inv);
@@ -128,7 +133,11 @@ pub fn flatten_pbgra_to_bgrx(pbgra: &[u8]) -> Vec<u8> {
 
 /// Blits `frame` (flattened onto white as a top-down 32-bpp DIB) into `dest` on `hdc` with
 /// HALFTONE stretching. Used for the printer DC and, in tests, for a memory DC.
-pub fn blit_frame_to_dc(hdc: HDC, frame: &DecodedFrame, dest: (i32, i32, i32, i32)) -> Result<(), String> {
+pub fn blit_frame_to_dc(
+    hdc: HDC,
+    frame: &DecodedFrame,
+    dest: (i32, i32, i32, i32),
+) -> Result<(), String> {
     let (dx, dy, dw, dh) = dest;
     if frame.width == 0 || frame.height == 0 || dw <= 0 || dh <= 0 {
         return Err("无效的打印目标区域".to_string());
@@ -201,10 +210,7 @@ pub fn print_on_dc(hdc: HDC, frame: &DecodedFrame, doc_name: &str) -> Result<(),
         if !dest_within_printable(dest, horz_res, vert_res) {
             return Err("打印区域超出可打印范围".to_string());
         }
-        let title: Vec<u16> = doc_name
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        let title: Vec<u16> = doc_name.encode_utf16().chain(std::iter::once(0)).collect();
         let doc_info = DOCINFOW {
             cbSize: std::mem::size_of::<DOCINFOW>() as i32,
             lpszDocName: PCWSTR(title.as_ptr()),
@@ -256,7 +262,11 @@ fn free_print_dialog_handles(pd: &PRINTDLGW) {
 /// context it returns. Cancelling the dialog is not an error: `Ok(Cancelled)` and the
 /// caller stays silent. The dialog's `hDevMode` / `hDevNames` globals and the DC are
 /// released on every path.
-pub fn print_frame(hwnd: HWND, frame: &DecodedFrame, doc_name: &str) -> Result<PrintOutcome, String> {
+pub fn print_frame(
+    hwnd: HWND,
+    frame: &DecodedFrame,
+    doc_name: &str,
+) -> Result<PrintOutcome, String> {
     if frame.width == 0 || frame.height == 0 {
         return Err("图像尺寸无效".to_string());
     }
@@ -324,10 +334,34 @@ mod tests {
     fn printable_area_starts_at_the_dc_origin_and_clamps_broken_drivers() {
         // Typical 300-dpi A4 printable area: [0, 2480) × [0, 3508).
         let area = printable_area(2480, 3508);
-        assert_eq!(area, PrintRect { x: 0.0, y: 0.0, w: 2480.0, h: 3508.0 });
-        assert_eq!(printable_area(5100, 6600), PrintRect { x: 0.0, y: 0.0, w: 5100.0, h: 6600.0 });
+        assert_eq!(
+            area,
+            PrintRect {
+                x: 0.0,
+                y: 0.0,
+                w: 2480.0,
+                h: 3508.0
+            }
+        );
+        assert_eq!(
+            printable_area(5100, 6600),
+            PrintRect {
+                x: 0.0,
+                y: 0.0,
+                w: 5100.0,
+                h: 6600.0
+            }
+        );
         // Garbage from a broken driver is clamped to zero, never negative.
-        assert_eq!(printable_area(-1, 0), PrintRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+        assert_eq!(
+            printable_area(-1, 0),
+            PrintRect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0
+            }
+        );
         // A page-sized picture fills the whole printable rect exactly: origin stays (0, 0)
         // and the far edge lands on HORZRES/VERTRES (never offset + HORZRES).
         let dest = fit_to_printable(2480, 3508, area).to_i32();
@@ -361,12 +395,25 @@ mod tests {
         ];
         for (h, v, _ox, _oy) in drivers {
             let area = printable_area(h, v);
-            assert_eq!((area.x, area.y), (0.0, 0.0), "DC origin is the printable corner");
+            assert_eq!(
+                (area.x, area.y),
+                (0.0, 0.0),
+                "DC origin is the printable corner"
+            );
             for (iw, ih) in pictures {
                 let dest = fit_to_printable(iw, ih, area).to_i32();
-                assert!(dest_within_printable(dest, h, v), "{iw}x{ih} on {h}x{v}: dest={dest:?}");
-                assert!(dest.0 >= 0 && dest.1 >= 0, "{iw}x{ih}: negative origin {dest:?}");
-                assert!(dest.0 + dest.2 <= h && dest.1 + dest.3 <= v, "{iw}x{ih}: {dest:?} exceeds {h}x{v}");
+                assert!(
+                    dest_within_printable(dest, h, v),
+                    "{iw}x{ih} on {h}x{v}: dest={dest:?}"
+                );
+                assert!(
+                    dest.0 >= 0 && dest.1 >= 0,
+                    "{iw}x{ih}: negative origin {dest:?}"
+                );
+                assert!(
+                    dest.0 + dest.2 <= h && dest.1 + dest.3 <= v,
+                    "{iw}x{ih}: {dest:?} exceeds {h}x{v}"
+                );
             }
             // The old bug formula (offset + HORZRES) violates the invariant.
             assert!(!dest_within_printable((100, 120, h, v), h, v));
@@ -399,10 +446,25 @@ mod tests {
         assert_eq!(same, area);
         // Square picture in a landscape area: height-limited, centred horizontally.
         let sq = fit_to_printable(500, 500, printable_area(5100, 3300));
-        assert_eq!(sq, PrintRect { x: (5100.0 - 3300.0) / 2.0, y: 0.0, w: 3300.0, h: 3300.0 });
+        assert_eq!(
+            sq,
+            PrintRect {
+                x: (5100.0 - 3300.0) / 2.0,
+                y: 0.0,
+                w: 3300.0,
+                h: 3300.0
+            }
+        );
         // Sweep: the fitted rect always sits inside the area, keeps the aspect and fills
         // one dimension completely.
-        for (iw, ih) in [(1u32, 1u32), (4000, 3000), (3000, 4000), (1920, 1080), (1080, 1920), (100, 7000)] {
+        for (iw, ih) in [
+            (1u32, 1u32),
+            (4000, 3000),
+            (3000, 4000),
+            (1920, 1080),
+            (1080, 1920),
+            (100, 7000),
+        ] {
             let a = printable_area(2400, 3300);
             let f = fit_to_printable(iw, ih, a);
             assert!(f.x >= a.x - 1e-6 && f.y >= a.y - 1e-6);
@@ -411,7 +473,10 @@ mod tests {
             assert!(((f.w / f.h) - want).abs() / want < 1e-9, "{iw}x{ih}");
             let fills_w = (f.w - a.w).abs() < 1e-6;
             let fills_h = (f.h - a.h).abs() < 1e-6;
-            assert!(fills_w || fills_h, "{iw}x{ih} should touch two opposite margins");
+            assert!(
+                fills_w || fills_h,
+                "{iw}x{ih} should touch two opposite margins"
+            );
         }
         // Degenerate inputs give an empty rect instead of NaN / negative sizes.
         assert_eq!(fit_to_printable(0, 100, area).w, 0.0);
@@ -420,9 +485,19 @@ mod tests {
 
     #[test]
     fn to_i32_rounds_the_layout_to_device_pixels() {
-        let r = PrintRect { x: 100.4, y: 99.6, w: 2480.4, h: 1860.5 };
+        let r = PrintRect {
+            x: 100.4,
+            y: 99.6,
+            w: 2480.4,
+            h: 1860.5,
+        };
         assert_eq!(r.to_i32(), (100, 100, 2480, 1861));
-        let zero = PrintRect { x: 0.0, y: 0.0, w: 0.2, h: 0.2 };
+        let zero = PrintRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.2,
+            h: 0.2,
+        };
         assert_eq!(zero.to_i32(), (0, 0, 0, 0));
     }
 
@@ -447,7 +522,7 @@ mod tests {
         let src: Vec<u8> = (0..=255u8).flat_map(|a| [a / 3, a / 2, a, a]).collect();
         let out = flatten_pbgra_to_bgrx(&src);
         assert_eq!(out.len(), src.len());
-        for px in out.chunks_exact(4) {
+        for px in out.as_chunks::<4>().0 {
             assert_eq!(px[3], 255);
         }
     }
@@ -481,7 +556,8 @@ mod tests {
                 .expect("CreateDIBSection failed");
             let old = SelectObject(hdc, hbmp);
             // Paper: fill the whole page white (BGRX 255,255,255,255).
-            let page = std::slice::from_raw_parts_mut(bits as *mut u8, (page_w * page_h * 4) as usize);
+            let page =
+                std::slice::from_raw_parts_mut(bits as *mut u8, (page_w * page_h * 4) as usize);
             page.fill(0xFF);
 
             let frame = frame_solid(100, 50, 0, 0, 255, 255); // opaque red
@@ -536,7 +612,8 @@ mod tests {
             let hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0)
                 .expect("CreateDIBSection failed");
             let old = SelectObject(hdc, hbmp);
-            let page = std::slice::from_raw_parts_mut(bits as *mut u8, (page_w * page_h * 4) as usize);
+            let page =
+                std::slice::from_raw_parts_mut(bits as *mut u8, (page_w * page_h * 4) as usize);
             page.fill(0x00); // black background: anything not drawn stays black
             let px = |x: i32, y: i32| -> [u8; 3] {
                 let i = ((y * page_w + x) * 4) as usize;
@@ -552,7 +629,15 @@ mod tests {
             // Printable rectangle = the whole 300x200 DC: the fitted square is centred on
             // the DC origin — no PHYSICALOFFSETX/Y offset is added to the drawing origin.
             let area = printable_area(300, 200);
-            assert_eq!(area, PrintRect { x: 0.0, y: 0.0, w: 300.0, h: 200.0 });
+            assert_eq!(
+                area,
+                PrintRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 300.0,
+                    h: 200.0
+                }
+            );
             let frame = frame_solid(10, 10, 255, 0, 0, 255); // opaque blue
             let dest = fit_to_printable(frame.width, frame.height, area).to_i32();
             // 10x10 square → 200x200 (height-limited) centred in the 300-wide printable area:
@@ -561,10 +646,22 @@ mod tests {
             assert!(dest_within_printable(dest, 300, 200));
             page.fill(0x00);
             blit_frame_to_dc(hdc, &frame, dest).unwrap();
-            assert_eq!(px(49, 100), [0, 0, 0], "left of the fitted square untouched");
-            assert_eq!(px(50, 0), [255, 0, 0], "fitted square top-left at the DC origin row");
+            assert_eq!(
+                px(49, 100),
+                [0, 0, 0],
+                "left of the fitted square untouched"
+            );
+            assert_eq!(
+                px(50, 0),
+                [255, 0, 0],
+                "fitted square top-left at the DC origin row"
+            );
             assert_eq!(px(249, 199), [255, 0, 0], "fitted square bottom-right");
-            assert_eq!(px(250, 100), [0, 0, 0], "right of the fitted square untouched");
+            assert_eq!(
+                px(250, 100),
+                [0, 0, 0],
+                "right of the fitted square untouched"
+            );
             assert_eq!(px(0, 100), [0, 0, 0], "DC origin column untouched");
 
             let _ = SelectObject(hdc, old);
