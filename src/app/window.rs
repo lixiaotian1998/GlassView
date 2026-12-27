@@ -42,7 +42,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
-    VK_LEFT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_F11, VK_F5, VK_LEFT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -51,27 +51,30 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW,
+    GetMessageW, GetWindowPlacement, WINDOWPLACEMENT,
     GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
     PostMessageW,
     PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS,
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    GWL_STYLE,
     IDC_ARROW, IDC_CROSS, MSG, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXFRAME, SM_CYFRAME, SWP_FRAMECHANGED,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SIZE_MAXIMIZED, SIZE_RESTORED, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP,
     WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_ACCEPTFILES, WS_EX_NOREDIRECTIONBITMAP,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::app::config::{
-    AppConfig, BgPlate, ThemeMode, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
+    snap_slideshow_interval, AppConfig, BgPlate, ThemeMode, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
+    SLIDESHOW_INTERVAL_DEFAULT,
 };
 use crate::app::eyedropper;
-use crate::app::folder_nav::{self, FolderNav};
+use crate::app::folder_nav::{self, FolderNav, SortMode, SortSpec};
+use crate::app::preload::{PreloadCache, MAX_SINGLE_BYTES};
 use crate::app::single_instance;
 use crate::decode::exif::{self, ImageExif};
 use crate::decode::thumbs;
@@ -118,8 +121,8 @@ const RENDER_RETRY_INTERVAL_MS: u32 = 800;
 const LOAD_HINT_TIMER_ID: usize = 1005;
 /// P3-1: how long a decode must still be running before the loading pill appears.
 const LOAD_HINT_DELAY_MS: u64 = 120;
-const MAX_CACHE_ITEMS: usize = 5;
-const MAX_CACHE_BYTES: usize = 160 * 1024 * 1024;
+/// P3-2: one-shot slideshow auto-advance timer (re-armed after every advance / manual step).
+const SLIDESHOW_TIMER_ID: usize = 1006;
 /// P2-1: filmstrip thumbnail LRU capacity (keyed by file path).
 const MAX_THUMB_CACHE: usize = 120;
 /// P2-1: upper bound on the thumbnails a single `filmstrip_thumbs` request may decode.
@@ -239,8 +242,12 @@ struct DecodeResultMsg {
 }
 
 struct PreloadResultMsg {
+    /// Epoch of the `PreloadCache` the job was planned under (stale results are dropped).
+    epoch: u64,
     path: PathBuf,
-    asset: DecodedAsset,
+    /// `None` = the background decode failed or produced an oversize asset; the path is
+    /// only released from the pending set.
+    asset: Option<DecodedAsset>,
 }
 
 struct SvgRerasterMsg {
@@ -382,6 +389,154 @@ enum PendingNav {
     PasteClipboard(Box<ClipboardImage>),
 }
 
+/// P3-2: plain window rectangle (screen pixels) captured before entering fullscreen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowBox {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl WindowBox {
+    fn from_rect(r: RECT) -> Self {
+        Self {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        }
+    }
+
+    fn width(self) -> i32 {
+        self.right - self.left
+    }
+
+    fn height(self) -> i32 {
+        self.bottom - self.top
+    }
+}
+
+/// P3-2: everything needed to put the window back exactly as it was before `F11`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FullscreenSaved {
+    rect: WindowBox,
+    maximized: bool,
+    style: u32,
+}
+
+/// P3-2: how to leave fullscreen — a window that was maximized returns maximized (the OS
+/// recomputes the same maximized rect); a restored window returns to its exact rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestorePlan {
+    Maximized,
+    RestoreTo(WindowBox),
+}
+
+fn fullscreen_restore_plan(saved: &FullscreenSaved) -> RestorePlan {
+    if saved.maximized {
+        RestorePlan::Maximized
+    } else {
+        RestorePlan::RestoreTo(saved.rect)
+    }
+}
+
+/// P3-2: DWM corner preference — square in fullscreen and while maximized (content fills
+/// the screen edge to edge), rounded on a restored window.
+fn corner_should_round(fullscreen: bool, maximized: bool) -> bool {
+    !fullscreen && !maximized
+}
+
+/// P3-2: slideshow state machine. `interval_ms` is the auto-advance step (2 s / 3 s /
+/// 5 s); `paused` is sticky — opening a popover / switching to Annotate auto-pauses and
+/// only `Space` (or restarting with F5) resumes. Pure, so the transitions are unit tested
+/// without a window or a real timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Slideshow {
+    active: bool,
+    paused: bool,
+    interval_ms: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlideshowTick {
+    /// Not running, or paused: nothing to do.
+    Idle,
+    /// Move to the next picture.
+    Advance,
+    /// The stage was blocked (popover open, editing mode…): the slideshow paused itself.
+    AutoPaused,
+}
+
+impl Slideshow {
+    fn stopped() -> Self {
+        Self {
+            active: false,
+            paused: false,
+            interval_ms: SLIDESHOW_INTERVAL_DEFAULT,
+        }
+    }
+
+    fn start(&mut self, interval_ms: u32) {
+        self.active = true;
+        self.paused = false;
+        self.interval_ms = interval_ms;
+    }
+
+    fn stop(&mut self) {
+        self.active = false;
+        self.paused = false;
+    }
+
+    /// Returns `true` when the state actually changed (was playing → now paused).
+    fn pause(&mut self) -> bool {
+        if self.active && !self.paused {
+            self.paused = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns `true` when the state actually changed (was paused → now playing).
+    fn resume(&mut self) -> bool {
+        if self.active && self.paused {
+            self.paused = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Space while a slideshow is running: returns `true` when it is paused afterwards
+    /// (a stopped slideshow stays stopped and unpaused).
+    fn toggle_pause(&mut self) -> bool {
+        if self.paused {
+            self.resume();
+        } else {
+            self.pause();
+        }
+        self.paused
+    }
+
+    /// Timer tick: only an active, unpaused slideshow with a clear stage advances. When
+    /// the stage is blocked the slideshow pauses itself instead of skipping pictures.
+    fn on_tick(&mut self, can_advance: bool) -> SlideshowTick {
+        if !self.active || self.paused {
+            return SlideshowTick::Idle;
+        }
+        if !can_advance {
+            self.paused = true;
+            return SlideshowTick::AutoPaused;
+        }
+        SlideshowTick::Advance
+    }
+
+    fn is_running(&self) -> bool {
+        self.active && !self.paused
+    }
+}
+
 enum UpdateEvent {
     CheckDone {
         silent: bool,
@@ -415,8 +570,25 @@ struct AppState {
     current_frame_idx: usize,
     anim_playing: bool,
     folder_nav: FolderNav,
-    preload_cache: HashMap<PathBuf, DecodedAsset>,
-    preload_order: Vec<PathBuf>,
+    /// P3-2: direction of the last folder step (+1 next / slideshow, −1 prev) — decides
+    /// which neighbour the background pre-decode favours.
+    nav_direction: isize,
+    /// P3-2: bounded LRU of pre-decoded neighbour pictures (replaces the old map + FIFO vec).
+    preload: PreloadCache,
+    /// P3-2: bumped whenever the folder list order changes (scan landed, sort changed,
+    /// delete, save re-sort). Part of `folder_token`, so the filmstrip rebuilds its tiles
+    /// and drops thumbnails requested under the old order.
+    order_epoch: u64,
+    /// P3-2: snapshot of the window before entering borderless fullscreen (None = windowed).
+    fullscreen: Option<FullscreenSaved>,
+    /// P3-2: the window's *restored* geometry (`WINDOWPLACEMENT::rcNormalPosition`) captured
+    /// on fullscreen entry. A window that was maximized is first put back at this restored
+    /// rect and then maximized through the normal `ShowWindow(SW_MAXIMIZE)` path, which
+    /// reproduces the exact maximized rectangle (7px invisible-border overhang) — calling
+    /// SW_MAXIMIZE straight from the fullscreen rect does not.
+    fullscreen_normal_rect: Option<WindowBox>,
+    /// P3-2: slideshow state machine (F5 / context menu, Space pause, Esc stop).
+    slideshow: Slideshow,
     /// P3-1: monotonic decode sequence (was `decode_gen`) — drops stale decode results so
     /// a slow earlier load can never overwrite the picture the user switched to.
     load_seq: LoadSeq,
@@ -682,12 +854,20 @@ impl AppState {
                 self.request_open_path(p, scan);
             }
             PendingNav::StepFolder(delta) => {
+                // P3-2: remember the step direction — the background pre-decode favours
+                // the neighbour the user is heading toward (next for →, prev for ←).
+                if delta != 0 {
+                    self.nav_direction = delta.signum();
+                }
                 if let Some(p) = self.folder_nav.step(delta) {
                     self.doc.reset();
                     self.mode = EditorMode::View;
                     self.crop_draft = None;
                     self.draft_item = None;
                     self.request_open_path(p, false);
+                    // P3-2: a manual ←/→ during a slideshow gives the new picture a full
+                    // interval again instead of advancing right away on the old timer.
+                    self.rearm_slideshow_timer();
                 }
             }
             PendingNav::ApplyUpdate(installer_path) => {
@@ -940,8 +1120,23 @@ impl AppState {
         let gen_id = self.load_seq.issue();
         self.cancel_load_hint();
 
-        if let Some(cached) = self.preload_cache.get(&path).cloned() {
-            let mut fast = cached;
+        // P3-2: this picture is being opened right now — an in-flight background decode
+        // of it is redundant (its result is dropped unless the path is cached again).
+        self.preload.finish_pending(&path);
+        if scan_folder {
+            // P3-2: a folder scan is about to replace the folder list — cached neighbours
+            // from the previous folder (and their in-flight decodes / thumbnails) must not
+            // linger or win over the new neighbours.
+            self.preload.clear();
+            self.thumb_pending.clear();
+        }
+
+        if let Some(fast) = self.preload.get(&path) {
+            eprintln!(
+                "[GlassView] preload cache hit: {}",
+                path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+            );
+            let mut fast = fast;
             fast.decode_ms = 0;
             self.apply_decoded(DecodeResultMsg {
                 gen_id,
@@ -1068,6 +1263,8 @@ impl AppState {
         if !can_enter_eyedropper(self.mode, self.current_asset.is_some()) || self.eyedropper {
             return;
         }
+        // P3-2: the picker samples pixels of the current picture — a slideshow pauses.
+        self.auto_pause_slideshow();
         // Any canvas context menu gives way to the picker.
         self.context_menu_open = false;
         self.eyedropper = true;
@@ -1217,11 +1414,326 @@ impl AppState {
         }
     }
 
+    // -----------------------------------------------------------------------------------
+    // P3-2: F11 borderless fullscreen + F5 slideshow
+    // -----------------------------------------------------------------------------------
+
+    /// P3-2: F11 — enter borderless fullscreen on the window's current monitor, or leave
+    /// it and put the window back exactly where it was (rect / maximized / rounded corners).
+    fn toggle_fullscreen(&mut self) {
+        if self.fullscreen.is_some() {
+            self.exit_fullscreen(true);
+        } else {
+            self.enter_fullscreen();
+        }
+    }
+
+    fn enter_fullscreen(&mut self) {
+        unsafe {
+            let mut rc = RECT::default();
+            if GetWindowRect(self.hwnd, &mut rc).is_err() {
+                return;
+            }
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                return;
+            }
+            let saved = FullscreenSaved {
+                rect: WindowBox::from_rect(rc),
+                maximized: IsZoomed(self.hwnd).as_bool(),
+                // GWL_STYLE carries the WS_MAXIMIZE / WS_MINIMIZE state bits too: strip them
+                // so re-applying the saved style can never fake a maximized window (the
+                // maximized state is restored explicitly through ShowWindow(SW_MAXIMIZE)).
+                style: (GetWindowLongPtrW(self.hwnd, GWL_STYLE) as u32)
+                    & !(WS_MAXIMIZE.0 | WS_MINIMIZE.0),
+            };
+            // Remember the snapshot BEFORE resizing: SetWindowPos below delivers WM_SIZE
+            // synchronously and the corner preference / UI state it pushes must already
+            // see the fullscreen flag.
+            self.fullscreen = Some(saved);
+            // The restored geometry (rcNormalPosition) for the way back: a maximized window
+            // returns to this rect first and is then maximized normally, so it regains the
+            // exact same maximized rectangle.
+            let mut wp = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            self.fullscreen_normal_rect = if GetWindowPlacement(self.hwnd, &mut wp).is_ok() {
+                Some(WindowBox::from_rect(wp.rcNormalPosition))
+            } else {
+                None
+            };
+            // Leave the maximized state first so the borderless window covers exactly the
+            // monitor rect (a maximized window keeps its invisible resize overhang).
+            if saved.maximized {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
+            // Borderless: drop the resize frame and the min / max boxes while fullscreen.
+            let full_style =
+                saved.style & !(WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0);
+            let _ = SetWindowLongPtrW(self.hwnd, GWL_STYLE, full_style as isize);
+            let mon = mi.rcMonitor;
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOP,
+                mon.left,
+                mon.top,
+                mon.right - mon.left,
+                mon.bottom - mon.top,
+                SWP_FRAMECHANGED,
+            );
+            apply_window_corner_preference(self.hwnd, true);
+            eprintln!(
+                "[GlassView] fullscreen on: monitor {}x{} at ({},{}), saved rect ({},{},{},{}) maximized={}",
+                mon.right - mon.left,
+                mon.bottom - mon.top,
+                mon.left,
+                mon.top,
+                saved.rect.left,
+                saved.rect.top,
+                saved.rect.right,
+                saved.rect.bottom,
+                saved.maximized
+            );
+        }
+        // P3-2: drop the floating chrome right away so the picture is unobstructed; the
+        // WebView mirrors the flag from the pushed state as well.
+        self.webview.borrow_mut().exec_script(
+            "if(window.__glassview_enter_fullscreen)window.__glassview_enter_fullscreen();",
+        );
+        self.push_ui_state(Some("已进入全屏（F11 或 Esc 退出）"));
+    }
+
+    /// P3-2: leave fullscreen — restore the saved window style, then either maximize again
+    /// (it was maximized) or move back to the exact saved rectangle, and let the corner
+    /// preference follow (rounded restored / square maximized).
+    fn exit_fullscreen(&mut self, announce: bool) {
+        let Some(saved) = self.fullscreen.take() else {
+            return;
+        };
+        unsafe {
+            let _ = SetWindowLongPtrW(self.hwnd, GWL_STYLE, saved.style as isize);
+            // Flush the restored frame metrics first: without SWP_FRAMECHANGED the window
+            // manager would still compute the maximized rect from the borderless fullscreen
+            // frame and the re-maximized window would lose its 7px border overhang.
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+            match fullscreen_restore_plan(&saved) {
+                RestorePlan::Maximized => {
+                    // Put the window back at its restored geometry first, then maximize
+                    // through the normal ShowWindow path — the same path a user maximize
+                    // takes, so the maximized rect (with its 7px border overhang) is
+                    // identical to the one before F11.
+                    if let Some(n) = self.fullscreen_normal_rect.take() {
+                        let _ = SetWindowPos(
+                            self.hwnd,
+                            None,
+                            n.left,
+                            n.top,
+                            n.width(),
+                            n.height(),
+                            SWP_NOZORDER | SWP_FRAMECHANGED,
+                        );
+                    }
+                    let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
+                }
+                RestorePlan::RestoreTo(b) => {
+                    self.fullscreen_normal_rect = None;
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        None,
+                        b.left,
+                        b.top,
+                        b.width(),
+                        b.height(),
+                        SWP_NOZORDER | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+            apply_window_corner_preference(self.hwnd, false);
+            eprintln!(
+                "[GlassView] fullscreen off: restored {} (saved rect ({},{},{},{}) maximized={})",
+                if saved.maximized { "maximized" } else { "rect" },
+                saved.rect.left,
+                saved.rect.top,
+                saved.rect.right,
+                saved.rect.bottom,
+                saved.maximized
+            );
+        }
+        self.webview.borrow_mut().exec_script(
+            "if(window.__glassview_exit_fullscreen)window.__glassview_exit_fullscreen();",
+        );
+        if announce {
+            self.push_ui_state(Some("已退出全屏"));
+        } else {
+            self.push_ui_state(None);
+        }
+    }
+
+    /// P3-2: whether a slideshow tick may advance right now (see `slideshow_stage_clear`).
+    fn slideshow_stage_clear(&self) -> bool {
+        slideshow_stage_clear(SlideshowStage {
+            view_mode: self.mode == EditorMode::View,
+            has_image: self.current_asset.is_some(),
+            folder_count: self.folder_nav.files.len(),
+            popover_open: self.popover_open,
+            context_menu_open: self.context_menu_open,
+            ime_active: self.ime_active,
+            eyedropper: self.eyedropper,
+            dirty: self.doc.dirty,
+            modal_open: self.pending_nav.is_some()
+                || self.pending_recycle.is_some()
+                || self.pending_static_save.is_some(),
+        })
+    }
+
+    /// P3-2: F5 / context menu — start or stop the slideshow.
+    fn toggle_slideshow(&mut self) {
+        if self.slideshow.active {
+            self.stop_slideshow(true);
+        } else {
+            self.start_slideshow();
+        }
+    }
+
+    fn start_slideshow(&mut self) {
+        if self.mode != EditorMode::View || self.current_asset.is_none() {
+            return;
+        }
+        if self.folder_nav.files.len() <= 1 {
+            self.push_ui_state(Some("当前文件夹只有一张图片，无法播放幻灯片"));
+            return;
+        }
+        if self.doc.dirty {
+            self.push_ui_state(Some("请先保存或放弃未保存的标注，再开始幻灯片"));
+            return;
+        }
+        self.slideshow.start(self.config.slideshow_interval_ms);
+        self.arm_slideshow_timer();
+        eprintln!(
+            "[GlassView] slideshow start: interval={}ms files={} index={}",
+            self.slideshow.interval_ms,
+            self.folder_nav.files.len(),
+            self.folder_nav.index + 1
+        );
+        self.push_ui_state(Some("幻灯片播放中 · Space 暂停 · Esc 退出"));
+    }
+
+    fn stop_slideshow(&mut self, announce: bool) {
+        if !self.slideshow.active {
+            return;
+        }
+        self.slideshow.stop();
+        unsafe {
+            let _ = KillTimer(self.hwnd, SLIDESHOW_TIMER_ID);
+        }
+        eprintln!("[GlassView] slideshow stop");
+        if announce {
+            self.push_ui_state(Some("已退出幻灯片"));
+        } else {
+            self.push_ui_state(None);
+        }
+    }
+
+    /// Space while a slideshow is active: flip paused / playing and (re)arm the timer.
+    fn toggle_slideshow_pause(&mut self) {
+        if !self.slideshow.active {
+            return;
+        }
+        let paused = self.slideshow.toggle_pause();
+        if paused {
+            unsafe {
+                let _ = KillTimer(self.hwnd, SLIDESHOW_TIMER_ID);
+            }
+            eprintln!("[GlassView] slideshow pause (space)");
+            self.push_ui_state(Some("幻灯片已暂停 · Space 继续"));
+        } else {
+            self.arm_slideshow_timer();
+            eprintln!("[GlassView] slideshow resume (space)");
+            self.push_ui_state(Some("幻灯片继续播放"));
+        }
+    }
+
+    /// P3-2: auto-pause hook — opening a popover, entering Annotate / Crop, the eyedropper,
+    /// the IME box or the Recycle Bin dialog pauses a running slideshow (with a hint).
+    fn auto_pause_slideshow(&mut self) {
+        if self.slideshow.pause() {
+            unsafe {
+                let _ = KillTimer(self.hwnd, SLIDESHOW_TIMER_ID);
+            }
+            eprintln!("[GlassView] slideshow auto-pause (stage blocked)");
+            self.push_ui_state(Some("幻灯片已暂停 · Space 继续"));
+        }
+    }
+
+    /// (Re)arms the slideshow timer for a full interval from now. No-op unless the
+    /// slideshow is actively playing.
+    fn arm_slideshow_timer(&self) {
+        if self.slideshow.is_running() {
+            unsafe {
+                let _ = SetTimer(self.hwnd, SLIDESHOW_TIMER_ID, self.slideshow.interval_ms, None);
+            }
+        }
+    }
+
+    /// Manual ←/→ during a running slideshow restarts the interval for the new picture.
+    fn rearm_slideshow_timer(&self) {
+        self.arm_slideshow_timer();
+    }
+
+    /// P3-2: slideshow timer tick — advance one picture when the stage is clear, otherwise
+    /// pause automatically instead of skipping past pictures behind a dialog.
+    fn on_slideshow_tick(&mut self) {
+        match self.slideshow.on_tick(self.slideshow_stage_clear()) {
+            SlideshowTick::Idle => {}
+            SlideshowTick::AutoPaused => {
+                self.push_ui_state(Some("幻灯片已暂停 · Space 继续"));
+            }
+            SlideshowTick::Advance => {
+                self.nav_direction = 1;
+                eprintln!(
+                    "[GlassView] slideshow advance: {} -> next",
+                    self.folder_nav.index + 1
+                );
+                self.execute_nav(PendingNav::StepFolder(1));
+                self.arm_slideshow_timer();
+            }
+        }
+    }
+
+    fn set_slideshow_interval(&mut self, ms: u32) {
+        let snapped = snap_slideshow_interval(ms);
+        self.config.slideshow_interval_ms = snapped;
+        self.config.save();
+        if self.slideshow.active {
+            self.slideshow.interval_ms = snapped;
+            if self.slideshow.is_running() {
+                self.arm_slideshow_timer();
+            }
+        }
+        self.push_ui_state(Some(&format!("幻灯片间隔已设为 {} 秒", snapped / 1000)));
+    }
+
     fn spawn_folder_scan(&self, path: PathBuf) {
         let ftx = self.folder_tx.clone();
         let hwnd_raw = self.hwnd.0 as isize;
+        // P3-2: the scan itself applies the persisted sort key, so the folder list is
+        // already in the right order when it lands (and the current file stays selected).
+        let sort = self.sort_spec();
         std::thread::spawn(move || {
-            let nav = FolderNav::scan_for(&path);
+            let nav = FolderNav::scan_for_with(&path, sort);
             let _ = ftx.send(nav);
             unsafe {
                 let _ = PostMessageW(
@@ -1234,72 +1746,164 @@ impl AppState {
         });
     }
 
-    fn trigger_adjacent_preload(&self) {
-        let neighbors = self.folder_nav.adjacent_paths();
-        let hwnd_raw = self.hwnd.0 as isize;
-        for p in neighbors {
-            if self.preload_cache.contains_key(&p) {
-                continue;
-            }
-            let tx = self.preload_tx.clone();
-            std::thread::spawn(move || {
-                if let Ok(asset) = decode::decode_image(&p) {
-                    if asset.approx_bytes() <= MAX_CACHE_BYTES / 2 {
-                        let _ = tx.send(PreloadResultMsg { path: p, asset });
-                        unsafe {
-                            let _ = PostMessageW(
-                                HWND(hwnd_raw as *mut _),
-                                WM_APP_PRELOAD_DONE,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
-                }
-            });
+    /// P3-2: the current folder sort (key + direction) from the persisted config.
+    fn sort_spec(&self) -> SortSpec {
+        SortSpec {
+            mode: self.config.sort_mode,
+            ascending: self.config.sort_ascending,
         }
     }
 
-    fn insert_cache(&mut self, path: PathBuf, asset: DecodedAsset) {
-        if asset.approx_bytes() > MAX_CACHE_BYTES / 2 {
+    /// P3-2: background pre-decode of the ±1 folder neighbours. The plan is direction-first
+    /// (the neighbour the user is stepping toward is decoded first), skips the open
+    /// picture, anything already cached or in flight, and files already known to be too
+    /// big to cache. One worker thread decodes the plan in order so the preferred
+    /// neighbour lands first even when both are queued.
+    fn trigger_adjacent_preload(&mut self) {
+        let neighbours = self.folder_nav.adjacent_paths_dir(self.nav_direction);
+        let current = self.current_path.clone();
+        let jobs = self.preload.plan(&neighbours, current.as_deref());
+        if jobs.is_empty() {
             return;
         }
-        if !self.preload_cache.contains_key(&path) {
-            self.preload_order.push(path.clone());
-        }
-        self.preload_cache.insert(path, asset);
-        while self.preload_order.len() > MAX_CACHE_ITEMS
-            || self.cache_total_bytes() > MAX_CACHE_BYTES
-        {
-            if let Some(oldest) = self.preload_order.first().cloned() {
-                self.preload_order.remove(0);
-                if self.current_path.as_ref() != Some(&oldest) {
-                    self.preload_cache.remove(&oldest);
+        eprintln!(
+            "[GlassView] preload plan (dir {}): {}",
+            self.nav_direction,
+            jobs.iter()
+                .map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let epoch = self.preload.epoch();
+        let tx = self.preload_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            for p in jobs {
+                let asset = decode::decode_image(&p)
+                    .ok()
+                    .filter(|a| a.approx_bytes() <= MAX_SINGLE_BYTES);
+                let _ = tx.send(PreloadResultMsg {
+                    epoch,
+                    path: p,
+                    asset,
+                });
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_APP_PRELOAD_DONE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
-            } else {
-                break;
             }
+        });
+    }
+
+    /// P3-2: inserts into the bounded LRU (never evicting the open picture; oversize
+    /// assets are refused inside the cache).
+    fn insert_cache(&mut self, path: PathBuf, asset: DecodedAsset) {
+        let bytes = asset.approx_bytes();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let keep = self.current_path.clone();
+        if self.preload.insert(path, asset, keep.as_deref()) {
+            eprintln!("[GlassView] preload cached: {name} ({bytes} B)");
+        } else {
+            eprintln!("[GlassView] preload skipped (over single-image limit): {name} ({bytes} B)");
         }
     }
 
-    fn cache_total_bytes(&self) -> usize {
-        self.preload_cache.values().map(|a| a.approx_bytes()).sum()
+    /// P3-2: a folder scan landed — swap in the sorted list, invalidate everything that
+    /// belonged to the previous order, and pre-decode the new neighbours.
+    fn adopt_folder_scan(&mut self, nav: FolderNav) {
+        self.folder_nav = nav;
+        self.preload.clear();
+        self.thumb_pending.clear();
+        self.order_epoch = self.order_epoch.wrapping_add(1);
+    }
+
+    /// P3-2: re-sorts the in-memory folder list under the current sort spec (e.g. after
+    /// an overwrite save changed the file's size / mtime), keeping the open picture
+    /// selected. Returns `true` when the order actually changed.
+    fn resort_folder_keep_current(&mut self) -> bool {
+        if self.folder_nav.files.len() <= 1 {
+            return false;
+        }
+        let before = self.folder_nav.files.clone();
+        let spec = self.sort_spec();
+        let idx = self.folder_nav.resort(self.current_path.as_deref(), spec);
+        if let Some(i) = idx {
+            self.folder_nav.index = i;
+        }
+        before != self.folder_nav.files
+    }
+
+    /// P3-2: applies a new sort key / direction: persists it, re-sorts the open folder
+    /// while keeping the current picture selected, invalidates the pre-decode cache and
+    /// the in-flight thumbnails (the neighbour set and the strip order both changed),
+    /// then refreshes the page indicator and the filmstrip through `push_ui_state`.
+    fn set_sort(&mut self, mode: SortMode, ascending: bool) {
+        let changed = self.config.sort_mode != mode || self.config.sort_ascending != ascending;
+        self.config.sort_mode = mode;
+        self.config.sort_ascending = ascending;
+        self.config.save();
+        if !changed {
+            return;
+        }
+        self.preload.clear();
+        self.thumb_pending.clear();
+        self.order_epoch = self.order_epoch.wrapping_add(1);
+        if self.folder_nav.files.len() > 1 {
+            let spec = self.sort_spec();
+            if let Some(i) = self.folder_nav.resort(self.current_path.as_deref(), spec) {
+                self.folder_nav.index = i;
+            }
+        }
+        // P3-2: the clear above dropped the open picture too — put it back so stepping
+        // away and returning still hits, then warm the neighbours in the new order.
+        if let (Some(path), Some(asset)) = (self.current_path.clone(), self.current_asset.clone()) {
+            self.insert_cache(path, asset);
+        }
+        self.trigger_adjacent_preload();
+        eprintln!(
+            "[GlassView] sort: {} {} (index {}/{})",
+            mode.as_str(),
+            if ascending { "asc" } else { "desc" },
+            self.folder_nav.index + 1,
+            self.folder_nav.files.len()
+        );
+        let dir = if ascending { "升序" } else { "降序" };
+        self.push_ui_state(Some(&format!("已按{}（{dir}）排列", mode.label())));
     }
 
     // -----------------------------------------------------------------------------------
     // P2-1: filmstrip thumbnails, info overlay, Recycle Bin & canvas context menu
     // -----------------------------------------------------------------------------------
 
-    /// Identity of the folder the filmstrip currently shows: its directory path (empty for
-    /// a clipboard image or the welcome screen). Pushed to the UI as `folder_token` and
-    /// stamped on every thumbnail response, so a batch that was decoded while the user
-    /// navigated away is ignored instead of painting into the new folder's strip.
+    /// Identity of the folder the filmstrip currently shows: its directory path plus the
+    /// sort key / direction and the order epoch (empty for a clipboard image or the
+    /// welcome screen). Pushed to the UI as `folder_token` and stamped on every thumbnail
+    /// response, so a batch decoded while the user navigated away — or before a sort
+    /// change reordered the strip — is ignored instead of painting into the wrong tile.
     fn folder_token(&self) -> String {
-        self.current_path
+        let dir = self
+            .current_path
             .as_ref()
             .and_then(|p| p.parent())
             .map(|dir| dir.to_string_lossy().to_string())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if dir.is_empty() {
+            return String::new();
+        }
+        format!(
+            "{}|{}|{}|{}",
+            dir,
+            self.config.sort_mode.as_str(),
+            if self.config.sort_ascending { "asc" } else { "desc" },
+            self.order_epoch
+        )
     }
 
     /// P2-1: JSON for the `I` info overlay — the file card plus whatever EXIF the file
@@ -1377,15 +1981,27 @@ impl AppState {
         }
         let token = self.folder_token();
         let mut jobs: Vec<(usize, PathBuf)> = Vec::new();
+        let mut cached_items: Vec<(usize, String)> = Vec::new();
         for index in start..start + count {
             let Some(path) = self.folder_nav.files.get(index).cloned() else {
                 continue;
             };
-            if self.thumb_cache.contains_key(&path) || self.thumb_pending.contains_key(&path) {
+            if let Some(uri) = self.thumb_cache.get(&path).cloned() {
+                // P3-2: after a reorder the strip rebuilds its tiles and asks again — a
+                // cached thumbnail is answered straight away (it was skipped silently
+                // before, leaving rebuilt tiles blank).
+                self.touch_thumb(&path);
+                cached_items.push((index, uri));
+                continue;
+            }
+            if self.thumb_pending.contains_key(&path) {
                 continue;
             }
             self.thumb_pending.insert(path.clone(), ());
             jobs.push((index, path));
+        }
+        if !cached_items.is_empty() {
+            self.send_thumbs(&token, &cached_items);
         }
         if jobs.is_empty() {
             return;
@@ -1434,7 +2050,13 @@ impl AppState {
         if items.is_empty() {
             return;
         }
-        let token_js = escape_js_string(&token);
+        self.send_thumbs(&token, &items);
+    }
+
+    /// P2-1 + P3-2: hands one batch of thumbnails (cached echo or freshly decoded) to
+    /// the strip, stamped with the folder token they belong to.
+    fn send_thumbs(&self, token: &str, items: &[(usize, String)]) {
+        let token_js = escape_js_string(token);
         let entries: Vec<String> = items
             .iter()
             .map(|(index, uri)| {
@@ -1450,13 +2072,23 @@ impl AppState {
 
     /// P2-1: inserts a thumbnail into the path-keyed LRU (`MAX_THUMB_CACHE` entries).
     fn insert_thumb_cache(&mut self, path: PathBuf, uri: String) {
-        if !self.thumb_cache.contains_key(&path) {
+        if self.thumb_cache.contains_key(&path) {
+            self.touch_thumb(&path);
+        } else {
             self.thumb_order.push(path.clone());
         }
         self.thumb_cache.insert(path, uri);
         while self.thumb_order.len() > MAX_THUMB_CACHE {
             let oldest = self.thumb_order.remove(0);
             self.thumb_cache.remove(&oldest);
+        }
+    }
+
+    /// P2-1: promotes a cached thumbnail to most-recently-used.
+    fn touch_thumb(&mut self, path: &Path) {
+        if let Some(pos) = self.thumb_order.iter().position(|p| p == path) {
+            let p = self.thumb_order.remove(pos);
+            self.thumb_order.push(p);
         }
     }
 
@@ -1480,6 +2112,8 @@ impl AppState {
         let Some(path) = self.current_path.clone() else {
             return;
         };
+        // P3-2: the confirmation dialog is modal — a running slideshow pauses behind it.
+        self.auto_pause_slideshow();
         self.pending_recycle = Some(path);
         self.context_menu_open = false;
         self.push_ui_state(None);
@@ -1508,7 +2142,13 @@ impl AppState {
             self.push_ui_state(Some(&format!("移入回收站失败: {err}")));
             return;
         }
-        self.preload_cache.remove(&path);
+        // P3-2: the deleted file leaves the pre-decode cache and any in-flight job for it
+        // is dropped (its worker result is no longer pending → never re-cached).
+        self.preload.invalidate(&path);
+        eprintln!(
+            "[GlassView] preload invalidated (recycle): {}",
+            path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+        );
         self.thumb_cache.remove(&path);
         self.thumb_order.retain(|p| p != &path);
         self.thumb_pending.remove(&path);
@@ -1516,7 +2156,7 @@ impl AppState {
         // The folder scan may not have landed yet: read the directory now so the neighbour
         // is still found instead of falling back to the welcome card.
         let next = if self.folder_nav.files.is_empty() {
-            self.folder_nav = FolderNav::scan_for(&path);
+            self.folder_nav = FolderNav::scan_for_with(&path, self.sort_spec());
             self.folder_nav.index = 0;
             self.folder_nav.files.first().cloned()
         } else {
@@ -1528,6 +2168,10 @@ impl AppState {
                 None => None,
             }
         };
+        // P3-2: the strip lost a tile and every later index shifted — bump the order token
+        // so the filmstrip rebuilds and stale thumbnail batches are dropped.
+        self.order_epoch = self.order_epoch.wrapping_add(1);
+        self.thumb_pending.clear();
         match next {
             Some(next) => {
                 self.doc.reset();
@@ -1550,6 +2194,10 @@ impl AppState {
         // P3-1: nothing is decoding any more, and the picker has no picture to sample.
         self.cancel_load_hint();
         self.exit_eyedropper(None);
+        // P3-2: no folder is open any more — the neighbour cache and any slideshow end here.
+        self.preload.clear();
+        self.stop_slideshow(false);
+        self.order_epoch = self.order_epoch.wrapping_add(1);
         self.current_asset = None;
         self.current_path = None;
         self.current_frame_idx = 0;
@@ -1748,6 +2396,11 @@ impl AppState {
         // P3-1: the pasted picture is here — no decode is pending, and the picker leaves.
         self.cancel_load_hint();
         self.exit_eyedropper(None);
+        // P3-2: a pasted picture has no folder behind it — drop the neighbour cache and
+        // stop any slideshow (there is no folder to advance through any more).
+        self.preload.clear();
+        self.stop_slideshow(false);
+        self.order_epoch = self.order_epoch.wrapping_add(1);
         let keep_annotate = self.mode == EditorMode::Annotate && self.current_asset.is_some();
         if self.current_asset.is_none() {
             self.fit_window_to_image(asset.width, asset.height);
@@ -1941,7 +2594,7 @@ impl AppState {
         let folder_index = self.folder_index_1based();
         let file_size = self.current_file_size();
         let script = format!(
-            "if(window.__glassview_update){{window.__glassview_update({{has_image:{},file_name:\"{}\",format_label:\"{}\",width:{},height:{},decode_ms:{},zoom:{:.4},folder_count:{},folder_index:{},file_size:{},is_clipboard:{},maximized:{},is_maximized:{},light_theme:{},theme_mode:\"{}\",bg_plate:\"{}\",window_opacity:{:.3},pill_opacity:{:.3},blur_radius:{},auto_hide_chrome:{},single_instance:{},auto_check_updates:{},app_version:\"{}\",update_url:\"{}\",pinned:{},is_animated:{},anim_playing:{},mode:\"{}\",tool:\"{}\",color_rgb:{},stroke_width:{:.1},box_shape:\"{}\",mosaic_mode:\"{}\",stroke_variant:\"{}\",text_bg_rgb:{},font_size:{:.1},callout_radius:{:.1},selected_kind:\"{}\",crop_aspect:\"{}\",dirty:{},can_undo:{},can_redo:{},has_selection:{},codec_missing_msg:{},codec_missing_uri:{},filmstrip_visible:{},folder_token:\"{}\",recycle_confirm:{},jpeg_quality:{},static_save_confirm:{},static_save_kind:\"{}\",static_save_frames:{},static_save_overwrites:{},pixel_grid:{},eyedropper:{},toast:{}}});}}",
+            "if(window.__glassview_update){{window.__glassview_update({{has_image:{},file_name:\"{}\",format_label:\"{}\",width:{},height:{},decode_ms:{},zoom:{:.4},folder_count:{},folder_index:{},file_size:{},is_clipboard:{},maximized:{},is_maximized:{},light_theme:{},theme_mode:\"{}\",bg_plate:\"{}\",window_opacity:{:.3},pill_opacity:{:.3},blur_radius:{},auto_hide_chrome:{},single_instance:{},auto_check_updates:{},app_version:\"{}\",update_url:\"{}\",pinned:{},is_animated:{},anim_playing:{},mode:\"{}\",tool:\"{}\",color_rgb:{},stroke_width:{:.1},box_shape:\"{}\",mosaic_mode:\"{}\",stroke_variant:\"{}\",text_bg_rgb:{},font_size:{:.1},callout_radius:{:.1},selected_kind:\"{}\",crop_aspect:\"{}\",dirty:{},can_undo:{},can_redo:{},has_selection:{},codec_missing_msg:{},codec_missing_uri:{},filmstrip_visible:{},folder_token:\"{}\",recycle_confirm:{},jpeg_quality:{},static_save_confirm:{},static_save_kind:\"{}\",static_save_frames:{},static_save_overwrites:{},pixel_grid:{},eyedropper:{},fullscreen:{},slideshow:{},slideshow_paused:{},slideshow_interval_ms:{},sort_mode:\"{}\",sort_ascending:{},toast:{}}});}}",
             has_image,
             escape_js_string(file_name),
             escape_js_string(fmt_label),
@@ -2000,6 +2653,12 @@ impl AppState {
                 .unwrap_or(false),
             self.config.pixel_grid,
             self.eyedropper,
+            self.fullscreen.is_some(),
+            self.slideshow.active,
+            self.slideshow.paused,
+            self.config.slideshow_interval_ms,
+            self.config.sort_mode.as_str(),
+            self.config.sort_ascending,
             toast_js
         );
         self.webview.borrow_mut().exec_script(&script);
@@ -2107,6 +2766,9 @@ impl AppState {
         // disarms it (and takes its HUD down in the same state push).
         if next != EditorMode::View {
             self.exit_eyedropper(None);
+            // P3-2: leaving View pauses a running slideshow (it never advances through an
+            // editing mode); Space or F5 resumes / restarts it.
+            self.auto_pause_slideshow();
         }
         self.mode = next;
         self.draft_item = None;
@@ -2143,6 +2805,8 @@ impl AppState {
         img_pt: PointF,
         existing: Option<(u64, String, u32, f32, Option<u32>)>,
     ) {
+        // P3-2: the text box owns the keyboard while it is open — a slideshow pauses.
+        self.auto_pause_slideshow();
         let Some(screen) = self
             .renderer
             .as_ref()
@@ -2300,6 +2964,14 @@ impl AppState {
             Ok(saved_frame) => {
                 // Reload the saved image as the new clean base so further edits build cleanly on top
                 let overwritten = self.current_path.as_ref() == Some(&dst);
+                // P3-2: the bytes on disk just changed — any cached copy of this path (and
+                // an in-flight background decode of it) is stale. Overwrite re-inserts the
+                // fresh saved asset right below; Save-As simply leaves the path uncached.
+                self.preload.invalidate(&dst);
+                eprintln!(
+                    "[GlassView] preload invalidated (save): {}",
+                    dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                );
                 if overwritten {
                     let w = saved_frame.width;
                     let h = saved_frame.height;
@@ -2319,6 +2991,12 @@ impl AppState {
                     };
                     self.insert_cache(dst.clone(), updated_asset.clone());
                     self.current_asset = Some(updated_asset);
+                    // P3-2: under size / modification-time order the overwritten file may
+                    // have moved — re-sort so the page number and filmstrip stay truthful.
+                    if self.resort_folder_keep_current() {
+                        self.order_epoch = self.order_epoch.wrapping_add(1);
+                        self.thumb_pending.clear();
+                    }
                     // An animated WebP saved with 仍继续 is now a single static frame:
                     // stop the frame timer so the old animation cannot keep ticking.
                     self.current_frame_idx = 0;
@@ -2329,6 +3007,9 @@ impl AppState {
                     self.mode = EditorMode::View;
                     self.render_now();
                     self.push_ui_state(Some("已覆盖原图"));
+                    // P3-2: the neighbour set may have shifted after the re-sort — warm the
+                    // new neighbours right away.
+                    self.trigger_adjacent_preload();
                 } else {
                     self.doc.mark_saved();
                     // P1-1: an in-memory clipboard image has no backing file yet, so the Save
@@ -2388,6 +3069,11 @@ impl AppState {
         // and never counts as "a real action" that would close the context menu.
         if let UiAction::PopoverState(open) = &action {
             self.popover_open = *open;
+            // P3-2: a slideshow never advances behind an open popover (settings, EXIF,
+            // context menu, color picker) — it pauses itself and waits for Space.
+            if *open {
+                self.auto_pause_slideshow();
+            }
             return;
         }
         // P2-1: while the glass "移入回收站" dialog is open it is modal: only its own two
@@ -2530,10 +3216,18 @@ impl AppState {
             UiAction::Minimize => unsafe {
                 let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
             },
-            UiAction::ToggleMaximize => unsafe {
-                let zoomed = IsZoomed(self.hwnd).as_bool();
-                let _ = ShowWindow(self.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
-            },
+            UiAction::ToggleMaximize => {
+                if self.fullscreen.is_some() {
+                    // P3-2: a title-bar double-click in fullscreen leaves fullscreen
+                    // instead of trying to maximize a borderless full-monitor window.
+                    self.exit_fullscreen(true);
+                } else {
+                    unsafe {
+                        let zoomed = IsZoomed(self.hwnd).as_bool();
+                        let _ = ShowWindow(self.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+                    }
+                }
+            }
             UiAction::Close => {
                 self.guard_dirty_or_run(PendingNav::Close);
             }
@@ -2850,6 +3544,11 @@ impl AppState {
                 if self.current_path.as_ref() == Some(&path) {
                     return;
                 }
+                // P3-2: remember which way the jump goes so the background pre-decode
+                // favours the neighbour beyond the new picture.
+                let from = self.folder_nav.index as isize;
+                let to = index as isize;
+                self.nav_direction = if to < from { -1 } else { 1 };
                 // Keep the navigation cursor in sync: Prev/Next step from this index.
                 self.folder_nav.index = index;
                 // Same flow as Prev/Next: unsaved annotations ask before switching.
@@ -2873,6 +3572,15 @@ impl AppState {
             // View-mode canvas colour eyedropper (K / context menu).
             UiAction::SetPixelGrid(on) => self.set_pixel_grid(on, true),
             UiAction::ToggleEyedropper => self.toggle_eyedropper(),
+            // P3-2: folder sort (key + direction), slideshow interval, F11 fullscreen, F5
+            // slideshow, Space pause/resume and the layered Esc stop.
+            UiAction::SetSortMode(mode) => self.set_sort(mode, self.config.sort_ascending),
+            UiAction::SetSortAscending(asc) => self.set_sort(self.config.sort_mode, asc),
+            UiAction::SetSlideshowInterval(ms) => self.set_slideshow_interval(ms),
+            UiAction::ToggleFullscreen => self.toggle_fullscreen(),
+            UiAction::ToggleSlideshow => self.toggle_slideshow(),
+            UiAction::ToggleSlideshowPause => self.toggle_slideshow_pause(),
+            UiAction::StopSlideshow => self.stop_slideshow(true),
             UiAction::RevealInExplorer => {
                 let Some(path) = self.current_path.clone() else {
                     return;
@@ -3457,8 +4165,12 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         current_frame_idx: 0,
         anim_playing: false,
         folder_nav: FolderNav::empty(),
-        preload_cache: HashMap::new(),
-        preload_order: Vec::new(),
+        nav_direction: 1,
+        preload: PreloadCache::new(),
+        order_epoch: 0,
+        fullscreen: None,
+        fullscreen_normal_rect: None,
+        slideshow: Slideshow::stopped(),
         load_seq,
         load_hint: LoadingHint::default(),
         eyedropper: false,
@@ -3788,7 +4500,7 @@ fn apply_window_backdrop(hwnd: HWND, light_theme: bool) -> BackdropStrategy {
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-        apply_window_corner_preference(hwnd);
+        apply_window_corner_preference(hwnd, false);
 
         let dark_val: i32 = if dark_mode { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
@@ -3856,16 +4568,17 @@ fn apply_window_backdrop(hwnd: HWND, light_theme: bool) -> BackdropStrategy {
     strategy
 }
 
-/// Keeps the DWM corner state in sync with the maximize state: rounded corners on a restored
-/// window, square corners while maximized (so the maximized client area fills the monitor edge
-/// to edge without DWM rounding/clipping its corners). Safe to call at any time.
-fn apply_window_corner_preference(hwnd: HWND) {
+/// Keeps the DWM corner state in sync with the maximize / fullscreen state: rounded corners
+/// on a restored window, square corners while maximized (so the maximized client area fills
+/// the monitor edge to edge without DWM rounding/clipping its corners) and while borderless
+/// fullscreen (P3-2). Safe to call at any time.
+fn apply_window_corner_preference(hwnd: HWND, fullscreen: bool) {
     unsafe {
         let maximized = IsZoomed(hwnd).as_bool();
-        let corner = if maximized {
-            DWMWCP_DONOTROUND
-        } else {
+        let corner = if corner_should_round(fullscreen, maximized) {
             DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
         };
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -3911,17 +4624,63 @@ enum EscapeTarget {
     CloseContextMenu,
     /// Ask the WebView to dismiss its top-most popover; the window stays open.
     DismissPopover,
+    /// P3-2: stop the running slideshow (the window / fullscreen stays as it is).
+    StopSlideshow,
+    /// P3-2: leave borderless fullscreen and restore the window geometry.
+    ExitFullscreen,
     /// Nothing is in the way: run the mode's own Esc (View mode closes the window).
     ModeShortcut,
 }
 
-fn escape_target(context_menu_open: bool, popover_open: bool, eyedropper_active: bool) -> EscapeTarget {
+/// P3-2: the stage facts that decide whether a slideshow tick may advance. A slideshow
+/// never turns pages behind an open popover / context menu / IME / eyedropper / modal, in
+/// an editing mode, or on top of unsaved annotation edits — it pauses itself instead.
+#[derive(Clone, Copy, Debug)]
+struct SlideshowStage {
+    view_mode: bool,
+    has_image: bool,
+    folder_count: usize,
+    popover_open: bool,
+    context_menu_open: bool,
+    ime_active: bool,
+    eyedropper: bool,
+    dirty: bool,
+    modal_open: bool,
+}
+
+fn slideshow_stage_clear(stage: SlideshowStage) -> bool {
+    stage.view_mode
+        && stage.has_image
+        && stage.folder_count > 1
+        && !stage.popover_open
+        && !stage.context_menu_open
+        && !stage.ime_active
+        && !stage.eyedropper
+        && !stage.dirty
+        && !stage.modal_open
+}
+
+/// P3-2: layered native Esc. The modal dialogs are handled before this. Layer order:
+/// colour eyedropper (P3-1) → canvas context menu → any dismissible popover → slideshow →
+/// fullscreen → mode shortcut (cancel crop / leave annotate / close the window). Only when
+/// every flag is clear can Esc ever reach the window-close shortcut.
+fn escape_target(
+    context_menu_open: bool,
+    popover_open: bool,
+    eyedropper_active: bool,
+    slideshow_active: bool,
+    fullscreen: bool,
+) -> EscapeTarget {
     if eyedropper_active {
         EscapeTarget::ExitEyedropper
     } else if context_menu_open {
         EscapeTarget::CloseContextMenu
     } else if popover_open {
         EscapeTarget::DismissPopover
+    } else if slideshow_active {
+        EscapeTarget::StopSlideshow
+    } else if fullscreen {
+        EscapeTarget::ExitFullscreen
     } else {
         EscapeTarget::ModeShortcut
     }
@@ -4102,7 +4861,18 @@ unsafe extern "system" fn wnd_proc(
                 if state.current_path.is_none() {
                     continue;
                 }
-                state.folder_nav = nav;
+                // P3-2: the sorted list replaces the folder; cached pre-decodes and
+                // in-flight thumbnails from the previous order are dropped together.
+                state.adopt_folder_scan(nav);
+                // P3-2: the scan cleared the cache (the order may have changed) — put the
+                // picture on screen back in, so stepping away and back still hits, then
+                // warm the new neighbours.
+                if let (Some(path), Some(asset)) = (
+                    state.current_path.clone(),
+                    state.current_asset.clone(),
+                ) {
+                    state.insert_cache(path, asset);
+                }
                 state.push_ui_state(None);
                 state.trigger_adjacent_preload();
             }
@@ -4110,7 +4880,16 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_APP_PRELOAD_DONE => {
             while let Ok(msg) = state.preload_rx.try_recv() {
-                state.insert_cache(msg.path, msg.asset);
+                // P3-2: only a job that is still pending under the current cache epoch may
+                // be inserted — results that arrive after an invalidate (save / delete) or
+                // a clear (folder / sort change) are stale and dropped.
+                if state.preload.finish_pending(&msg.path)
+                    && msg.epoch == state.preload.epoch()
+                {
+                    if let Some(asset) = msg.asset {
+                        state.insert_cache(msg.path, asset);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -4207,6 +4986,9 @@ unsafe extern "system" fn wnd_proc(
                 if state.renderer.is_some() {
                     state.render_now();
                 }
+            } else if wparam.0 == SLIDESHOW_TIMER_ID {
+                // P3-2: auto-advance one picture when the stage is clear, else auto-pause.
+                state.on_slideshow_tick();
             }
             LRESULT(0)
         }
@@ -4224,7 +5006,8 @@ unsafe extern "system" fn wnd_proc(
             // and keep the DWM corner preference in sync (rounded restored / square maximized).
             let size_kind = wparam.0 as u32;
             if size_kind == SIZE_MAXIMIZED || size_kind == SIZE_RESTORED {
-                apply_window_corner_preference(hwnd);
+                // P3-2: fullscreen keeps square corners even though the window is not maximized.
+                apply_window_corner_preference(hwnd, state.fullscreen.is_some());
                 state.push_ui_state(None);
             }
             LRESULT(0)
@@ -4506,13 +5289,20 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
             if vk == VK_ESCAPE.0 {
-                // P2-1 + P2-5 + P3-1: Esc is layered. The View-mode colour eyedropper is
-                // disarmed first, then an open canvas context menu is closed, then any other
-                // dismissible popover (EXIF info, settings, update card, custom color
+                // P2-1 + P2-5 + P3-1 + P3-2: Esc is layered. The View-mode colour eyedropper
+                // is disarmed first, then an open canvas context menu is closed, then any
+                // other dismissible popover (EXIF info, settings, update card, custom color
                 // picker) — the UI closes its top-most surface through
-                // `__glassview_escape_popover` and the window stays open. Only when nothing
-                // is open does Esc fall through to the mode shortcut (View mode closes).
-                match escape_target(state.context_menu_open, state.popover_open, state.eyedropper) {
+                // `__glassview_escape_popover`. A running slideshow stops next, then
+                // borderless fullscreen is left; only when nothing is open does Esc fall
+                // through to the mode shortcut (View mode closes the window).
+                match escape_target(
+                    state.context_menu_open,
+                    state.popover_open,
+                    state.eyedropper,
+                    state.slideshow.active,
+                    state.fullscreen.is_some(),
+                ) {
                     EscapeTarget::ExitEyedropper => {
                         state.exit_eyedropper(Some("已退出取色吸管"));
                         return LRESULT(0);
@@ -4530,12 +5320,28 @@ unsafe extern "system" fn wnd_proc(
                         );
                         return LRESULT(0);
                     }
+                    EscapeTarget::StopSlideshow => {
+                        state.stop_slideshow(true);
+                        return LRESULT(0);
+                    }
+                    EscapeTarget::ExitFullscreen => {
+                        state.exit_fullscreen(true);
+                        return LRESULT(0);
+                    }
                     EscapeTarget::ModeShortcut => {}
                 }
                 match state.mode {
                     EditorMode::Crop => state.handle_ui_action(UiAction::CancelCrop),
                     EditorMode::Annotate => state.handle_ui_action(UiAction::SetMode(EditorMode::View)),
                     EditorMode::View => state.handle_ui_action(UiAction::Close),
+                }
+            } else if vk == VK_F11.0 {
+                // P3-2: F11 toggles borderless fullscreen (works in every mode).
+                state.handle_ui_action(UiAction::ToggleFullscreen);
+            } else if vk == VK_F5.0 {
+                // P3-2: F5 starts / stops the slideshow (View mode).
+                if state.mode == EditorMode::View {
+                    state.handle_ui_action(UiAction::ToggleSlideshow);
                 }
             } else if ctrl && vk == b'Z' as u16 {
                 state.handle_ui_action(UiAction::Undo);
@@ -4568,7 +5374,13 @@ unsafe extern "system" fn wnd_proc(
             } else if vk == VK_RIGHT.0 && state.mode == EditorMode::View {
                 state.handle_ui_action(UiAction::Next);
             } else if vk == VK_SPACE.0 && state.mode == EditorMode::View {
-                state.handle_ui_action(UiAction::ToggleAnim);
+                // P3-2: while a slideshow is active Space pauses / resumes it; otherwise
+                // it keeps toggling animated GIF / WebP playback as before.
+                if state.slideshow.active {
+                    state.handle_ui_action(UiAction::ToggleSlideshowPause);
+                } else {
+                    state.handle_ui_action(UiAction::ToggleAnim);
+                }
             } else if vk == VK_OEM_PLUS.0 {
                 state.handle_ui_action(UiAction::ZoomIn);
             } else if vk == VK_OEM_MINUS.0 {
@@ -4634,7 +5446,8 @@ unsafe extern "system" fn wnd_proc(
             // A maximized window's rect overhangs the monitor by the invisible resize border;
             // exposing resize edges there would show resize cursors and let the user drag a
             // maximized window loose. Treat the whole maximized window as client area.
-            if IsZoomed(hwnd).as_bool() {
+            // P3-2: a fullscreen window never exposes resize edges either.
+            if state.fullscreen.is_some() || IsZoomed(hwnd).as_bool() {
                 return LRESULT(HTCLIENT as isize);
             }
             let mut rc = RECT::default();
@@ -4907,30 +5720,149 @@ mod tests {
     fn esc_closes_popovers_before_the_window_shortcut() {
         use EscapeTarget::*;
         // Nothing open → the mode shortcut (View closes the window, as before).
-        assert_eq!(escape_target(false, false, false), ModeShortcut);
+        assert_eq!(escape_target(false, false, false, false, false), ModeShortcut);
         // EXIF info / settings / update card / color picker open → dismiss the popover only.
-        assert_eq!(escape_target(false, true, false), DismissPopover);
+        assert_eq!(escape_target(false, true, false, false, false), DismissPopover);
         // Canvas context menu open → close the menu (it also reports popover_open, and the
         // context-menu branch still wins).
-        assert_eq!(escape_target(true, true, false), CloseContextMenu);
-        assert_eq!(escape_target(true, false, false), CloseContextMenu);
+        assert_eq!(escape_target(true, true, false, false, false), CloseContextMenu);
+        assert_eq!(escape_target(true, false, false, false, false), CloseContextMenu);
         // P3-1: the colour eyedropper is the first layer — Esc disarms it before the context
-        // menu, any popover, or the window-close shortcut, whatever else is flagged.
-        assert_eq!(escape_target(false, false, true), ExitEyedropper);
-        assert_eq!(escape_target(false, true, true), ExitEyedropper);
-        assert_eq!(escape_target(true, false, true), ExitEyedropper);
-        assert_eq!(escape_target(true, true, true), ExitEyedropper);
+        // menu, any popover, the slideshow / fullscreen layers or the window-close shortcut.
+        assert_eq!(escape_target(false, false, true, false, false), ExitEyedropper);
+        assert_eq!(escape_target(false, true, true, false, false), ExitEyedropper);
+        assert_eq!(escape_target(true, false, true, false, false), ExitEyedropper);
+        assert_eq!(escape_target(true, true, true, true, true), ExitEyedropper);
+        // P3-2: a running slideshow stops before fullscreen is left and before the window
+        // could ever close; a popover on top still closes first.
+        assert_eq!(escape_target(false, false, false, true, false), StopSlideshow);
+        assert_eq!(escape_target(false, false, false, true, true), StopSlideshow);
+        assert_eq!(escape_target(false, true, false, true, false), DismissPopover);
+        // P3-2: fullscreen alone → leave fullscreen, never close the window.
+        assert_eq!(escape_target(false, false, false, false, true), ExitFullscreen);
         // Exhaustive: the only way to reach the mode shortcut is every flag false, i.e. the
-        // eyedropper / a menu / a popover can never fall through to Close.
+        // eyedropper / a menu / a popover / slideshow / fullscreen can never fall through to Close.
         for menu in [false, true] {
             for pop in [false, true] {
                 for dropper in [false, true] {
-                    if menu || pop || dropper {
-                        assert_ne!(escape_target(menu, pop, dropper), ModeShortcut);
+                    for slides in [false, true] {
+                        for full in [false, true] {
+                            if menu || pop || dropper || slides || full {
+                                assert_ne!(
+                                    escape_target(menu, pop, dropper, slides, full),
+                                    ModeShortcut
+                                );
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// P3-2: the fullscreen snapshot. Leaving fullscreen either maximizes again (it was
+    /// maximized) or returns to the exact rectangle captured on entry; corners are square
+    /// in fullscreen / maximized and rounded only on a restored window.
+    #[test]
+    fn fullscreen_snapshot_restores_rect_or_maximized_and_square_corners() {
+        let rect = WindowBox { left: 200, top: 120, right: 1160, bottom: 760 };
+        assert_eq!(rect.width(), 960);
+        assert_eq!(rect.height(), 640);
+        // Restored window: restore plan is the exact saved rectangle.
+        let restored = FullscreenSaved { rect, maximized: false, style: 0x800A_0000 };
+        assert_eq!(fullscreen_restore_plan(&restored), RestorePlan::RestoreTo(rect));
+        // Maximized window: restore plan re-maximizes (the OS recomputes the same rect).
+        let maximized = FullscreenSaved { rect, maximized: true, style: 0x800A_0000 };
+        assert_eq!(fullscreen_restore_plan(&maximized), RestorePlan::Maximized);
+        // WindowBox round-trips a RECT exactly (no DPI / inset drift on the way back).
+        let r = RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+        assert_eq!(WindowBox::from_rect(r), rect);
+        // Corner preference: square while fullscreen, square while maximized, rounded when
+        // restored and windowed.
+        assert!(!corner_should_round(true, false), "fullscreen is square");
+        assert!(!corner_should_round(true, true), "fullscreen over maximized is square");
+        assert!(!corner_should_round(false, true), "maximized is square");
+        assert!(corner_should_round(false, false), "restored window is rounded");
+    }
+
+    /// P3-2: slideshow state machine — start / pause / resume / stop, Space toggling, and
+    /// the tick gate: a blocked stage (popover, editing mode, dirty edits…) auto-pauses
+    /// instead of advancing; a paused or stopped slideshow never advances.
+    #[test]
+    fn slideshow_state_machine_pauses_on_blocked_stage() {
+        let mut s = Slideshow::stopped();
+        assert!(!s.active && !s.is_running());
+        // Ticks before starting do nothing at all.
+        assert_eq!(s.on_tick(true), SlideshowTick::Idle);
+        assert!(!s.active);
+
+        // F5: start at the configured interval, playing.
+        s.start(3000);
+        assert!(s.active && !s.paused && s.is_running());
+        assert_eq!(s.interval_ms, 3000);
+        // Clear stage → advance.
+        assert_eq!(s.on_tick(true), SlideshowTick::Advance);
+        assert!(s.is_running());
+        // Blocked stage (e.g. a popover opened) → auto-pause, never advance.
+        assert_eq!(s.on_tick(false), SlideshowTick::AutoPaused);
+        assert!(s.active && s.paused && !s.is_running());
+        // Paused is sticky: further ticks stay idle even when the stage is clear again.
+        assert_eq!(s.on_tick(true), SlideshowTick::Idle);
+        assert!(s.paused);
+        // Space toggles: paused → playing (returns false = not paused any more) …
+        assert!(!s.toggle_pause());
+        assert!(s.is_running());
+        assert_eq!(s.on_tick(true), SlideshowTick::Advance);
+        // … and playing → paused (returns true = paused).
+        assert!(s.toggle_pause());
+        assert!(s.paused);
+        assert_eq!(s.on_tick(true), SlideshowTick::Idle);
+        // pause()/resume() report whether they changed anything.
+        assert!(!s.pause(), "already paused");
+        assert!(s.resume());
+        assert!(!s.resume(), "already playing");
+        // Stopping clears both flags; ticks are idle and pause/resume become no-ops.
+        s.stop();
+        assert!(!s.active && !s.paused && !s.is_running());
+        assert_eq!(s.on_tick(true), SlideshowTick::Idle);
+        assert!(!s.pause());
+        assert!(!s.resume());
+        assert!(!s.toggle_pause(), "toggle on a stopped slideshow stays unpaused");
+        assert!(!s.active);
+        // Restarting resets a paused slideshow to playing with the new interval.
+        s.start(5000);
+        assert!(s.pause());
+        s.start(2000);
+        assert!(s.is_running());
+        assert_eq!(s.interval_ms, 2000);
+    }
+
+    /// P3-2: the slideshow stage gate. Only View mode on a real multi-image folder with no
+    /// popover / context menu / IME / eyedropper / modal and no unsaved edits is clear.
+    #[test]
+    fn slideshow_stage_requires_clear_view_folder() {
+        let clear = SlideshowStage {
+            view_mode: true,
+            has_image: true,
+            folder_count: 3,
+            popover_open: false,
+            context_menu_open: false,
+            ime_active: false,
+            eyedropper: false,
+            dirty: false,
+            modal_open: false,
+        };
+        assert!(slideshow_stage_clear(clear));
+        assert!(!slideshow_stage_clear(SlideshowStage { view_mode: false, ..clear }), "annotate / crop");
+        assert!(!slideshow_stage_clear(SlideshowStage { has_image: false, ..clear }), "welcome");
+        assert!(!slideshow_stage_clear(SlideshowStage { folder_count: 1, ..clear }), "single image");
+        assert!(!slideshow_stage_clear(SlideshowStage { folder_count: 0, ..clear }), "clipboard image");
+        assert!(!slideshow_stage_clear(SlideshowStage { popover_open: true, ..clear }), "popover open");
+        assert!(!slideshow_stage_clear(SlideshowStage { context_menu_open: true, ..clear }), "context menu");
+        assert!(!slideshow_stage_clear(SlideshowStage { ime_active: true, ..clear }), "IME box");
+        assert!(!slideshow_stage_clear(SlideshowStage { eyedropper: true, ..clear }), "eyedropper");
+        assert!(!slideshow_stage_clear(SlideshowStage { dirty: true, ..clear }), "unsaved edits");
+        assert!(!slideshow_stage_clear(SlideshowStage { modal_open: true, ..clear }), "modal dialog");
     }
 
     #[test]

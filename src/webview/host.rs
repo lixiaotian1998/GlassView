@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::app::config::{
     BgPlate, ThemeMode, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
 };
+use crate::app::folder_nav::SortMode;
 use crate::editor::document::{BoxShape, CropAspect, EditorMode, MosaicMode, StrokeVariant, ToolKind};
 use crate::render::glass::GlassRect;
 
@@ -148,6 +149,21 @@ pub enum UiAction {
     SetPixelGrid(bool),
     /// P3-1: toggle the View-mode canvas colour eyedropper (`K` key / context menu item).
     ToggleEyedropper,
+    /// P3-2: folder sort key — natural name order / modification time / byte size
+    /// (settings segmented control + context-menu flyout). Persisted in `AppConfig`.
+    SetSortMode(SortMode),
+    /// P3-2: folder sort direction (`true` = ascending).
+    SetSortAscending(bool),
+    /// P3-2: slideshow interval step in milliseconds (2 s / 3 s / 5 s).
+    SetSlideshowInterval(u32),
+    /// P3-2: `F11` borderless fullscreen toggle.
+    ToggleFullscreen,
+    /// P3-2: `F5` slideshow start / stop.
+    ToggleSlideshow,
+    /// P3-2: `Space` pause / resume while a slideshow is running.
+    ToggleSlideshowPause,
+    /// P3-2: leave the slideshow (layered `Esc`, context menu).
+    StopSlideshow,
 }
 
 pub struct WebViewHost {
@@ -733,6 +749,20 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
             extract_json_bool(raw, "value").unwrap_or(true),
         )),
         "toggle_eyedropper" => Some(UiAction::ToggleEyedropper),
+        // P3-2: folder sort (key + direction), slideshow interval, F11 fullscreen, F5 slideshow.
+        "set_sort_mode" => Some(UiAction::SetSortMode(SortMode::from_str(
+            &extract_json_str(raw, "mode").unwrap_or_default(),
+        ))),
+        "set_sort_ascending" => Some(UiAction::SetSortAscending(
+            extract_json_bool(raw, "value").unwrap_or(true),
+        )),
+        "set_slideshow_interval" => Some(UiAction::SetSlideshowInterval(
+            extract_json_i64(raw, "ms").unwrap_or(3000).clamp(0, 60_000) as u32,
+        )),
+        "toggle_fullscreen" => Some(UiAction::ToggleFullscreen),
+        "toggle_slideshow" => Some(UiAction::ToggleSlideshow),
+        "toggle_slideshow_pause" => Some(UiAction::ToggleSlideshowPause),
+        "stop_slideshow" => Some(UiAction::StopSlideshow),
         _ => None,
     }
 }
@@ -1186,5 +1216,66 @@ mod tests {
         ));
         // Unknown types still never parse into an action.
         assert!(parse_ui_action(r#"{"type":"set_pixel_grid_x"}"#).is_none());
+    }
+
+    #[test]
+    fn p3_2_messages_parse() {
+        // Folder sort key: the three modes parse; anything else falls back to natural name.
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_sort_mode","mode":"name"}"#),
+            Some(UiAction::SetSortMode(SortMode::Name))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_sort_mode","mode":"modified"}"#),
+            Some(UiAction::SetSortMode(SortMode::Modified))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_sort_mode","mode":"size"}"#),
+            Some(UiAction::SetSortMode(SortMode::Size))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_sort_mode","mode":"weird"}"#),
+            Some(UiAction::SetSortMode(SortMode::Name))
+        ));
+        // Sort direction: explicit false/true, missing defaults to ascending.
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_sort_ascending","value":false}"#),
+            Some(UiAction::SetSortAscending(false))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_sort_ascending","value":true}"#),
+            Some(UiAction::SetSortAscending(true))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_sort_ascending"}"#),
+            Some(UiAction::SetSortAscending(true))
+        ));
+        // Slideshow interval step (the window snaps it to 2 s / 3 s / 5 s).
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_slideshow_interval","ms":5000}"#),
+            Some(UiAction::SetSlideshowInterval(5000))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_slideshow_interval"}"#),
+            Some(UiAction::SetSlideshowInterval(3000))
+        ));
+        // Fullscreen / slideshow toggles and pause/stop.
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"toggle_fullscreen"}"#),
+            Some(UiAction::ToggleFullscreen)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"toggle_slideshow"}"#),
+            Some(UiAction::ToggleSlideshow)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"toggle_slideshow_pause"}"#),
+            Some(UiAction::ToggleSlideshowPause)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"stop_slideshow"}"#),
+            Some(UiAction::StopSlideshow)
+        ));
+        assert!(parse_ui_action(r#"{"type":"toggle_fullscreen_x"}"#).is_none());
     }
 }

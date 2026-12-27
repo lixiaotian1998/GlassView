@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::app::folder_nav::SortMode;
 use crate::updater::DEFAULT_MANIFEST_URL;
 
 /// P2-3: JPEG export quality bounds — the slider, `AppConfig::clamp` and the host parser
@@ -8,6 +9,21 @@ use crate::updater::DEFAULT_MANIFEST_URL;
 pub const JPEG_QUALITY_MIN: u32 = 60;
 pub const JPEG_QUALITY_MAX: u32 = 100;
 pub const JPEG_QUALITY_DEFAULT: u32 = 92;
+
+/// P3-2: slideshow auto-advance interval steps (2 s / 3 s / 5 s), default 3 s.
+pub const SLIDESHOW_INTERVALS: [u32; 3] = [2000, 3000, 5000];
+pub const SLIDESHOW_INTERVAL_DEFAULT: u32 = 3000;
+
+/// P3-2: snaps an arbitrary interval to the nearest offered slideshow step, so a
+/// hand-edited config.json (or a stray message) can only land on 2 s / 3 s / 5 s.
+pub fn snap_slideshow_interval(ms: u32) -> u32 {
+    let clamped = ms.clamp(SLIDESHOW_INTERVALS[0], SLIDESHOW_INTERVALS[SLIDESHOW_INTERVALS.len() - 1]);
+    SLIDESHOW_INTERVALS
+        .iter()
+        .copied()
+        .min_by_key(|&v| (v as i64 - clamped as i64).abs())
+        .unwrap_or(SLIDESHOW_INTERVAL_DEFAULT)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -94,6 +110,13 @@ pub struct AppConfig {
     /// P3-1: high-zoom pixel grid (drawn at ≥800%, toggled with `G` / the context menu /
     /// the settings switch). On by default — the grid only ever appears at ≥800%.
     pub pixel_grid: bool,
+    /// P3-2: folder sort key — natural name order (default), modification time or byte
+    /// size. Persisted so the folder order survives restarts.
+    pub sort_mode: SortMode,
+    /// P3-2: sort direction (`true` = ascending, the default).
+    pub sort_ascending: bool,
+    /// P3-2: slideshow interval in milliseconds — one of `SLIDESHOW_INTERVALS` (2/3/5 s).
+    pub slideshow_interval_ms: u32,
 }
 
 impl Default for AppConfig {
@@ -111,6 +134,9 @@ impl Default for AppConfig {
             filmstrip_visible: false,
             jpeg_quality: JPEG_QUALITY_DEFAULT,
             pixel_grid: true,
+            sort_mode: SortMode::Name,
+            sort_ascending: true,
+            slideshow_interval_ms: SLIDESHOW_INTERVAL_DEFAULT,
         }
     }
 }
@@ -123,6 +149,7 @@ impl AppConfig {
         self.jpeg_quality = self
             .jpeg_quality
             .clamp(JPEG_QUALITY_MIN, JPEG_QUALITY_MAX);
+        self.slideshow_interval_ms = snap_slideshow_interval(self.slideshow_interval_ms);
     }
 
     pub fn config_path() -> PathBuf {
@@ -164,7 +191,7 @@ impl AppConfig {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         format!(
-            "{{\n  \"window_opacity\": {:.3},\n  \"pill_opacity\": {:.3},\n  \"blur_radius\": {},\n  \"theme_mode\": \"{}\",\n  \"bg_plate\": \"{}\",\n  \"single_instance\": {},\n  \"auto_hide_chrome\": {},\n  \"auto_check_updates\": {},\n  \"update_manifest_url\": \"{}\",\n  \"filmstrip_visible\": {},\n  \"jpeg_quality\": {},\n  \"pixel_grid\": {}\n}}\n",
+            "{{\n  \"window_opacity\": {:.3},\n  \"pill_opacity\": {:.3},\n  \"blur_radius\": {},\n  \"theme_mode\": \"{}\",\n  \"bg_plate\": \"{}\",\n  \"single_instance\": {},\n  \"auto_hide_chrome\": {},\n  \"auto_check_updates\": {},\n  \"update_manifest_url\": \"{}\",\n  \"filmstrip_visible\": {},\n  \"jpeg_quality\": {},\n  \"pixel_grid\": {},\n  \"sort_mode\": \"{}\",\n  \"sort_ascending\": {},\n  \"slideshow_interval_ms\": {}\n}}\n",
             self.window_opacity,
             self.pill_opacity,
             self.blur_radius,
@@ -176,7 +203,10 @@ impl AppConfig {
             escaped_url,
             self.filmstrip_visible,
             self.jpeg_quality,
-            self.pixel_grid
+            self.pixel_grid,
+            self.sort_mode.as_str(),
+            self.sort_ascending,
+            self.slideshow_interval_ms
         )
     }
 
@@ -220,6 +250,17 @@ impl AppConfig {
         // P3-1: a legacy config without the key keeps the grid on (its default).
         if let Some(v) = extract_bool(raw, "pixel_grid") {
             cfg.pixel_grid = v;
+        }
+        // P3-2: folder sort (key + direction) and slideshow interval. A legacy config
+        // without these keys keeps natural name order and the 3 s interval.
+        if let Some(v) = extract_str(raw, "sort_mode") {
+            cfg.sort_mode = SortMode::from_str(&v);
+        }
+        if let Some(v) = extract_bool(raw, "sort_ascending") {
+            cfg.sort_ascending = v;
+        }
+        if let Some(v) = extract_u32(raw, "slideshow_interval_ms") {
+            cfg.slideshow_interval_ms = v;
         }
         cfg.clamp();
         cfg
@@ -285,6 +326,9 @@ mod tests {
             filmstrip_visible: true,
             jpeg_quality: 78,
             pixel_grid: false,
+            sort_mode: SortMode::Size,
+            sort_ascending: false,
+            slideshow_interval_ms: 5000,
         };
         let parsed = AppConfig::from_json(&cfg.to_json());
         assert!((parsed.window_opacity - 0.42).abs() < 0.01);
@@ -300,6 +344,10 @@ mod tests {
         assert_eq!(parsed.jpeg_quality, 78);
         // P3-1: the pixel grid toggle round-trips through config.json.
         assert!(!parsed.pixel_grid);
+        // P3-2: folder sort key + direction and the slideshow interval round-trip too.
+        assert_eq!(parsed.sort_mode, SortMode::Size);
+        assert!(!parsed.sort_ascending);
+        assert_eq!(parsed.slideshow_interval_ms, 5000);
         // Missing key in a legacy config -> filmstrip stays collapsed, JPEG quality 92,
         // pixel grid on (its default).
         assert!(!AppConfig::from_json("{}").filmstrip_visible);
@@ -307,6 +355,28 @@ mod tests {
         assert!(AppConfig::from_json("{}").pixel_grid);
         assert!(AppConfig::from_json("{\"pixel_grid\": true}").pixel_grid);
         assert!(!AppConfig::from_json("{\"pixel_grid\": false}").pixel_grid);
+        // P3-2: a legacy config keeps natural name order ascending and the 3 s slideshow.
+        let legacy = AppConfig::from_json("{}");
+        assert_eq!(legacy.sort_mode, SortMode::Name);
+        assert!(legacy.sort_ascending);
+        assert_eq!(legacy.slideshow_interval_ms, 3000);
+        let sorted = AppConfig::from_json(
+            "{\n  \"sort_mode\": \"modified\",\n  \"sort_ascending\": false,\n  \"slideshow_interval_ms\": 5000\n}",
+        );
+        assert_eq!(sorted.sort_mode, SortMode::Modified);
+        assert!(!sorted.sort_ascending);
+        assert_eq!(sorted.slideshow_interval_ms, 5000);
+        // A bogus sort key falls back to natural name order; an off-step interval snaps to
+        // the nearest offered step (2 s / 3 s / 5 s).
+        assert_eq!(AppConfig::from_json("{\"sort_mode\":\"weird\"}").sort_mode, SortMode::Name);
+        assert_eq!(AppConfig::from_json("{\"slideshow_interval_ms\": 1500}").slideshow_interval_ms, 2000);
+        assert_eq!(AppConfig::from_json("{\"slideshow_interval_ms\": 4200}").slideshow_interval_ms, 5000);
+        assert_eq!(AppConfig::from_json("{\"slideshow_interval_ms\": 99999}").slideshow_interval_ms, 5000);
+        assert_eq!(snap_slideshow_interval(0), 2000);
+        assert_eq!(snap_slideshow_interval(2400), 2000);
+        assert_eq!(snap_slideshow_interval(2600), 3000);
+        assert_eq!(snap_slideshow_interval(3000), 3000);
+        assert_eq!(snap_slideshow_interval(4100), 5000);
 
         cfg.window_opacity = 5.0;
         cfg.blur_radius = 100;

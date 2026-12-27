@@ -1290,6 +1290,68 @@
   }
 
   /* =========================================================================
+     P3-2 SLIDESHOW STATUS PILL (F5) — a light .glass-clear capsule under the top
+     bar. Never a hit-region (clicks fall through to the canvas) and never part of
+     .chrome, so it stays on screen in fullscreen while the chrome auto-hides.
+     ========================================================================= */
+  .slideshow-hud {
+    position: fixed;
+    /* 96px: clears the 58..88px toast band so a slideshow toast never collides with the
+       status pill, and stays under the 10..46px meta pill. */
+    top: 96px; left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    max-width: calc(100vw - 16px);
+    padding: 0 14px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 38;
+    transition: opacity 160ms ease;
+  }
+  .slideshow-hud.paused { opacity: 0.92; }
+  .slideshow-dot {
+    width: 7px; height: 7px; flex: 0 0 auto;
+    border-radius: 999px;
+    background: #38bdf8;
+    box-shadow: 0 0 6px rgba(56, 189, 248, 0.8);
+    animation: gv-ss-pulse 1.6s ease-in-out infinite;
+  }
+  .slideshow-hud.paused .slideshow-dot {
+    animation: none;
+    background: #f59e0b;
+    box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
+  }
+  .slideshow-hint { opacity: 0.62; }
+  @keyframes gv-ss-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  /* While a popover / modal / context menu is open (body.popover-open) the slideshow is
+     auto-paused and the toast explains it — hide the pill so two glass surfaces never
+     stack on top of each other at 400x600 (settings panel reaches the pill's column). */
+  body.popover-open .slideshow-hud { display: none; }
+
+  /* P3-2: compact context-menu rows on short windows. 16 entries (sort flyout +
+     slideshow + fullscreen added in P3-2) at 23px rows + 2px separators still fit
+     the 400x600 canvas safe band above the filmstrip (413px <= 424px) without
+     scrolling or overlapping the chrome. */
+  @media (max-height: 760px) {
+    .ctx-item { height: 23px; }
+    .ctx-sep { margin: 2px 6px; }
+  }
+  .seg-control.seg-control-2 { grid-template-columns: repeat(2, 1fr); }
+  /* P3-2: sort flyout — narrower than the main menu when it opens beside it; when the
+     window is too narrow for a side-by-side flyout it replaces the menu in place
+     ("inline", same width) with a back row on top. */
+  .sort-menu { min-width: 150px; }
+  .sort-menu.inline { min-width: 226px; }
+  .sort-menu .sort-back { display: none; opacity: 0.72; }
+  .sort-menu.inline .sort-back { display: flex; }
+
+  /* =========================================================================
      NARROW WINDOW ADAPTATION (holds down to 400x600)
      ========================================================================= */
   @media (max-width: 680px) {
@@ -1502,6 +1564,33 @@
       <div class="s-section-label">查看辅助</div>
       <div class="toggle-row"><span>高倍像素网格（≥800%）</span><button id="sw-pixelgrid" class="switch on" onclick="togglePixelGrid()"></button></div>
       <div class="setting-note">放大到 800% 及以上时显示 1px 像素边界细线（G 键快速切换）</div>
+    </div>
+
+    <!-- P3-2: folder order — natural name (img2 < img10) / modification time / size, plus
+         direction. Changing it keeps the open picture selected and refreshes page + strip. -->
+    <div class="s-card">
+      <div class="s-section-label">文件夹排序</div>
+      <div id="sort-mode-control" class="seg-control">
+        <button id="sort-name" class="seg-btn active" onclick="pickSortMode('name')">名称</button>
+        <button id="sort-modified" class="seg-btn" onclick="pickSortMode('modified')">修改时间</button>
+        <button id="sort-size" class="seg-btn" onclick="pickSortMode('size')">文件大小</button>
+      </div>
+      <div id="sort-dir-control" class="seg-control seg-control-2">
+        <button id="sort-asc" class="seg-btn active" onclick="pickSortDir(true)">升序 ↑</button>
+        <button id="sort-desc" class="seg-btn" onclick="pickSortDir(false)">降序 ↓</button>
+      </div>
+      <div class="setting-note">名称按自然序（img2 排在 img10 前）；切换后保持当前图选中，页码与胶片条同步刷新</div>
+    </div>
+
+    <!-- P3-2: slideshow interval (2s / 3s / 5s) — F5 or the context menu starts it. -->
+    <div class="s-card">
+      <div class="s-section-label">幻灯片放映</div>
+      <div id="slideshow-interval-control" class="seg-control">
+        <button id="ss-2000" class="seg-btn" onclick="pickSlideshowInterval(2000)">2 秒</button>
+        <button id="ss-3000" class="seg-btn active" onclick="pickSlideshowInterval(3000)">3 秒</button>
+        <button id="ss-5000" class="seg-btn" onclick="pickSlideshowInterval(5000)">5 秒</button>
+      </div>
+      <div class="setting-note">F5 或右键菜单开始 / 停止 · Space 暂停与继续 · Esc 先退幻灯片再退全屏 · F11 无边框全屏</div>
     </div>
 
     <div class="s-card">
@@ -1767,6 +1856,9 @@
     <symbol id="ctx-ic-folder" viewBox="0 0 20 20"><path d="M3.5 6.2A1.7 1.7 0 0 1 5.2 4.5h3.1l1.5 1.8h5a1.7 1.7 0 0 1 1.7 1.7v6.3a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z"/><path d="M8 11.8h4"/></symbol>
     <symbol id="ctx-ic-saveas" viewBox="0 0 20 20"><path d="M10 3.5v8.5M6.5 8.5L10 12l3.5-3.5"/><path d="M4 14.2v1.3a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1.3"/></symbol>
     <symbol id="ctx-ic-trash" viewBox="0 0 20 20"><line x1="4" y1="6" x2="16" y2="6"/><path d="M7.5 6V4.4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V6"/><path d="M5.5 6l.7 9.4a1.5 1.5 0 0 0 1.5 1.4h4.6a1.5 1.5 0 0 0 1.5-1.4L14.5 6"/></symbol>
+    <symbol id="ctx-ic-sort" viewBox="0 0 20 20"><path d="M4 5.5h12M4 10h8M4 14.5h5"/></symbol>
+    <symbol id="ctx-ic-slideshow" viewBox="0 0 20 20"><rect x="2.8" y="4.5" width="14.4" height="10" rx="2"/><path d="M8.6 7.8l3.6 2.2-3.6 2.2z"/></symbol>
+    <symbol id="ctx-ic-fullscreen" viewBox="0 0 20 20"><path d="M7 3.5H3.5V7M13 3.5h3.5V7M7 16.5H3.5V13M13 16.5h3.5V13"/></symbol>
   </svg>
 
   <!-- P2-1: Canvas Context Menu (View mode right-click) -->
@@ -1780,13 +1872,29 @@
     <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'zoom_fit'})"><svg class="ic ctx-ic"><use href="#ctx-ic-fit"/></svg><span class="ctx-label">适应窗口 / 实际大小</span><span class="ctx-key">0</span></button>
     <button class="ctx-item" role="menuitem" id="ctx-eyedropper" onclick="ctxSend({type:'toggle_eyedropper'})"><svg class="ic ctx-ic"><use href="#ctx-ic-eyedrop"/></svg><span class="ctx-label">取色吸管</span><span class="ctx-key">K</span></button>
     <button class="ctx-item" role="menuitem" id="ctx-pixel-grid" onclick="ctxSend({type:'set_pixel_grid', value: !pixelGrid})"><svg class="ic ctx-ic"><use href="#ctx-ic-grid"/></svg><span class="ctx-label">像素网格</span><span class="ctx-on hidden" id="ctx-pixel-grid-state">已开启</span><span class="ctx-key">G</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-sort" onclick="openSortSubmenu()" aria-haspopup="menu"><svg class="ic ctx-ic"><use href="#ctx-ic-sort"/></svg><span class="ctx-label">排序方式</span><span class="ctx-on" id="ctx-sort-state">名称 ↑</span><span class="ctx-key">▸</span></button>
     <span class="ctx-sep"></span>
     <button class="ctx-item" role="menuitem" onclick="ctxPick('request_info')"><svg class="ic ctx-ic"><use href="#ctx-ic-info"/></svg><span class="ctx-label">图片信息</span><span class="ctx-key">I</span></button>
     <button class="ctx-item" role="menuitem" id="ctx-filmstrip" onclick="ctxSend({type:'toggle_filmstrip'})"><svg class="ic ctx-ic"><use href="#ctx-ic-film"/></svg><span class="ctx-label">缩略图胶片条</span><span class="ctx-on hidden" id="ctx-filmstrip-state">已开启</span><span class="ctx-key">T</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-slideshow" onclick="ctxSend({type:'toggle_slideshow'})"><svg class="ic ctx-ic"><use href="#ctx-ic-slideshow"/></svg><span class="ctx-label">幻灯片播放</span><span class="ctx-on hidden" id="ctx-slideshow-state">播放中</span><span class="ctx-key">F5</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-fullscreen" onclick="ctxSend({type:'toggle_fullscreen'})"><svg class="ic ctx-ic"><use href="#ctx-ic-fullscreen"/></svg><span class="ctx-label">全屏</span><span class="ctx-on hidden" id="ctx-fullscreen-state">已全屏</span><span class="ctx-key">F11</span></button>
     <button class="ctx-item" role="menuitem" id="ctx-reveal" onclick="ctxPick('reveal_in_explorer')"><svg class="ic ctx-ic"><use href="#ctx-ic-folder"/></svg><span class="ctx-label">在资源管理器中显示</span></button>
     <span class="ctx-sep"></span>
     <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'save_as'})"><svg class="ic ctx-ic"><use href="#ctx-ic-saveas"/></svg><span class="ctx-label">另存为…</span><span class="ctx-key">Ctrl+Shift+S</span></button>
     <button class="ctx-item danger" role="menuitem" id="ctx-recycle" onclick="ctxPick('recycle_current')"><svg class="ic ctx-ic"><use href="#ctx-ic-trash"/></svg><span class="ctx-label">移入回收站</span><span class="ctx-key">Del</span></button>
+  </div>
+
+  <!-- P3-2: sort flyout of the context menu (opened by the 排序方式 row). Sibling of
+       #context-menu so the main menu's height never includes it; both are .glass-regular
+       hit-regions and close together. -->
+  <div id="ctx-sort-menu" class="glass-regular lensing context-menu sort-menu hit-region hidden" role="menu" aria-label="排序方式">
+    <button class="ctx-item sort-back" role="menuitem" id="ctx-sort-back" onclick="backToContextMenu()"><span class="ctx-label">‹ 排序方式</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-sort-name" onclick="ctxSend({type:'set_sort_mode',mode:'name'})"><span class="ctx-label">名称自然序</span><span class="ctx-on hidden" data-check>✓</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-sort-modified" onclick="ctxSend({type:'set_sort_mode',mode:'modified'})"><span class="ctx-label">修改时间</span><span class="ctx-on hidden" data-check>✓</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-sort-size" onclick="ctxSend({type:'set_sort_mode',mode:'size'})"><span class="ctx-label">文件大小</span><span class="ctx-on hidden" data-check>✓</span></button>
+    <span class="ctx-sep"></span>
+    <button class="ctx-item" role="menuitem" id="ctx-sort-asc" onclick="ctxSend({type:'set_sort_ascending',value:true})"><span class="ctx-label">升序 ↑</span><span class="ctx-on hidden" data-check>✓</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-sort-desc" onclick="ctxSend({type:'set_sort_ascending',value:false})"><span class="ctx-label">降序 ↓</span><span class="ctx-on hidden" data-check>✓</span></button>
   </div>
 
   <!-- P2-2: Custom color picker popover (opened by the rainbow-ring swatch) -->
@@ -1895,6 +2003,15 @@
     <span class="loading-bar" aria-hidden="true"></span>
   </div>
 
+  <!-- P3-2: slideshow status capsule (F5) — playing / paused with the Space hint.
+       .glass-clear (blurred by the host) but never .hit-region and never .chrome, so it
+       stays on screen in fullscreen while clicks pass through to the canvas. -->
+  <div id="slideshow-hud" class="glass-clear lensing slideshow-hud hidden" role="status" aria-live="polite">
+    <span class="slideshow-dot" aria-hidden="true"></span>
+    <span id="slideshow-text">幻灯片 · 3s</span>
+    <span id="slideshow-hint" class="slideshow-hint">Space 暂停</span>
+  </div>
+
   <div id="toast" class="glass-regular toast"></div>
   <div id="glass-tooltip" class="glass-tooltip"></div>
 
@@ -1926,6 +2043,13 @@
   let eyedropperActive = false;
   let eyedropperHudVisible = false;
   let loadingPillHideTimer = 0;
+  // P3-2: folder order (mirrors AppConfig), slideshow state, borderless fullscreen flag.
+  let sortMode = 'name';
+  let sortAscending = true;
+  let slideshowActive = false;
+  let slideshowPaused = false;
+  let slideshowIntervalMs = 3000;
+  let fullscreenActive = false;
   let filmstripVisible = false;
   let filmstripRaf = 0;
   let autoHideEnabled = true;
@@ -2273,6 +2397,7 @@
   function hideContextMenu() {
     const menu = document.getElementById('context-menu');
     if (menu) menu.classList.add('hidden');
+    closeSortSubmenu();
     contextMenuOpen = false;
     syncPopoverClass();
   }
@@ -2310,8 +2435,9 @@
     if (settingsOpen) toggleSettings(false);
     if (updateCardOpen) toggleUpdateCard(false);
     if (infoOpen) toggleInfo(false);
-    // A clipboard image has no file on disk: hide the two file-system entries.
-    ['ctx-reveal', 'ctx-recycle'].forEach(id => {
+    // A clipboard image has no file on disk: hide the file-system entries (and the folder
+    // sort entry — there is no folder behind a pasted picture).
+    ['ctx-reveal', 'ctx-recycle', 'ctx-sort'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.toggle('hidden', isClipboardImage);
     });
@@ -2321,6 +2447,18 @@
     // P3-1: the pixel-grid entry shows the same on/off indicator as the settings switch.
     const gridState = document.getElementById('ctx-pixel-grid-state');
     if (gridState) gridState.classList.toggle('hidden', !pixelGrid);
+    // P3-2: the sort row echoes the current order ("名称 ↑"), the slideshow / fullscreen
+    // rows show their live state.
+    const sortState = document.getElementById('ctx-sort-state');
+    if (sortState) sortState.textContent = sortSummaryText();
+    const ssState = document.getElementById('ctx-slideshow-state');
+    if (ssState) {
+      ssState.textContent = slideshowPaused ? '已暂停' : '播放中';
+      ssState.classList.toggle('hidden', !slideshowActive);
+    }
+    const fsState = document.getElementById('ctx-fullscreen-state');
+    if (fsState) fsState.classList.toggle('hidden', !fullscreenActive);
+    closeSortSubmenu();
     menu.classList.remove('hidden');
     contextMenuOpen = true;
     const w = menu.offsetWidth;
@@ -2334,6 +2472,82 @@
     syncPopoverClass();
     requestAnimationFrame(reportHitRegions);
   };
+
+  // P3-2: "名称 ↑" / "修改时间 ↓" — short summary shown on the context-menu sort row.
+  function sortSummaryText() {
+    const modeLabel = sortMode === 'modified' ? '修改时间' : (sortMode === 'size' ? '文件大小' : '名称');
+    return modeLabel + (sortAscending ? ' ↑' : ' ↓');
+  }
+
+  // P3-2: where the sort flyout opens relative to the main menu. Prefers the right side
+  // of the menu, falls back to the left when the right edge would overflow, and returns
+  // null when neither side has room (the caller then shows the sort menu in place of the
+  // main menu — the 400px-wide window case). Vertically it aligns with the 排序方式 row
+  // and is clamped to the 8px viewport margin. Pure, so the geometry is checked in the
+  // headless UI checks.
+  function sortSubmenuPosition(itemTop, menuLeft, menuWidth, subW, subH, innerW, innerH) {
+    const gap = 4;
+    const margin = 8;
+    let left = null;
+    if (menuLeft + menuWidth + gap + subW <= innerW - margin) {
+      left = menuLeft + menuWidth + gap;
+    } else if (menuLeft - gap - subW >= margin) {
+      left = menuLeft - gap - subW;
+    }
+    if (left === null) return null;
+    const top = Math.max(margin, Math.min(innerH - subH - margin, Math.round(itemTop)));
+    return { left: Math.round(left), top };
+  }
+
+  function openSortSubmenu() {
+    const menu = document.getElementById('context-menu');
+    const sub = document.getElementById('ctx-sort-menu');
+    const row = document.getElementById('ctx-sort');
+    if (!menu || !sub || !row || menu.classList.contains('hidden')) return;
+    // Check marks echo the persisted order.
+    const checks = {
+      'ctx-sort-name': sortMode === 'name',
+      'ctx-sort-modified': sortMode === 'modified',
+      'ctx-sort-size': sortMode === 'size',
+      'ctx-sort-asc': sortAscending,
+      'ctx-sort-desc': !sortAscending,
+    };
+    Object.keys(checks).forEach(id => {
+      const el = document.querySelector('#' + id + ' [data-check]');
+      if (el) el.classList.toggle('hidden', !checks[id]);
+    });
+    const menuRect = menu.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    // Measure the flyout layout first (min-width 150px), then fall back to inline.
+    sub.classList.remove('inline');
+    sub.classList.remove('hidden');
+    let pos = sortSubmenuPosition(
+      rowRect.top, menuRect.left, menuRect.width,
+      sub.offsetWidth, sub.offsetHeight, window.innerWidth, window.innerHeight
+    );
+    if (!pos) {
+      // Narrow window: replace the main menu in place with the same width + a back row.
+      sub.classList.add('inline');
+      pos = { left: Math.round(menuRect.left), top: Math.round(menuRect.top) };
+      menu.classList.add('hidden');
+    }
+    sub.style.left = pos.left + 'px';
+    sub.style.top = pos.top + 'px';
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  function backToContextMenu() {
+    const menu = document.getElementById('context-menu');
+    const sub = document.getElementById('ctx-sort-menu');
+    if (sub) { sub.classList.add('hidden'); sub.classList.remove('inline'); }
+    if (menu && contextMenuOpen) menu.classList.remove('hidden');
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  function closeSortSubmenu() {
+    const sub = document.getElementById('ctx-sort-menu');
+    if (sub) { sub.classList.add('hidden'); sub.classList.remove('inline'); }
+  }
 
   function ctxPick(type) {
     hideContextMenu();
@@ -2390,6 +2604,70 @@
     syncPixelGridUi();
     send({ type: 'set_pixel_grid', value: pixelGrid });
   }
+
+  // ---------------------------------------------------------------------------
+  // P3-2: folder sort controls (settings + context-menu flyout), slideshow status pill
+  // and the fullscreen helpers. All of them are state-driven from __glassview_update;
+  // the click handlers only post the message.
+  // ---------------------------------------------------------------------------
+
+  // Folder sort: the three key buttons and the two direction buttons mirror AppConfig.
+  function syncSortUi() {
+    const mode = (sortMode === 'modified' || sortMode === 'size') ? sortMode : 'name';
+    ['name', 'modified', 'size'].forEach(m => {
+      const el = document.getElementById('sort-' + m);
+      if (el) el.classList.toggle('active', m === mode);
+    });
+    const asc = document.getElementById('sort-asc');
+    const desc = document.getElementById('sort-desc');
+    if (asc) asc.classList.toggle('active', !!sortAscending);
+    if (desc) desc.classList.toggle('active', !sortAscending);
+  }
+  function pickSortMode(mode) {
+    send({ type: 'set_sort_mode', mode });
+  }
+  function pickSortDir(asc) {
+    send({ type: 'set_sort_ascending', value: !!asc });
+  }
+  function pickSlideshowInterval(ms) {
+    send({ type: 'set_slideshow_interval', ms });
+  }
+
+  // Slideshow status pill: visible while a slideshow is active (playing or paused). The
+  // text reads "幻灯片 · 3s · Space 暂停" while playing and "已暂停 · Space 继续" when
+  // paused; the interval buttons in the settings mirror config.
+  function syncSlideshowUi() {
+    const hud = document.getElementById('slideshow-hud');
+    if (hud) {
+      hud.classList.toggle('hidden', !slideshowActive);
+      hud.classList.toggle('paused', !!slideshowPaused);
+    }
+    const text = document.getElementById('slideshow-text');
+    const hint = document.getElementById('slideshow-hint');
+    const secs = Math.max(1, Math.round((Number(slideshowIntervalMs) || 3000) / 1000));
+    if (text) text.textContent = slideshowPaused ? '幻灯片已暂停' : ('幻灯片 · ' + secs + 's');
+    if (hint) hint.textContent = slideshowPaused ? 'Space 继续' : 'Space 暂停';
+    [2000, 3000, 5000].forEach(ms => {
+      const el = document.getElementById('ss-' + ms);
+      if (el) el.classList.toggle('active', ms === (Number(slideshowIntervalMs) || 3000));
+    });
+  }
+
+  // P3-2: borderless fullscreen entered — drop the floating chrome right away so the
+  // picture is unobstructed (mouse movement brings the chrome back, auto-hide re-hides).
+  window.__glassview_enter_fullscreen = function () {
+    fullscreenActive = true;
+    document.body.classList.add('fullscreen');
+    document.body.classList.add('chrome-hidden');
+    hideTooltip();
+    reportHitRegions();
+  };
+  window.__glassview_exit_fullscreen = function () {
+    fullscreenActive = false;
+    document.body.classList.remove('fullscreen');
+    wakeChrome();
+    requestAnimationFrame(reportHitRegions);
+  };
 
   // Loading shimmer pill (host-driven). Shown only after a decode has been running for
   // 120 ms, so small pictures never flash it; hidden the moment the result lands. The
@@ -2544,11 +2822,15 @@
   }
 
   // Any pointer press outside the menu dismisses it (canvas presses come through the
-  // host's own dismiss hook below).
+  // host's own dismiss hook below). P3-2: the sort flyout is a sibling panel of the main
+  // menu, so presses inside it count as "inside" too — otherwise opening the flyout and
+  // clicking an option would dismiss the menu on pointerdown before the click lands.
   document.addEventListener('pointerdown', (e) => {
     if (!contextMenuOpen) return;
     const menu = document.getElementById('context-menu');
-    if (menu && e.target && menu.contains(e.target)) return;
+    const sub = document.getElementById('ctx-sort-menu');
+    const inside = e.target && ((menu && menu.contains(e.target)) || (sub && sub.contains(e.target)));
+    if (inside) return;
     hideContextMenu();
     requestAnimationFrame(reportHitRegions);
   });
@@ -3214,16 +3496,28 @@
       // P2-5: settings / update card join the layering here — before this, Esc with the
       // settings panel focused fell through to `close` and shut the whole window.
       if (dismissTopPopover()) return;
+      // P3-2: then the slideshow stops, then fullscreen is left — the window never closes
+      // while either is still on (same order as the native handler's escape_target).
+      if (slideshowActive) { send({ type: 'stop_slideshow' }); return; }
+      if (fullscreenActive) { send({ type: 'toggle_fullscreen' }); return; }
       if (editorMode === 'crop') send({ type: 'cancel_crop' });
       else if (editorMode === 'annotate') send({ type: 'set_mode', mode: 'view' });
       else send({ type: 'close' });
       return;
     }
+    // P3-2: F11 toggles borderless fullscreen in every mode.
+    if (k === 'F11') { e.preventDefault(); send({ type: 'toggle_fullscreen' }); return; }
     if (!hasImage) return;
+    // P3-2: F5 starts / stops the slideshow (View mode).
+    if (k === 'F5') {
+      if (editorMode === 'view') { e.preventDefault(); send({ type: 'toggle_slideshow' }); }
+      return;
+    }
     if (editorMode === 'view') {
       if (k === 'ArrowLeft') { e.preventDefault(); send({ type: 'prev' }); }
       else if (k === 'ArrowRight') { e.preventDefault(); send({ type: 'next' }); }
-      else if (k === ' ') { e.preventDefault(); send({ type: 'toggle_anim' }); }
+      // P3-2: Space pauses / resumes a running slideshow; otherwise it toggles animation.
+      else if (k === ' ') { e.preventDefault(); send({ type: slideshowActive ? 'toggle_slideshow_pause' : 'toggle_anim' }); }
       else if (k === '0') { e.preventDefault(); send({ type: 'zoom_fit' }); }
       else if (k === '+' || k === '=') { e.preventDefault(); send({ type: 'zoom_in' }); }
       else if (k === '-' || k === '_') { e.preventDefault(); send({ type: 'zoom_out' }); }
@@ -3283,6 +3577,20 @@
     syncPixelGridUi();
     eyedropperActive = !!state.eyedropper;
     if (!eyedropperActive) hideEyedropperHud();
+    // P3-2: folder order (name / modified / size + direction), slideshow state and the
+    // borderless fullscreen flag — all state-driven from the host.
+    sortMode = (state.sort_mode === 'modified' || state.sort_mode === 'size') ? state.sort_mode : 'name';
+    sortAscending = state.sort_ascending !== false;
+    syncSortUi();
+    slideshowActive = !!state.slideshow;
+    slideshowPaused = !!state.slideshow_paused;
+    slideshowIntervalMs = Math.max(1000, Number(state.slideshow_interval_ms) || 3000);
+    syncSlideshowUi();
+    const fsNow = !!state.fullscreen;
+    if (fsNow !== fullscreenActive) {
+      fullscreenActive = fsNow;
+      document.body.classList.toggle('fullscreen', fsNow);
+    }
 
     // P2-1: the info overlay describes one specific image — close it as soon as the image
     // behind it changes (or disappears) instead of leaving stale EXIF on screen.
