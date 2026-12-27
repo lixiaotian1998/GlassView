@@ -34,6 +34,12 @@ use crate::render::glass::GlassRect;
 
 const EMBEDDED_UI_HTML: &str = include_str!("../../ui/index.html");
 
+/// Single source of truth for the UI version: `Cargo.toml` → `CARGO_PKG_VERSION` →
+/// injected into the embedded HTML before WebView2 navigates to it.
+pub fn render_embedded_ui() -> String {
+    EMBEDDED_UI_HTML.replace("__APP_VERSION__", env!("CARGO_PKG_VERSION"))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct HitRect {
     pub x: i32,
@@ -354,7 +360,7 @@ impl WebViewHost {
                                     let mut token = EventRegistrationToken::default();
                                     let _ = wv.add_WebMessageReceived(&msg_handler, &mut token);
 
-                                    let html_h = HSTRING::from(EMBEDDED_UI_HTML);
+                                    let html_h = HSTRING::from(render_embedded_ui());
                                     let _ = wv.NavigateToString(PCWSTR(html_h.as_ptr()));
 
                                     let mut h = host_inner.borrow_mut();

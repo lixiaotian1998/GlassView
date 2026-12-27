@@ -388,7 +388,13 @@ enum CanvasDrag {
 #[derive(Clone)]
 enum PendingNav {
     Close,
-    OpenPath(PathBuf, bool),
+    OpenPath {
+        path: PathBuf,
+        scan_folder: bool,
+        /// Set when the navigation came from a folder-index jump: the cursor moves only
+        /// after an unsaved-changes prompt is accepted, so cancelling never changes index.
+        folder_index: Option<usize>,
+    },
     StepFolder(isize),
     ApplyUpdate(PathBuf),
     /// P1-1: image (or file list) read from the clipboard by Ctrl+V.
@@ -894,7 +900,19 @@ impl AppState {
                 self.doc.dirty = false;
                 let _ = DestroyWindow(self.hwnd);
             },
-            PendingNav::OpenPath(p, scan) => {
+            PendingNav::OpenPath {
+                path: p,
+                scan_folder: scan,
+                folder_index,
+            } => {
+                if let Some(index) = folder_index {
+                    let from = self.folder_nav.index as isize;
+                    let to = index as isize;
+                    if to != from {
+                        self.nav_direction = if to < from { -1 } else { 1 };
+                    }
+                    self.folder_nav.index = index;
+                }
                 self.doc.reset();
                 self.mode = EditorMode::View;
                 self.crop_draft = None;
@@ -919,6 +937,20 @@ impl AppState {
                 }
             }
             PendingNav::ApplyUpdate(installer_path) => {
+                // Ask sibling instances whether they can close safely. The probe is
+                // synchronous on the UI thread, so each sibling answers on its own UI
+                // thread before we signal the shutdown event.
+                if !updater::apply::probe_sibling_instances(1500) {
+                    self.update_busy = false;
+                    self.push_update_ui(
+                        false,
+                        0,
+                        "",
+                        Some("检测到其他窗口有未保存修改或未响应，已中止更新"),
+                        false,
+                    );
+                    return;
+                }
                 match updater::apply::launch_silent_overwrite(
                     &installer_path,
                     self.current_path.as_deref(),
@@ -974,12 +1006,18 @@ impl AppState {
             Some(t) => format!("\"{}\"", escape_js_string(t)),
             None => "null".to_string(),
         };
+        let portable_mode = AppConfig::is_portable_mode();
         let script = format!(
-            "if(window.__glassview_update_status){{window.__glassview_update_status({{available:{},version:\"{}\",notes:\"{}\",size_mb:\"{}\",busy:{},progress:{},status_text:\"{}\",open_card:{},toast:{}}});}}",
+            "if(window.__glassview_update_status){{window.__glassview_update_status({{available:{},version:\"{}\",notes:\"{}\",size_mb:\"{}\",portable_mode:{},has_portable:{},busy:{},progress:{},status_text:\"{}\",open_card:{},toast:{}}});}}",
             avail,
             escape_js_string(ver),
             escape_js_string(notes),
             size_mb,
+            portable_mode,
+            self.available_update
+                .as_ref()
+                .and_then(|m| m.portable_url.as_ref())
+                .is_some(),
             busy,
             progress,
             escape_js_string(status_text),
@@ -994,7 +1032,7 @@ impl AppState {
             return;
         }
         let url = self.config.update_manifest_url.clone();
-        if !url.starts_with("http://") && !url.starts_with("https://") {
+        if !updater::manifest::is_https_url(&url) {
             if !silent {
                 self.push_ui_state(Some("更新清单地址需以 https:// 开头"));
             }
@@ -1007,7 +1045,11 @@ impl AppState {
         let hwnd_raw = self.hwnd.0 as isize;
         std::thread::spawn(move || {
             let result = updater::winhttp::fetch_text(&url, 6000)
-                .and_then(|raw| UpdateManifest::parse_json(&raw));
+                .and_then(|raw| UpdateManifest::parse_json(&raw))
+                .and_then(|manifest| {
+                    manifest.validate(updater::windows_build_number())?;
+                    Ok(manifest)
+                });
             let _ = tx.send(UpdateEvent::CheckDone { silent, result });
             unsafe {
                 let _ = PostMessageW(
@@ -1027,6 +1069,25 @@ impl AppState {
         let Some(manifest) = self.available_update.clone() else {
             return;
         };
+        if AppConfig::is_portable_mode() {
+            let Some(url) = manifest.portable_url.clone() else {
+                self.push_ui_state(Some(
+                    "此版本未提供便携包下载地址，请前往 GitHub Releases 手动下载",
+                ));
+                return;
+            };
+            if !updater::manifest::is_https_url(&url) {
+                self.push_ui_state(Some("便携包下载地址必须使用 HTTPS"));
+                return;
+            }
+            open_external_uri(self.hwnd, &url);
+            self.push_ui_state(Some("已在浏览器打开对应版本的便携版 ZIP 下载"));
+            return;
+        }
+        if let Err(e) = manifest.validate(updater::windows_build_number()) {
+            self.push_ui_state(Some(&format!("更新包校验失败: {e}")));
+            return;
+        }
         self.update_busy = true;
         self.push_update_ui(true, 2, "正在连接更新服务器...", None, true);
 
@@ -1098,6 +1159,17 @@ impl AppState {
                 text: "正在通过 BCrypt 校验 SHA-256 完整性...".to_string(),
             });
             notify();
+
+            let actual_size = std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+            if actual_size != manifest.size_bytes {
+                let _ = std::fs::remove_file(&dst);
+                let _ = tx.send(UpdateEvent::Failed(format!(
+                    "安装包大小不匹配（期望 {} 字节，实际 {} 字节，已删除下载文件）",
+                    manifest.size_bytes, actual_size
+                )));
+                notify();
+                return;
+            }
 
             match updater::verify::sha256_file(&dst) {
                 Ok(actual) if actual == manifest.sha256 => {
@@ -3312,6 +3384,14 @@ impl AppState {
     /// P2-3: which static-rasterization warning the current picture needs before an
     /// in-place save, if any (multi-frame GIF / animated WebP, or an SVG vector drawing).
     fn static_save_risk(&self) -> Option<StaticRasterRisk> {
+        if self
+            .current_path
+            .as_deref()
+            .map(decode::is_multipage_tiff)
+            .unwrap_or(false)
+        {
+            return Some(StaticRasterRisk::MultiPageTiff);
+        }
         let asset = self.current_asset.as_ref()?;
         decode::static_raster_risk(
             self.current_path.as_deref(),
@@ -3343,9 +3423,9 @@ impl AppState {
     ///                 because those containers cannot be written back);
     /// - anything else -> 取消.
     fn resolve_static_save(&mut self, choice: &str) {
-        if self.pending_static_save.take().is_none() {
+        let Some(kind) = self.pending_static_save.take() else {
             return;
-        }
+        };
         // Clear the dialog flag in the UI before anything else; a Save-As dialog or the
         // overwrite toast pushes fresh state right after.
         self.push_ui_state(None);
@@ -3354,7 +3434,7 @@ impl AppState {
                 self.perform_save_inner(true);
             }
             "continue" => {
-                self.perform_save_inner(false);
+                self.perform_save_inner(kind == StaticRasterRisk::MultiPageTiff);
             }
             _ => {
                 self.after_save_nav = None;
@@ -3381,12 +3461,30 @@ impl AppState {
         let Some(frame) = self.current_frame().cloned() else {
             return false;
         };
+        if !force_save_as
+            && self.doc.is_clean_checkpoint()
+            && self.pending_static_save.is_none()
+            && self.current_path.is_some()
+            && self.static_save_risk().is_none()
+        {
+            self.push_ui_state(Some("图片没有未保存的修改"));
+            return true;
+        }
         // P3-4 fix: the Save-As dialog is a blocking native dialog — pause a running
         // slideshow and flag the modal so no WM_TIMER pages pictures behind it.
         let hwnd = self.hwnd;
         let current = self.current_path.clone();
+        let multipage_tiff = !force_save_as
+            && current
+                .as_deref()
+                .map(decode::is_multipage_tiff)
+                .unwrap_or(false);
         let ask_save_as = force_save_as
+            || multipage_tiff
             || !matches!(current.as_deref(), Some(p) if export::is_direct_writable_format(p));
+        if multipage_tiff {
+            self.push_ui_state(Some("多页 TIFF 仅显示首页，已切换为另存为以保留原文件"));
+        }
         let target_path = if ask_save_as {
             self.with_native_modal(|| save_file_dialog(hwnd, current.as_deref()))
         } else {
@@ -3466,6 +3564,18 @@ impl AppState {
                     self.trigger_adjacent_preload();
                 } else {
                     self.doc.mark_saved();
+                    // Saving a rasterized copy of a multi-page TIFF adopts the new file as
+                    // the active document: the original stays untouched and the next Ctrl+S
+                    // must not overwrite it.
+                    let switched_from_multipage_tiff = multipage_tiff;
+                    if switched_from_multipage_tiff {
+                        self.current_path = Some(dst.clone());
+                        if let Some(asset) = self.current_asset.as_mut() {
+                            asset.format_label = format_label_for_path(&dst);
+                        }
+                        self.folder_nav = FolderNav::empty();
+                        self.spawn_folder_scan(dst.clone());
+                    }
                     // P1-1: an in-memory clipboard image has no backing file yet, so the Save
                     // dialog WAS the Save-As path. Adopt the chosen file as its path: the next
                     // Ctrl+S overwrites it directly instead of asking again.
@@ -3495,7 +3605,7 @@ impl AppState {
         let Some(frame) = self.current_frame().cloned() else {
             return;
         };
-        let final_frame = if self.doc.dirty {
+        let final_frame = if self.doc.has_edits() {
             match export::composite_document(&frame, &self.doc) {
                 Ok(f) => f,
                 Err(e) => {
@@ -3508,7 +3618,7 @@ impl AppState {
         };
 
         match clipboard::copy_frame_to_clipboard(self.hwnd, &final_frame) {
-            Ok(()) => self.push_ui_state(Some(if self.doc.dirty {
+            Ok(()) => self.push_ui_state(Some(if self.doc.has_edits() {
                 "已复制带标注的成品图到剪贴板"
             } else {
                 "已复制到剪贴板"
@@ -3738,7 +3848,11 @@ impl AppState {
                 // P3-4 fix: native Open dialog = blocking modal — pause + flag the slideshow.
                 let hwnd = self.hwnd;
                 if let Some(path) = self.with_native_modal(|| open_file_dialog(hwnd)) {
-                    self.guard_dirty_or_run(PendingNav::OpenPath(path, true));
+                    self.guard_dirty_or_run(PendingNav::OpenPath {
+                        path,
+                        scan_folder: true,
+                        folder_index: None,
+                    });
                 }
             }
             UiAction::CopyImage => self.perform_copy(),
@@ -3884,7 +3998,7 @@ impl AppState {
                     if clamped.w >= 8.0 && clamped.h >= 8.0 {
                         self.doc.push_undo_snapshot();
                         self.doc.crop = Some(clamped);
-                        self.doc.dirty = true;
+                        self.doc.dirty = self.doc.has_unsaved_edits();
                     }
                 }
                 self.mode = EditorMode::Annotate;
@@ -3903,6 +4017,7 @@ impl AppState {
                 if let Some(asset) = &self.current_asset {
                     self.doc.push_undo_snapshot();
                     self.doc.crop = None;
+                    self.doc.dirty = self.doc.has_unsaved_edits();
                     self.crop_draft = Some(RectF {
                         x: 0.0,
                         y: 0.0,
@@ -3922,14 +4037,8 @@ impl AppState {
                     if text.is_empty() {
                         self.doc.selected_id = Some(edit_id);
                         self.doc.delete_selected();
-                    } else if self.doc.items.iter().any(|i| i.id == edit_id) {
-                        self.doc.push_undo_snapshot();
-                        if let Some(item) = self.doc.items.iter_mut().find(|i| i.id == edit_id) {
-                            if let AnnotationKind::Text { content, .. } = &mut item.kind {
-                                *content = text;
-                                self.doc.dirty = true;
-                            }
-                        }
+                    } else if self.doc.set_text_content(edit_id, text) {
+                        self.doc.dirty = self.doc.has_unsaved_edits();
                     }
                 } else if !text.is_empty() {
                     if let Some(pos) = self.pending_text_pos.take() {
@@ -4015,15 +4124,14 @@ impl AppState {
                 if self.current_path.as_ref() == Some(&path) {
                     return;
                 }
-                // P3-2: remember which way the jump goes so the background pre-decode
-                // favours the neighbour beyond the new picture.
-                let from = self.folder_nav.index as isize;
-                let to = index as isize;
-                self.nav_direction = if to < from { -1 } else { 1 };
-                // Keep the navigation cursor in sync: Prev/Next step from this index.
-                self.folder_nav.index = index;
-                // Same flow as Prev/Next: unsaved annotations ask before switching.
-                self.guard_dirty_or_run(PendingNav::OpenPath(path, false));
+                // Same flow as Prev/Next: unsaved annotations ask before switching. The
+                // cursor/direction move only inside execute_nav after the prompt is accepted,
+                // so cancelling never changes the current picture's navigation index.
+                self.guard_dirty_or_run(PendingNav::OpenPath {
+                    path,
+                    scan_folder: false,
+                    folder_index: Some(index),
+                });
             }
             UiAction::FilmstripThumbs { start, count } => self.spawn_thumb_batch(start, count),
             UiAction::RequestInfo => self.push_info_to_ui(),
@@ -4334,7 +4442,7 @@ impl AppState {
                 let dy = pt.y - last.y;
                 if let Some(item) = self.doc.items.iter_mut().find(|i| i.id == id) {
                     item.translate(dx, dy);
-                    self.doc.dirty = true;
+                    self.doc.dirty = self.doc.has_unsaved_edits();
                 }
                 self.canvas_drag = CanvasDrag::MoveItem { id, last: pt };
                 self.render_now();
@@ -4342,7 +4450,7 @@ impl AppState {
             CanvasDrag::DragHandle { id, handle } => {
                 if let Some(item) = self.doc.items.iter_mut().find(|i| i.id == id) {
                     item.apply_handle_drag(handle, pt);
-                    self.doc.dirty = true;
+                    self.doc.dirty = self.doc.has_unsaved_edits();
                 }
                 self.render_now();
             }
@@ -4950,37 +5058,6 @@ pub fn pick_backdrop(
     BackdropStrategy::SemiTransparentSolid
 }
 
-/// OS build number from `ntdll!RtlGetVersion` (the only version API not subject to the
-/// compatibility manifest). Returns 0 when unavailable, which skips the Win11-only path.
-fn windows_build_number() -> u32 {
-    #[repr(C)]
-    struct OsVersionInfoW {
-        size: u32,
-        major: u32,
-        minor: u32,
-        build: u32,
-        platform: u32,
-        csd: [u16; 128],
-    }
-    unsafe {
-        let Ok(ntdll) = GetModuleHandleW(w!("ntdll.dll")) else {
-            return 0;
-        };
-        let Some(proc) = GetProcAddress(ntdll, s!("RtlGetVersion")) else {
-            return 0;
-        };
-        let rtl_get_version: unsafe extern "system" fn(*mut OsVersionInfoW) -> i32 =
-            std::mem::transmute(proc);
-        let mut info: OsVersionInfoW = std::mem::zeroed();
-        info.size = std::mem::size_of::<OsVersionInfoW>() as u32;
-        if rtl_get_version(&mut info) == 0 {
-            info.build
-        } else {
-            0
-        }
-    }
-}
-
 /// Calls `user32!SetWindowCompositionAttribute(WCA_ACCENT_POLICY, policy)`, resolved at run
 /// time so the binary still loads on systems without the export.
 fn set_window_composition_accent(hwnd: HWND, policy: &AccentPolicy) -> bool {
@@ -5009,7 +5086,7 @@ fn set_window_composition_accent(hwnd: HWND, policy: &AccentPolicy) -> bool {
 ///   3. if that fails too: `SemiTransparentSolid` — nothing extra is applied and the canvas
 ///      keeps its own semi-transparent solid substrate (lossless fallback, never an error).
 fn apply_window_backdrop(hwnd: HWND, light_theme: bool) -> BackdropStrategy {
-    let build = windows_build_number();
+    let build = updater::windows_build_number();
     let force = parse_backdrop_override(std::env::var("GLASSVIEW_FORCE_BACKDROP").ok().as_deref());
     let candidates = backdrop_candidates(build, force);
     let dark_mode = !light_theme;
@@ -5473,7 +5550,11 @@ unsafe extern "system" fn wnd_proc(
                 let _ = SetForegroundWindow(hwnd);
                 if let Some(p) = opt_path {
                     if p.is_file() {
-                        state.guard_dirty_or_run(PendingNav::OpenPath(p, true));
+                        state.guard_dirty_or_run(PendingNav::OpenPath {
+                            path: p,
+                            scan_folder: true,
+                            folder_index: None,
+                        });
                     }
                 }
             }
@@ -5490,8 +5571,28 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_APP_GRACEFUL_SHUTDOWN => {
-            state.guard_dirty_or_run(PendingNav::Close);
+            // A sibling's overwrite update signalled shutdown. Unsaved edits must never be
+            // force-closed; if the document is dirty, keep the window alive and let the
+            // installer's sibling wait abort the update.
+            if !state.doc.dirty {
+                state.guard_dirty_or_run(PendingNav::Close);
+            }
             LRESULT(0)
+        }
+        updater::apply::WM_APP_UPDATE_PROBE => {
+            let pending_prompt = state.pending_nav.is_some()
+                || state.pending_recycle.is_some()
+                || state.pending_static_save.is_some()
+                || state.native_modal_open;
+            let safe = if updater::apply::update_probe_safe(state.doc.dirty, pending_prompt) {
+                state.pending_recycle = None;
+                state.pending_static_save = None;
+                state.pending_nav = None;
+                1
+            } else {
+                0
+            };
+            LRESULT(safe)
         }
         WM_APP_DRAG_OVER => {
             let active = wparam.0 != 0;
@@ -5506,7 +5607,11 @@ unsafe extern "system" fn wnd_proc(
             if !raw.is_null() {
                 let path = *Box::from_raw(raw);
                 if path.is_file() {
-                    state.guard_dirty_or_run(PendingNav::OpenPath(path, true));
+                    state.guard_dirty_or_run(PendingNav::OpenPath {
+                        path,
+                        scan_folder: true,
+                        folder_index: None,
+                    });
                 }
             }
             LRESULT(0)
@@ -5596,7 +5701,11 @@ unsafe extern "system" fn wnd_proc(
             DragFinish(hdrop);
             if let Some(path) = path {
                 if path.is_file() {
-                    state.guard_dirty_or_run(PendingNav::OpenPath(path, true));
+                    state.guard_dirty_or_run(PendingNav::OpenPath {
+                        path,
+                        scan_folder: true,
+                        folder_index: None,
+                    });
                 }
             }
             LRESULT(0)

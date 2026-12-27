@@ -67,6 +67,11 @@ fn crack_url(url: &str) -> Result<ParsedUrl, String> {
     })
 }
 
+/// Updater URLs must be HTTPS before WinHTTP is even invoked.
+pub fn is_https_url(url: &str) -> bool {
+    super::manifest::is_https_url(url)
+}
+
 /// Fetches small UTF-8 text (e.g. `latest.json`) using native Windows WinHTTP (0 external crates).
 pub fn fetch_text(url: &str, timeout_ms: i32) -> Result<String, String> {
     let mut buf = Vec::new();
@@ -82,6 +87,9 @@ pub fn download_file<F>(url: &str, dst_path: &Path, mut on_progress: F) -> Resul
 where
     F: FnMut(u64, u64),
 {
+    if !is_https_url(url) {
+        return Err("下载地址必须使用 HTTPS".to_string());
+    }
     if let Some(parent) = dst_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -104,6 +112,9 @@ fn stream_request<F>(url: &str, timeout_ms: i32, mut on_chunk: F) -> Result<(), 
 where
     F: FnMut(&[u8], u64, u64) -> Result<(), String>,
 {
+    if !is_https_url(url) {
+        return Err("网络请求地址必须使用 HTTPS".to_string());
+    }
     let parsed = crack_url(url)?;
     unsafe {
         let session = WinHttpOpen(
@@ -130,7 +141,7 @@ where
         let flags = if parsed.is_https {
             WINHTTP_FLAG_SECURE
         } else {
-            Default::default()
+            return Err("仅允许 HTTPS 更新请求".to_string());
         };
         let request = WinHttpOpenRequest(
             connect,

@@ -1556,7 +1556,7 @@
     <div class="win-cluster">
       <button id="update-pill" class="glass-clear lensing update-pill hit-region hidden" data-tip="发现新版本，点击查看更新" data-pos="bottom" onclick="toggleUpdateCard()">
         <span class="update-dot"></span>
-        <span id="update-pill-ver" class="num">v0.2.0</span>
+        <span id="update-pill-ver" class="num">v__APP_VERSION__</span>
       </button>
       <div class="glass-clear lensing win-capsule hit-region">
         <button id="btn-settings" class="icon-btn" data-tip="琉璃外观与设置 (Ctrl+,)" data-pos="bottom" onclick="toggleSettings()">
@@ -1675,7 +1675,7 @@
       <div class="s-section-label">版本与更新</div>
       <div class="toggle-row"><span>启动静默检查更新</span><button id="sw-autoupdate" class="switch on" onclick="toggleAutoUpdate()"></button></div>
       <div class="setting-row">
-        <span id="app-ver-label" class="num" style="opacity:0.78">当前版本 v0.2.0</span>
+        <span id="app-ver-label" class="num" style="opacity:0.78">当前版本 v__APP_VERSION__</span>
         <button class="link-btn" onclick="send({type:'check_update'})">立即检查</button>
       </div>
       <details class="adv-update">
@@ -3496,6 +3496,14 @@
       document.getElementById('upd-title').textContent = '琉璃看图 v' + u.version + ' 可用';
       document.getElementById('upd-size').textContent = u.size_mb ? (u.size_mb + ' MB') : '';
       document.getElementById('upd-notes').textContent = u.notes || '';
+      const btnInstall = document.getElementById('btn-install-upd');
+      if (btnInstall) {
+        if (u.portable_mode) {
+          btnInstall.textContent = u.has_portable ? '下载便携版 ZIP' : '前往 Releases';
+        } else {
+          btnInstall.textContent = '校验并一键覆盖';
+        }
+      }
       if (u.open_card) toggleUpdateCard(true);
     }
     const pw = document.getElementById('upd-prog-wrap');
@@ -3828,7 +3836,12 @@
       const frames = Number(state.static_save_frames) || 0;
       const titleEl = document.getElementById('static-save-title');
       const descEl = document.getElementById('static-save-desc');
-      if (kind === 'svg') {
+      if (kind === 'multipage_tiff') {
+        titleEl.textContent = '多页 TIFF 仅显示首页';
+        descEl.textContent = '「' + name + '」包含多个页面，当前只载入首页。保存会强制另存为新文件，原 TIFF 的所有页面保持不变。';
+        document.getElementById('btn-static-continue').classList.add('hidden');
+        document.getElementById('btn-static-copy').textContent = '另存为新文件（推荐）';
+      } else if (kind === 'svg') {
         titleEl.textContent = 'SVG 是矢量图';
         descEl.textContent = '「' + name + '」是 SVG 矢量图，保存会将它栅格化为位图，原矢量结构不会保留。'
           + '推荐另存为副本，原文件保持不动。';
@@ -3840,6 +3853,10 @@
         titleEl.textContent = '动图将被静态化';
         descEl.textContent = '「' + name + '」是 ' + frames + ' 帧动图。保存只能输出单帧静态位图，动图无法保留。'
           + '推荐另存为副本，原动图保持不动。';
+      }
+      if (kind !== 'multipage_tiff') {
+        document.getElementById('btn-static-continue').classList.remove('hidden');
+        document.getElementById('btn-static-copy').textContent = '另存为副本（推荐）';
       }
       document.body.classList.remove('chrome-hidden');
       clearTimeout(hideTimer);

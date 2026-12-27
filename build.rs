@@ -6,21 +6,55 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=assets/icons/glassview.ico");
     println!("cargo:rerun-if-changed=ui/index.html");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    let (major, minor, patch) = parse_version(&version);
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
         let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
-        // 1. Embed Per-Monitor V2 DPI manifest via MSVC linker
-        let manifest_path = manifest_dir.join("assets").join("app.manifest");
+        // 1. Embed Per-Monitor V2 DPI manifest via MSVC linker, with the version synced
+        // from Cargo.toml so assets/app.manifest never needs a manual bump.
+        let manifest_template = std::fs::read_to_string(manifest_dir.join("assets").join("app.manifest"))
+            .expect("read assets/app.manifest");
+        let manifest_path = out_dir.join("app.manifest");
+        std::fs::write(
+            &manifest_path,
+            manifest_template.replace("__APP_VERSION_4__", &format!("{major}.{minor}.{patch}.0")),
+        )
+        .expect("write generated app.manifest");
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!(
             "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
             manifest_path.display()
         );
 
-        // 2. Compile assets/app.rc (App Icon ID=1 + Win32 VERSIONINFO "琉璃看图") using Windows SDK rc.exe
-        let rc_path = manifest_dir.join("assets").join("app.rc");
+        // 2. Compile the generated RC (App Icon ID=1 + Win32 VERSIONINFO "琉璃看图").
+        // The template keeps relative icon paths, so generate the RC next to the original
+        // icon directory and clean it up after rc.exe finishes.
+        let rc_template = std::fs::read_to_string(manifest_dir.join("assets").join("app.rc"))
+            .expect("read assets/app.rc");
+        let rc_path = out_dir.join("glassview_version.rc");
+        let icon_path = manifest_dir
+            .join("assets")
+            .join("icons")
+            .join("glassview.ico")
+            .display()
+            .to_string()
+            .replace('\\', "\\\\");
+        let generated_rc = rc_template
+            .replace("__APP_VERSION__", &version)
+            .replace(
+                "__APP_VERSION_COMMA__",
+                &format!("{major},{minor},{patch},0"),
+            )
+            .replace(
+                "1 ICON \"icons/glassview.ico\"",
+                &format!("1 ICON \"{icon_path}\""),
+            );
+        std::fs::write(&rc_path, generated_rc).expect("write generated app.rc");
         let res_path = out_dir.join("glassview.res");
         if let Some(rc_exe) = find_rc_exe() {
             let status = Command::new(rc_exe)
@@ -41,6 +75,18 @@ fn main() {
             println!("cargo:warning=Windows SDK rc.exe not found; skipping icon/version resource");
         }
     }
+}
+
+fn parse_version(version: &str) -> (u32, u32, u32) {
+    let main = version.split('-').next().unwrap_or(version);
+    let mut parts = main
+        .split('.')
+        .map(|p| p.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
 }
 
 fn find_rc_exe() -> Option<PathBuf> {

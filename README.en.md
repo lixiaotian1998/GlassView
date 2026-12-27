@@ -9,14 +9,14 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.2.0-0284c7)
+![version](https://img.shields.io/badge/version-0.2.1-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.2.0%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassViewSetup-0.2.0-x64.exe)
-[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.2.0%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassView-0.2.0-win64-portable.zip)
+[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.2.1%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.1/GlassViewSetup-0.2.1-x64.exe)
+[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.2.1%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.1/GlassView-0.2.1-win64-portable.zip)
 
-Latest **v0.2.0** · installer ≈ 3.8 MB · portable ≈ 1.3 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
+Latest **v0.2.1** · installer ≈ 3.8 MB · portable ≈ 1.3 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 
@@ -24,12 +24,12 @@ Latest **v0.2.0** · installer ≈ 3.8 MB · portable ≈ 1.3 MB · [all release
 
 1. **Open and go** — flip through the images in a folder with `←` / `→`, with neighbours pre-decoded in the background so switching is near-instant; zoom, rotate, fit to window, play GIF and animated WebP frame by frame; `T` opens the thumbnail filmstrip, `I` shows dimensions, file size, format, color space, decode time, and EXIF details such as camera, lens, aperture, shutter, ISO, focal length and capture time. The context menu's "Sort by" orders the folder by natural name (`img2` before `img10`), modified time or file size, ascending or descending. From 800% zoom a 1px pixel grid appears automatically (`G` toggles it, also in Settings); `K` arms the canvas color eyedropper — cursor-following image coordinates, `#RRGGBB` / `RGBA` and a 7×7 pixel magnifier, left click copies the color; decodes longer than 120 ms show a "Decoding…" shimmer pill in the middle of the canvas.
 2. **Annotate in place** — pen / highlighter, arrow, rectangle, text (Chinese IME supported), mosaic, numbered step badges and visual crop. Annotations are non-destructive, hidden while you browse, and fully undoable with `Ctrl+Z` / `Ctrl+Y`.
-3. **Screenshot loop** — `Ctrl+V` pastes a clipboard screenshot straight into the editor, `Ctrl+C` copies the finished image (transparency preserved), `Ctrl+Shift+S` saves as PNG / JPEG (quality slider) / WebP with EXIF kept.
+3. **Screenshot loop** — `Ctrl+V` pastes a clipboard screenshot straight into the editor, `Ctrl+C` copies the finished image (transparency preserved), `Ctrl+Shift+S` saves as PNG / JPEG (quality slider) / WebP with EXIF kept; undoing and redoing after a save now tracks the saved checkpoint accurately.
 4. **Compare & print** — `V` compares the current image with the next one as a split wipe (drag the divider, `X` swaps A/B); the context menu's "Compare images" switches to side-by-side with synchronised zoom and pan; `Ctrl+P` opens the native Windows print dialog and prints the finished image (crop, rotation and annotations included) fitted proportionally and centred in the printable area.
 5. **Immersive viewing** — `F11` borderless fullscreen (controls fade out when the mouse rests; exiting restores the exact window rect and maximized state); `F5` slideshow (2 / 3 / 5 s intervals, `Space` pauses and resumes, auto-pauses on dialogs, editing or compare).
 6. **Broad format support** — built-in decoders for PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI and more; HEIC / AVIF / RAW through system WIC extensions; ICC color management and tiled loading for huge images.
 7. **Liquid glass UI** — real-time frosted-glass compositing inside the Direct2D canvas, dark / light themes, adjustable window opacity; the top bar, toolbar, popovers and context menu share the same translucent look.
-8. **Small and dependable** — the installer is about 3.8 MB and installs per-user with no admin rights; Windows 10 acrylic fallback, D3D11 WARP software-rendering fallback, and silent auto-update built in.
+8. **Small and dependable** — the installer is about 3.8 MB and installs per-user with no admin rights; Windows 10 acrylic fallback, D3D11 WARP software-rendering fallback, and HTTPS-verified auto-update built in; portable installs download the matching portable ZIP.
 
 ## Screenshots
 
@@ -124,15 +124,20 @@ Annotation tool keys: `V` select, `P` pen, `A` arrow, `R` rectangle, `M` mosaic,
 cargo test                       # run unit / integration tests
 cargo build --release            # builds target\release\glassview.exe
 pwsh -File scripts\build_release.ps1   # tests → release build → target size guard → installer → portable zip → latest.json
+pwsh -File scripts\build_release.ps1 -Offline   # local offline reproduction with cached Cargo dependencies
 ```
 
 `build_release.ps1` reads the version from `Cargo.toml` and writes into `dist\`:
 
 - `GlassViewSetup-<version>-x64.exe` (Inno Setup installer)
 - `GlassView-<version>-win64-portable.zip` (portable edition)
-- `latest.json` (auto-update manifest with installer URL, SHA-256, size and Chinese release notes)
+- `latest.json` (auto-update manifest with installer and portable URLs, sizes, SHA-256 and Chinese release notes)
+- `RELEASE_NOTES.md` (version notes read from `CHANGELOG.md`, used by GitHub Releases)
+- `SHA256SUMS.txt` (checksums for the installer and portable ZIP)
 
-Options: `-ReleaseNotesZh "notes"` sets the Chinese release notes, `-BaseDownloadUrl <url>` sets the download prefix in the manifest.
+Options: `-ReleaseNotesZh "notes"` overrides the notes read from `CHANGELOG.md`, `-BaseDownloadUrl <url>` overrides the download prefix (defaults to the version-pinned `releases/download/v<version>`).
+
+See [docs/RELEASE.md](docs/RELEASE.md) for the standard release process, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for architecture, [docs/TESTING.md](docs/TESTING.md) for tests, and [ROADMAP.md](ROADMAP.md) for upcoming releases.
 
 ### Project layout
 
@@ -198,9 +203,19 @@ Gaussian blur + film grain + edge highlights are all composited in real time ins
 
 ### Auto-update
 
-At startup the app reads `https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest.json`; when a new version is found it downloads the installer, verifies SHA-256 and size, and completes a silent per-user overlay update without UAC. The update source can be changed in "Settings → Advanced → Update source".
+At startup the app reads `https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest.json`; when a new version is found it verifies HTTPS, minimum Windows build, installer size and SHA-256, then completes a silent per-user overlay update without UAC. Before overwriting, sibling windows are probed and the update aborts if any has unsaved edits or a prompt. The update source can be changed in "Settings → Advanced → Update source". Portable installs open the matching portable ZIP instead of running an installer.
 
 ## Changelog
+
+The full history lives in [CHANGELOG.md](CHANGELOG.md).
+
+### 0.2.1
+
+- Save checkpoints, undo/redo and post-save copy fidelity fixes
+- Clean saves skip rewriting; multi-page TIFF files are forced to Save As
+- HTTPS-only updates with version, size, SHA-256 and minimum-build validation; portable installs use the portable ZIP
+- Sibling windows are probed before overwrite updates; forced-close flag removed
+- One version source in `Cargo.toml` feeds UI, manifests, resources and installer; CI, Release and Release Check workflows added
 
 ### 0.2.0
 
@@ -227,7 +242,7 @@ At startup the app reads `https://github.com/lixiaotian1998/GlassView/releases/l
 
 ## Feedback
 
-Bug reports and feature requests are welcome in [Issues](https://github.com/lixiaotian1998/GlassView/issues) (there is a [bug report template](.github/ISSUE_TEMPLATE/bug_report.md) to get you started). If GlassView is useful to you, a Star is appreciated.
+Bug reports and feature requests are welcome in [Issues](https://github.com/lixiaotian1998/GlassView/issues) (use the [bug report](.github/ISSUE_TEMPLATE/bug_report.md) or [feature request](.github/ISSUE_TEMPLATE/feature_request.md) templates). If GlassView is useful to you, a Star is appreciated.
 
 ## License
 

@@ -1,8 +1,8 @@
-﻿param(
-    [string]$BaseDownloadUrl = "https://github.com/lixiaotian1998/GlassView/releases/latest/download",
-    [string]$ReleaseNotesZh = "• 像素网格：800% 及以上自动显示 1px 像素边界细线，随底图明暗自适应`n• 画布取色吸管（K）：7×7 像素放大镜 + 坐标 + #RRGGBB/RGBA，左键复制色值`n• 大图异步解码与「正在解码…」流光加载胶囊；相邻图片后台预解码，切图几乎秒开`n• 文件夹多维排序（名称自然序 / 修改时间 / 文件大小 + 升降序）`n• F11 无边框全屏与 F5 幻灯片放映（Space 暂停，遇弹窗 / 编辑 / 对比自动暂停）`n• 双图对比：V 卷帘对比下一张（可拖分割线，X 交换 A/B）、并排同步缩放与平移`n• Ctrl+P 调用 Windows 原生打印，等比居中输出当前成品`n• 稳定性修复：全屏拖拽、幻灯片对话框暂停、吸管与弹层互斥、异尺寸卷帘对比、打印边距偏移等"
+param(
+    [string]$BaseDownloadUrl = "",
+    [string]$ReleaseNotesZh = "",
+    [switch]$Offline
 )
-
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -16,16 +16,57 @@ if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
     throw "Failed to read package version from Cargo.toml"
 }
 
+if ([string]::IsNullOrWhiteSpace($BaseDownloadUrl)) {
+    $BaseDownloadUrl = "https://github.com/lixiaotian1998/GlassView/releases/download/v$version"
+}
+$BaseDownloadUrl = $BaseDownloadUrl.TrimEnd('/')
+
+function Get-VersionReleaseNotes {
+    param([string]$Path, [string]$Version)
+    if (-not (Test-Path $Path)) { return "" }
+    $capture = $false
+    $result = [System.Collections.Generic.List[string]]::new()
+    foreach ($line in (Get-Content $Path)) {
+        if ($line -match '^##\s+') {
+            if ($capture) { break }
+            if ($line -match '^##\s+\[?' + [regex]::Escape($Version) + '\]?(\s|$)') {
+                $capture = $true
+            }
+            continue
+        }
+        if ($capture) {
+            if ($line -match '^###\s+') {
+                if ($result.Count -gt 0) { $result.Add('') }
+                $result.Add($line.Trim())
+            } elseif ($line.Trim().Length -gt 0) {
+                $result.Add($line.TrimEnd())
+            }
+        }
+    }
+    return (($result -join "`n").Trim())
+}
+
+if ([string]::IsNullOrWhiteSpace($ReleaseNotesZh)) {
+    $ReleaseNotesZh = Get-VersionReleaseNotes -Path (Join-Path $root 'CHANGELOG.md') -Version $version
+}
+if ([string]::IsNullOrWhiteSpace($ReleaseNotesZh)) {
+    throw "No release notes found for $version in CHANGELOG.md (or pass -ReleaseNotesZh)."
+}
+
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host " GlassView Release Pipeline v$version" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
 Write-Host "`n[1/5] Running unit & integration tests..."
-cargo test
+$cargoArgs = @('test', '--locked')
+if ($Offline) { $cargoArgs += '--offline' }
+& cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "`n[2/5] Building optimized release binary..."
-cargo build --release
+$buildArgs = @('build', '--release', '--locked')
+if ($Offline) { $buildArgs += '--offline' }
+& cargo @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "`n[3/5] Enforcing target/ <= 1GB guardrail..."
@@ -57,33 +98,48 @@ Copy-Item (Join-Path $root 'target\release\glassview.exe') (Join-Path $portableS
 Set-Content -Path (Join-Path $portableStage '.portable') -Value "Portable mode enabled" -Encoding UTF8
 
 $portableZip = Join-Path $distDir "GlassView-$version-win64-portable.zip"
+$portableName = Split-Path -Leaf $portableZip
 Remove-Item $portableZip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path "$portableStage\*" -DestinationPath $portableZip -CompressionLevel Optimal
 Remove-Item $portableStage -Recurse -Force
 
 $sha256 = (Get-FileHash -Path $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $sizeBytes = (Get-Item $installerPath).Length
+$portableSha256 = (Get-FileHash -Path $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
+$portableSizeBytes = (Get-Item $portableZip).Length
 $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
 $manifestObj = [ordered]@{
-    version           = $version
-    pub_date          = $pubDate
-    min_windows_build = 18362
-    notes_zh          = $ReleaseNotesZh
-    installer         = [ordered]@{
+    version             = $version
+    pub_date            = $pubDate
+    min_windows_build   = 18362
+    notes_zh            = $ReleaseNotesZh
+    installer           = [ordered]@{
         url        = "$BaseDownloadUrl/$installerName"
         mirrors    = @()
         sha256     = $sha256
         size_bytes = $sizeBytes
     }
+    portable_url        = "$BaseDownloadUrl/$portableName"
+    portable_sha256     = $portableSha256
+    portable_size_bytes = $portableSizeBytes
 }
 $manifestPath = Join-Path $distDir 'latest.json'
 $manifestObj | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding UTF8
+
+$releaseNotesPath = Join-Path $distDir 'RELEASE_NOTES.md'
+Set-Content -Path $releaseNotesPath -Value ("# 琉璃看图 v{0}`n`n{1}" -f $version, $ReleaseNotesZh) -Encoding UTF8
+$checksumsPath = Join-Path $distDir 'SHA256SUMS.txt'
+@(
+    "$sha256  $installerName"
+    "$portableSha256  $portableName"
+) | Set-Content -Path $checksumsPath -Encoding UTF8
 
 Write-Host "`n==================================================" -ForegroundColor Green
 Write-Host " Release Build Complete!" -ForegroundColor Green
 Write-Host "==================================================" -ForegroundColor Green
 Write-Host (" Installer : {0} ({1:N2} MB)" -f $installerPath, ($sizeBytes / 1MB))
 Write-Host (" SHA-256   : {0}" -f $sha256)
-Write-Host (" Portable  : {0} ({1:N2} MB)" -f $portableZip, ((Get-Item $portableZip).Length / 1MB))
+Write-Host (" Portable  : {0} ({1:N2} MB)" -f $portableZip, ($portableSizeBytes / 1MB))
 Write-Host (" Manifest  : {0}" -f $manifestPath)
+Write-Host (" Notes     : {0}" -f $releaseNotesPath)

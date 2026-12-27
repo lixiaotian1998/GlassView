@@ -142,6 +142,91 @@ pub fn decode_with_wic(path: &Path) -> Result<DecodedAsset, String> {
     }
 }
 
+/// Returns the number of frames/pages WIC reports for `path` (for example a multi-page
+/// TIFF), or 1 when the container cannot be opened by WIC. Never fails a decode: the
+/// caller uses this only to decide whether an in-place save would drop extra pages.
+pub fn wic_frame_count(path: &Path) -> u32 {
+    let _com = ComGuard::init_mta();
+    unsafe {
+        let Ok(factory): Result<IWICImagingFactory, _> =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+        else {
+            return 1;
+        };
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let Ok(decoder) = factory.CreateDecoderFromFilename(
+            PCWSTR(wide.as_ptr()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        ) else {
+            return 1;
+        };
+        decoder.GetFrameCount().unwrap_or(1).max(1)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn encode_multipage_tiff_for_test(path: &Path) -> Result<(), String> {
+    use windows::Win32::Foundation::GENERIC_WRITE;
+    use windows::Win32::Graphics::Imaging::{
+        GUID_ContainerFormatTiff, IWICBitmapEncoder, WICBitmapEncoderNoCache,
+    };
+
+    let _com = ComGuard::init_mta();
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| e.to_string())?;
+        let stream = factory.CreateStream().map_err(|e| e.to_string())?;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        stream
+            .InitializeFromFilename(PCWSTR(wide.as_ptr()), GENERIC_WRITE.0)
+            .map_err(|e| e.to_string())?;
+        let encoder: IWICBitmapEncoder = factory
+            .CreateEncoder(&GUID_ContainerFormatTiff, std::ptr::null())
+            .map_err(|e| e.to_string())?;
+        encoder
+            .Initialize(&stream, WICBitmapEncoderNoCache)
+            .map_err(|e| e.to_string())?;
+        for (index, value) in [40u8, 200u8].into_iter().enumerate() {
+            let mut options = None;
+            let mut frame_encode = None;
+            encoder
+                .CreateNewFrame(&mut frame_encode, &mut options)
+                .map_err(|e| e.to_string())?;
+            let frame = frame_encode.ok_or("missing TIFF frame encoder")?;
+            frame
+                .Initialize(options.as_ref())
+                .map_err(|e| e.to_string())?;
+            frame.SetSize(2, 2).map_err(|e| e.to_string())?;
+            let mut format = GUID_WICPixelFormat32bppPBGRA;
+            frame
+                .SetPixelFormat(&mut format)
+                .map_err(|e| e.to_string())?;
+            let mut pixels = vec![0u8; 2 * 2 * 4];
+            for (i, px) in pixels.chunks_exact_mut(4).enumerate() {
+                px.copy_from_slice(&[value.wrapping_add(i as u8), 20, 10, 255]);
+            }
+            frame
+                .WritePixels(2, 8, &pixels)
+                .map_err(|e| e.to_string())?;
+            frame.Commit().map_err(|e| e.to_string())?;
+            let _ = index;
+        }
+        encoder.Commit().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // P1-3: embedded ICC profile → sRGB colour management
 // ---------------------------------------------------------------------------

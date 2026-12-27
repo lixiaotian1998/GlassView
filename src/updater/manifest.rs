@@ -6,6 +6,10 @@ pub struct UpdateManifest {
     pub mirrors: Vec<String>,
     pub sha256: String,
     pub size_bytes: u64,
+    pub min_windows_build: u32,
+    pub portable_url: Option<String>,
+    pub portable_sha256: Option<String>,
+    pub portable_size_bytes: Option<u64>,
 }
 
 impl UpdateManifest {
@@ -23,6 +27,10 @@ impl UpdateManifest {
             .to_ascii_lowercase();
         let size_bytes = extract_u64(raw, "size_bytes").unwrap_or(0);
         let mirrors = extract_str_array(raw, "mirrors");
+        let min_windows_build = extract_u64(raw, "min_windows_build").unwrap_or(0) as u32;
+        let portable_url = extract_str(raw, "portable_url");
+        let portable_sha256 = extract_str(raw, "portable_sha256").map(|s| s.to_ascii_lowercase());
+        let portable_size_bytes = extract_u64(raw, "portable_size_bytes");
 
         Ok(Self {
             version,
@@ -31,6 +39,10 @@ impl UpdateManifest {
             mirrors,
             sha256,
             size_bytes,
+            min_windows_build,
+            portable_url,
+            portable_sha256,
+            portable_size_bytes,
         })
     }
 
@@ -43,6 +55,51 @@ impl UpdateManifest {
         }
         urls
     }
+
+    /// Returns a precise reason when the manifest cannot be used safely on this machine.
+    pub fn validate(&self, current_build: u32) -> Result<(), String> {
+        if !is_https_url(&self.installer_url) {
+            return Err("更新清单的安装包地址必须使用 HTTPS".to_string());
+        }
+        if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("更新清单的 SHA-256 校验值格式无效".to_string());
+        }
+        if self.size_bytes == 0 {
+            return Err("更新清单缺少有效的安装包大小".to_string());
+        }
+        if self.min_windows_build > 0 && current_build > 0 && current_build < self.min_windows_build {
+            return Err(format!(
+                "当前 Windows build {} 低于此版本要求的最低 build {}",
+                current_build, self.min_windows_build
+            ));
+        }
+        for mirror in &self.mirrors {
+            if !mirror.is_empty() && !is_https_url(mirror) {
+                return Err("更新镜像地址必须使用 HTTPS".to_string());
+            }
+        }
+        if let Some(url) = &self.portable_url {
+            if !is_https_url(url) {
+                return Err("便携包下载地址必须使用 HTTPS".to_string());
+            }
+            let hash_ok = self
+                .portable_sha256
+                .as_deref()
+                .map(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .unwrap_or(false);
+            if !hash_ok || self.portable_size_bytes.unwrap_or(0) == 0 {
+                return Err("更新清单的便携包校验信息不完整".to_string());
+            }
+        } else if self.portable_sha256.is_some() || self.portable_size_bytes.is_some() {
+            return Err("更新清单缺少便携包下载地址".to_string());
+        }
+        Ok(())
+    }
+}
+
+pub fn is_https_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("https://") && lower.len() > "https://".len()
 }
 
 /// Returns `true` if `candidate` is strictly newer than `current` (standard SemVer `major.minor.patch`).
@@ -95,9 +152,8 @@ fn extract_str_unescaped(s: &str, key: &str) -> Option<String> {
 
 fn extract_u64(s: &str, key: &str) -> Option<u64> {
     let rest = find_val(s, key)?;
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len());
+    let rest = rest.trim_start_matches('-');
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
     rest[..end].parse::<u64>().ok()
 }
 
@@ -136,12 +192,16 @@ mod tests {
         let json = r#"{
           "version": "0.2.0",
           "notes_zh": "• 新增特性 A\n• 修复问题 B",
+          "min_windows_build": 18362,
           "installer": {
             "url": "https://example.com/GlassViewSetup.exe",
             "mirrors": ["https://mirror.example.com/GlassViewSetup.exe"],
             "sha256": "ABCDEF0123456789",
             "size_bytes": 2450000
-          }
+          },
+          "portable_url": "https://example.com/GlassView-portable.zip",
+          "portable_sha256": "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
+          "portable_size_bytes": 123456
         }"#;
         let m = UpdateManifest::parse_json(json).expect("manifest should parse");
         assert_eq!(m.version, "0.2.0");
@@ -149,5 +209,38 @@ mod tests {
         assert_eq!(m.sha256, "abcdef0123456789");
         assert_eq!(m.size_bytes, 2450000);
         assert_eq!(m.all_download_urls().len(), 2);
+        assert_eq!(m.min_windows_build, 18362);
+        assert_eq!(
+            m.portable_url.as_deref(),
+            Some("https://example.com/GlassView-portable.zip")
+        );
+        assert_eq!(m.portable_size_bytes, Some(123456));
+    }
+
+    #[test]
+    fn manifest_validation_rejects_insecure_and_incomplete_entries() {
+        let valid = r#"{
+          "version": "0.3.0",
+          "min_windows_build": 18362,
+          "installer": {
+            "url": "https://example.com/GlassViewSetup.exe",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "size_bytes": 100
+          }
+        }"#;
+        let m = UpdateManifest::parse_json(valid).expect("manifest should parse");
+        assert!(m.validate(19045).is_ok());
+        assert!(m.validate(17763).is_err(), "old Windows build must be rejected");
+
+        let insecure = valid.replace("https://example.com", "http://example.com");
+        let m = UpdateManifest::parse_json(&insecure).expect("manifest should parse");
+        assert!(m.validate(19045).is_err(), "HTTP download URLs are rejected");
+
+        let bad_hash = valid.replace(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "not-a-hash",
+        );
+        let m = UpdateManifest::parse_json(&bad_hash).expect("manifest should parse");
+        assert!(m.validate(19045).is_err(), "malformed hash is rejected");
     }
 }

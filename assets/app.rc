@@ -3,8 +3,8 @@
 1 ICON "icons/glassview.ico"
 
 1 VERSIONINFO
-FILEVERSION     0,2,0,0
-PRODUCTVERSION  0,2,0,0
+FILEVERSION     __APP_VERSION_COMMA__
+PRODUCTVERSION  __APP_VERSION_COMMA__
 FILEOS          0x40004L
 FILETYPE        0x1L
 BEGIN
@@ -14,21 +14,21 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "GlassView"
             VALUE "FileDescription",  "琉璃看图"
-            VALUE "FileVersion",      "0.2.0"
+            VALUE "FileVersion",      "__APP_VERSION__"
             VALUE "InternalName",     "glassview"
             VALUE "OriginalFilename", "glassview.exe"
             VALUE "ProductName",      "琉璃看图"
-            VALUE "ProductVersion",   "0.2.0"
+            VALUE "ProductVersion",   "__APP_VERSION__"
         END
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName",      "GlassView"
             VALUE "FileDescription",  "琉璃看图"
-            VALUE "FileVersion",      "0.2.0"
+            VALUE "FileVersion",      "__APP_VERSION__"
             VALUE "InternalName",     "glassview"
             VALUE "OriginalFilename", "glassview.exe"
             VALUE "ProductName",      "琉璃看图"
-            VALUE "ProductVersion",   "0.2.0"
+            VALUE "ProductVersion",   "__APP_VERSION__"
         END
     END
     BLOCK "VarFileInfo"

@@ -1,0 +1,56 @@
+name: Release Check
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-latest:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify latest manifest and assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestUrl = 'https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest.json'
+          $manifest = Invoke-RestMethod -Uri $manifestUrl -Headers @{ 'User-Agent' = 'GlassView-release-check' }
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/lixiaotian1998/GlassView/releases/latest' -Headers @{ 'User-Agent' = 'GlassView-release-check' }
+          if ($release.tag_name -ne "v$($manifest.version)") {
+            throw "Latest release tag $($release.tag_name) does not match manifest version $($manifest.version)"
+          }
+          $required = @(
+            "GlassViewSetup-$($manifest.version)-x64.exe",
+            "GlassView-$($manifest.version)-win64-portable.zip",
+            'latest.json',
+            'RELEASE_NOTES.md',
+            'SHA256SUMS.txt'
+          )
+          $names = $release.assets | ForEach-Object { $_.name }
+          foreach ($name in $required) {
+            if ($names -notcontains $name) { throw "Missing release asset: $name" }
+          }
+          $temp = Join-Path $env:RUNNER_TEMP 'glassview-release-check'
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          $checks = @(
+            @{ Url = $manifest.installer.url; Size = [int64]$manifest.installer.size_bytes; Sha = $manifest.installer.sha256; Name = "GlassViewSetup-$($manifest.version)-x64.exe" },
+            @{ Url = $manifest.portable_url; Size = [int64]$manifest.portable_size_bytes; Sha = $manifest.portable_sha256; Name = "GlassView-$($manifest.version)-win64-portable.zip" }
+          )
+          foreach ($check in $checks) {
+            $path = Join-Path $temp $check.Name
+            Invoke-WebRequest -Uri $check.Url -OutFile $path -Headers @{ 'User-Agent' = 'GlassView-release-check' }
+            $actualSize = (Get-Item $path).Length
+            if ($actualSize -ne $check.Size) {
+              throw "$($check.Name) size mismatch: manifest $($check.Size), actual $actualSize"
+            }
+            $actualSha = (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha -ne $check.Sha.ToLowerInvariant()) {
+              throw "$($check.Name) SHA-256 mismatch"
+            }
+          }
+          Write-Host "Verified release v$($manifest.version): $($required -join ', ')"

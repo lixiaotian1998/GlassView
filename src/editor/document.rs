@@ -304,7 +304,7 @@ impl Default for ToolStyle {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AnnotationKind {
     RectBox {
         rect: RectF,
@@ -348,7 +348,7 @@ pub enum AnnotationKind {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationItem {
     pub id: u64,
     pub kind: AnnotationKind,
@@ -652,6 +652,14 @@ struct DocSnapshot {
 }
 
 #[derive(Clone, Debug)]
+struct SavedCheckpoint {
+    items: Vec<AnnotationItem>,
+    crop: Option<RectF>,
+    flip_h: bool,
+    rotation_quarter: u8,
+}
+
+#[derive(Clone, Debug)]
 pub struct AnnotationDocument {
     pub items: Vec<AnnotationItem>,
     pub selected_id: Option<u64>,
@@ -659,11 +667,7 @@ pub struct AnnotationDocument {
     pub flip_h: bool,
     pub rotation_quarter: u8,
     pub dirty: bool,
-    /// View-only baseline for flip/rotation: transforms applied while in View mode are
-    /// non-destructive viewing adjustments, so they never mark the document dirty. Undo/redo
-    /// measure dirtiness against this baseline instead of hard-coding `rotation != 0`.
-    base_flip_h: bool,
-    base_rotation_quarter: u8,
+    saved: SavedCheckpoint,
     next_id: u64,
     undo_stack: Vec<DocSnapshot>,
     redo_stack: Vec<DocSnapshot>,
@@ -678,8 +682,12 @@ impl Default for AnnotationDocument {
             flip_h: false,
             rotation_quarter: 0,
             dirty: false,
-            base_flip_h: false,
-            base_rotation_quarter: 0,
+            saved: SavedCheckpoint {
+                items: Vec::new(),
+                crop: None,
+                flip_h: false,
+                rotation_quarter: 0,
+            },
             next_id: 1,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -692,48 +700,63 @@ impl AnnotationDocument {
         *self = Self::default();
     }
 
-    /// True when the document holds unsaved *edits* relative to its clean baseline.
-    /// View-only rotation/flip is part of that baseline and never counts as an edit.
+    /// True when the document differs from its last saved checkpoint.
     pub fn has_unsaved_edits(&self) -> bool {
+        self.items != self.saved.items
+            || self.crop != self.saved.crop
+            || self.flip_h != self.saved.flip_h
+            || self.rotation_quarter != self.saved.rotation_quarter
+    }
+
+    /// True when an annotation, crop or transform needs to be composed.
+    pub fn has_edits(&self) -> bool {
         !self.items.is_empty()
             || self.crop.is_some()
-            || self.flip_h != self.base_flip_h
-            || self.rotation_quarter != self.base_rotation_quarter
+            || self.flip_h
+            || self.rotation_quarter != 0
     }
 
     /// View mode: rotate 90° clockwise as a non-destructive viewing adjustment.
     /// Never pushes undo history and never dirties the document.
     pub fn rotate_view_cw(&mut self) {
         self.rotation_quarter = (self.rotation_quarter + 1) % 4;
-        self.base_rotation_quarter = self.rotation_quarter;
+        self.saved.flip_h = self.flip_h;
+        self.saved.rotation_quarter = self.rotation_quarter;
+        self.dirty = self.has_unsaved_edits();
     }
 
     /// View mode: horizontal flip as a non-destructive viewing adjustment.
     /// Never pushes undo history and never dirties the document.
     pub fn flip_view_h(&mut self) {
         self.flip_h = !self.flip_h;
-        self.base_flip_h = self.flip_h;
+        self.saved.flip_h = self.flip_h;
+        self.saved.rotation_quarter = self.rotation_quarter;
+        self.dirty = self.has_unsaved_edits();
     }
 
     /// Edit modes (Annotate / Crop): rotate 90° clockwise as an undoable document edit.
     pub fn rotate_edit_cw(&mut self) {
         self.push_undo_snapshot();
         self.rotation_quarter = (self.rotation_quarter + 1) % 4;
-        self.dirty = true;
+        self.dirty = self.has_unsaved_edits();
     }
 
     /// Edit modes (Annotate / Crop): horizontal flip as an undoable document edit.
     pub fn flip_edit_h(&mut self) {
         self.push_undo_snapshot();
         self.flip_h = !self.flip_h;
-        self.dirty = true;
+        self.dirty = self.has_unsaved_edits();
     }
 
     /// Marks the current state as saved: clears dirty and re-baselines the view transforms.
     pub fn mark_saved(&mut self) {
+        self.saved = SavedCheckpoint {
+            items: self.items.clone(),
+            crop: self.crop,
+            flip_h: self.flip_h,
+            rotation_quarter: self.rotation_quarter,
+        };
         self.dirty = false;
-        self.base_flip_h = self.flip_h;
-        self.base_rotation_quarter = self.rotation_quarter;
     }
 
     pub fn push_undo_snapshot(&mut self) {
@@ -801,8 +824,35 @@ impl AnnotationDocument {
         self.next_id += 1;
         self.items.push(AnnotationItem { id, kind });
         self.selected_id = Some(id);
-        self.dirty = true;
+        self.dirty = self.has_unsaved_edits();
         id
+    }
+
+    /// Updates an existing text annotation. Returns `false` when the item is missing,
+    /// is not text, or already contains `text`; a no-op never pushes undo or clears redo.
+    pub fn set_text_content(&mut self, id: u64, text: String) -> bool {
+        let Some(idx) = self.items.iter().position(|item| item.id == id) else {
+            return false;
+        };
+        let differs = matches!(
+            &self.items[idx].kind,
+            AnnotationKind::Text { content, .. } if *content != text
+        );
+        if !differs {
+            return false;
+        }
+        self.push_undo_snapshot();
+        if let AnnotationKind::Text { content, .. } = &mut self.items[idx].kind {
+            *content = text;
+        }
+        self.dirty = self.has_unsaved_edits();
+        true
+    }
+
+    /// True when an in-place save would write the same pixels as the last saved
+    /// checkpoint. Untouched images skip the full composite/encode pass.
+    pub fn is_clean_checkpoint(&self) -> bool {
+        !self.has_unsaved_edits()
     }
 
     /// P2-2: next number for a callout badge — the highest number currently in the
@@ -839,7 +889,7 @@ impl AnnotationDocument {
             self.push_undo_snapshot();
             self.items.remove(idx);
             self.selected_id = None;
-            self.dirty = true;
+            self.dirty = self.has_unsaved_edits();
             return true;
         }
         false
@@ -884,7 +934,7 @@ impl AnnotationDocument {
         }
         self.push_undo_snapshot();
         edit(&mut self.items[idx].kind);
-        self.dirty = true;
+        self.dirty = self.has_unsaved_edits();
         true
     }
 
@@ -1130,6 +1180,98 @@ mod tests {
         assert!(doc.dirty);
         assert!(doc.undo());
         assert!(!doc.dirty);
+    }
+
+    #[test]
+    fn save_checkpoint_tracks_annotation_undo_and_redo() {
+        let mut doc = AnnotationDocument::default();
+        doc.add_item(sample_box());
+        assert!(doc.dirty && doc.has_edits());
+        doc.mark_saved();
+        assert!(!doc.dirty && !doc.has_unsaved_edits());
+        assert!(doc.has_edits(), "saved pixels still need composing for copy");
+
+        assert!(doc.undo());
+        assert!(doc.items.is_empty());
+        assert!(doc.dirty, "undoing past the saved state is unsaved again");
+        assert!(!doc.has_edits());
+
+        assert!(doc.redo());
+        assert_eq!(doc.items.len(), 1);
+        assert!(!doc.dirty, "redo back to the saved state is clean");
+        assert!(doc.has_edits());
+    }
+
+    #[test]
+    fn save_checkpoint_tracks_crop_and_transform_undo_and_redo() {
+        let mut doc = AnnotationDocument::default();
+        doc.push_undo_snapshot();
+        doc.crop = Some(RectF {
+            x: 4.0,
+            y: 6.0,
+            w: 80.0,
+            h: 60.0,
+        });
+        doc.rotate_edit_cw();
+        doc.dirty = doc.has_unsaved_edits();
+        doc.mark_saved();
+        assert!(!doc.dirty);
+        assert!(doc.has_edits());
+
+        assert!(doc.undo());
+        assert_eq!(doc.crop, Some(RectF {
+            x: 4.0,
+            y: 6.0,
+            w: 80.0,
+            h: 60.0,
+        }));
+        assert_eq!(doc.rotation_quarter, 0);
+        assert!(doc.dirty, "crop saved, rotation undone -> differs from checkpoint");
+        assert!(doc.has_edits());
+
+        assert!(doc.redo());
+        assert_eq!(doc.rotation_quarter, 1);
+        assert!(!doc.dirty, "redo returns to the exact saved checkpoint");
+    }
+
+    #[test]
+    fn view_adjustments_after_save_never_dirty_the_checkpoint() {
+        let mut doc = AnnotationDocument::default();
+        doc.add_item(sample_box());
+        doc.mark_saved();
+        doc.rotate_view_cw();
+        doc.flip_view_h();
+        assert!(!doc.dirty);
+        assert!(!doc.has_unsaved_edits());
+        assert!(doc.has_edits(), "view transforms still participate in copy/save output");
+    }
+
+    #[test]
+    fn noop_save_and_text_edit_keep_redo_history() {
+        let mut doc = AnnotationDocument::default();
+        let id = doc.add_item(AnnotationKind::Text {
+            pos: PointF { x: 10.0, y: 10.0 },
+            content: "原文字".to_string(),
+            color_rgb: 0xFFFFFF,
+            font_size: 28.0,
+            bg_rgb: None,
+        });
+        assert!(!doc.is_clean_checkpoint());
+        doc.mark_saved();
+        assert!(doc.is_clean_checkpoint());
+
+        assert!(doc.set_text_content(id, "新文字".to_string()));
+        assert!(doc.undo());
+        assert!(doc.can_redo());
+        assert!(!doc.set_text_content(id, "原文字".to_string()));
+        assert!(doc.can_redo(), "a no-op text commit must not clear redo");
+
+        assert!(doc.redo());
+        assert!(!doc.set_text_content(id, "新文字".to_string()));
+        assert!(doc.has_unsaved_edits());
+        assert!(!doc.is_clean_checkpoint());
+        doc.mark_saved();
+        assert!(doc.is_clean_checkpoint());
     }
 
     // -------------------------------------------------------------------------------------

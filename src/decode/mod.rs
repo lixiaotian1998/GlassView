@@ -75,6 +75,9 @@ impl std::fmt::Display for DecodeError {
 pub enum StaticRasterRisk {
     /// Multi-frame GIF / animated WebP: saving writes a single static frame.
     Animated,
+    /// Multi-page TIFF: the viewer only renders page 1 and an in-place save would drop
+    /// every remaining page, so the save flow must force Save As.
+    MultiPageTiff,
     /// SVG / SVGZ vector drawing: saving rasterizes it into a bitmap.
     Svg,
 }
@@ -83,6 +86,7 @@ impl StaticRasterRisk {
     pub fn as_str(self) -> &'static str {
         match self {
             StaticRasterRisk::Animated => "animated",
+            StaticRasterRisk::MultiPageTiff => "multipage_tiff",
             StaticRasterRisk::Svg => "svg",
         }
     }
@@ -110,6 +114,20 @@ pub fn static_raster_risk(
         return Some(StaticRasterRisk::Animated);
     }
     None
+}
+
+/// True when `path` is a TIFF/TIF with more than one page according to WIC. Used by the
+/// save flow to force Save As so overwriting cannot silently discard the remaining pages.
+pub fn is_multipage_tiff(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "tif" && ext != "tiff" {
+        return false;
+    }
+    wic::wic_frame_count(path) > 1
 }
 
 /// Converts straight RGBA8 to premultiplied BGRA8 for Direct2D / DXGI composition.
@@ -286,7 +304,29 @@ mod tests {
         assert_eq!(static_raster_risk(Some(Path::new("a/logo.svg")), 4, true), Some(Svg));
 
         assert_eq!(Animated.as_str(), "animated");
+        assert_eq!(StaticRasterRisk::MultiPageTiff.as_str(), "multipage_tiff");
         assert_eq!(Svg.as_str(), "svg");
+    }
+
+    #[test]
+    fn multipage_tiff_detection_is_extension_scoped_and_safe_on_missing_files() {
+        assert!(!is_multipage_tiff(Path::new("a/photo.png")));
+        assert!(!is_multipage_tiff(Path::new("a/photo.tif")));
+        assert!(!is_multipage_tiff(Path::new("a/photo.tiff")));
+    }
+
+    #[test]
+    fn real_multipage_tiff_is_detected_and_first_page_still_decodes() {
+        let path = std::env::temp_dir().join(format!(
+            "glassview-multipage-{}.tiff",
+            std::process::id()
+        ));
+        wic::encode_multipage_tiff_for_test(&path).expect("encode two-page TIFF");
+        assert_eq!(wic::wic_frame_count(&path), 2);
+        assert!(is_multipage_tiff(&path));
+        let decoded = decode_image(&path).expect("decode first page");
+        assert_eq!((decoded.width, decoded.height), (2, 2));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

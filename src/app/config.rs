@@ -154,18 +154,25 @@ impl AppConfig {
 
     pub fn config_path() -> PathBuf {
         // Portable mode check: if `.portable` exists next to the executable, store config alongside exe
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if dir.join(".portable").exists() {
-                    return dir.join("config.json");
-                }
-            }
+        if let Some(dir) = Self::portable_dir() {
+            return dir.join("config.json");
         }
         if let Ok(appdata) = std::env::var("APPDATA") {
             PathBuf::from(appdata).join("GlassView").join("config.json")
         } else {
             std::env::temp_dir().join("glassview_config.json")
         }
+    }
+
+    /// Returns the executable directory when the `.portable` marker is present next to it.
+    pub fn portable_dir() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        dir.join(".portable").exists().then(|| dir.to_path_buf())
+    }
+
+    pub fn is_portable_mode() -> bool {
+        Self::portable_dir().is_some()
     }
 
     pub fn load() -> Self {
