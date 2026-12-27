@@ -35,12 +35,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
+    CLSID_D2D1GaussianBlur, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
+    ID2D1Geometry, ID2D1Image, ID2D1Layer, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_PROPERTY_TYPE_ENUM,
-    D2D1_PROPERTY_TYPE_FLOAT, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Effect,
-    ID2D1Factory1, ID2D1Geometry, ID2D1Image, ID2D1Layer,
+    D2D1_PROPERTY_TYPE_FLOAT, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
@@ -76,20 +76,17 @@ pub fn sanitize_glass_rect(rect: GlassRect) -> Option<GlassRect> {
         return None;
     }
     let radius = rect.radius.max(0.0).min(w.min(h) * 0.5);
-    Some(GlassRect {
-        x,
-        y,
-        w,
-        h,
-        radius,
-    })
+    Some(GlassRect { x, y, w, h, radius })
 }
 
 /// Sanitizes a whole rect list, preserving report order. There is no slot pool any more,
 /// so every valid surface is kept — no artificial ceiling on how many glass surfaces a
 /// frame can show.
 pub fn sanitize_glass_rects(rects: &[GlassRect]) -> Vec<GlassRect> {
-    rects.iter().filter_map(|r| sanitize_glass_rect(*r)).collect()
+    rects
+        .iter()
+        .filter_map(|r| sanitize_glass_rect(*r))
+        .collect()
 }
 
 /// Scales CSS-pixel glass rects (as reported by the WebView UI) into physical client
@@ -234,7 +231,12 @@ impl GlassCompositor {
     }
 
     /// Recreates the backdrop after the window was resized. The blur effect is kept.
-    pub fn resize(&mut self, ctx: &ID2D1DeviceContext, width: u32, height: u32) -> Result<(), String> {
+    pub fn resize(
+        &mut self,
+        ctx: &ID2D1DeviceContext,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
         let (w, h) = (width.max(1), height.max(1));
         if self.size == (w, h) {
             return Ok(());
@@ -268,7 +270,11 @@ impl GlassCompositor {
 
     /// Replaces the glass surfaces. Rounded-rect mask geometries are rebuilt only when the
     /// sanitized rect list actually changed.
-    pub fn set_rects(&mut self, factory: &ID2D1Factory1, rects: &[GlassRect]) -> Result<(), String> {
+    pub fn set_rects(
+        &mut self,
+        factory: &ID2D1Factory1,
+        rects: &[GlassRect],
+    ) -> Result<(), String> {
         let sanitized = sanitize_glass_rects(rects);
         if sanitized == self.rects {
             return Ok(());
@@ -443,7 +449,15 @@ mod tests {
         // The old DComp design capped a frame at 12 slots; the in-canvas compositor has no
         // pool, so even a pathological list of 40 surfaces is kept in full.
         let many: Vec<GlassRect> = (0..40)
-            .map(|i| rect(4.0 + 12.0 * (i % 20) as f32, 4.0 + 20.0 * (i / 20) as f32, 10.0, 10.0, 3.0))
+            .map(|i| {
+                rect(
+                    4.0 + 12.0 * (i % 20) as f32,
+                    4.0 + 20.0 * (i / 20) as f32,
+                    10.0,
+                    10.0,
+                    3.0,
+                )
+            })
             .collect();
         assert_eq!(sanitize_glass_rects(&many).len(), 40);
     }
@@ -452,7 +466,7 @@ mod tests {
     fn css_regions_scale_to_physical_pixels_for_each_dpi() {
         // 400x600 layout at 100% DPI: CSS px == physical px.
         let css = [
-            rect(12.5, 12.0, 218.25, 36.0, 18.0), // top meta pill
+            rect(12.5, 12.0, 218.25, 36.0, 18.0),  // top meta pill
             rect(96.0, 542.0, 208.0, 44.0, 999.0), // bottom dock (pill radius)
         ];
         let at_100 = scale_glass_rects_css(&css, 1.0);
@@ -465,7 +479,10 @@ mod tests {
         assert_eq!(at_150[1], rect(144.0, 813.0, 312.0, 66.0, 1498.5));
         let plans = sanitize_glass_rects(&at_150);
         assert_eq!(plans.len(), 2);
-        assert_eq!((plans[0].x, plans[0].y, plans[0].w, plans[0].h), (19.0, 18.0, 327.0, 54.0));
+        assert_eq!(
+            (plans[0].x, plans[0].y, plans[0].w, plans[0].h),
+            (19.0, 18.0, 327.0, 54.0)
+        );
         assert_eq!(plans[0].radius, 27.0);
         assert_eq!(plans[1].radius, 33.0);
 
@@ -521,20 +538,18 @@ mod tests {
     // edge behaviour and multi-rect alpha accumulation.
     // -------------------------------------------------------------------------------------
 
+    use windows::Win32::Graphics::Direct2D::Common::D2D1_COMPOSITE_MODE_SOURCE_COPY;
     use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F};
     use windows::Win32::Graphics::Direct2D::{
-        D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1CreateFactory, ID2D1Device,
-    };
-    use windows::Win32::Graphics::Direct2D::Common::{
-        D2D1_COMPOSITE_MODE_SOURCE_COPY,
+        D2D1CreateFactory, ID2D1Device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
     };
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+        D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-        D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, ID3D11Device, ID3D11DeviceContext,
-        ID3D11Texture2D,
+        D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
     use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
@@ -609,10 +624,25 @@ mod tests {
                     MipLevels: 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    Usage: if staging { D3D11_USAGE_STAGING } else { D3D11_USAGE_DEFAULT },
-                    BindFlags: if staging { 0 } else { D3D11_BIND_RENDER_TARGET.0 as u32 },
-                    CPUAccessFlags: if staging { D3D11_CPU_ACCESS_READ.0 as u32 } else { 0 },
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: if staging {
+                        D3D11_USAGE_STAGING
+                    } else {
+                        D3D11_USAGE_DEFAULT
+                    },
+                    BindFlags: if staging {
+                        0
+                    } else {
+                        D3D11_BIND_RENDER_TARGET.0 as u32
+                    },
+                    CPUAccessFlags: if staging {
+                        D3D11_CPU_ACCESS_READ.0 as u32
+                    } else {
+                        0
+                    },
                     MiscFlags: 0,
                 };
                 let mut tex: Option<ID3D11Texture2D> = None;
@@ -687,7 +717,10 @@ mod tests {
                 };
                 self.ctx
                     .CreateBitmap(
-                        D2D_SIZE_U { width: w, height: h },
+                        D2D_SIZE_U {
+                            width: w,
+                            height: h,
+                        },
                         Some(pixels.as_ptr() as *const _),
                         w * 4,
                         &props,
@@ -726,7 +759,12 @@ mod tests {
     }
 
     /// Draws the sharp scene straight onto a target (the no-glass path of the renderer).
-    fn draw_scene(rig: &Rig, target: &ID2D1Bitmap1, clear: D2D1_COLOR_F, scene: Option<&ID2D1Bitmap1>) {
+    fn draw_scene(
+        rig: &Rig,
+        target: &ID2D1Bitmap1,
+        clear: D2D1_COLOR_F,
+        scene: Option<&ID2D1Bitmap1>,
+    ) {
         unsafe {
             rig.ctx.SetTarget(target);
             rig.ctx.BeginDraw();
@@ -824,12 +862,19 @@ mod tests {
     #[test]
     fn glass_blur_is_registered_rounded_and_leaves_outside_sharp() {
         let Some(rig) = Rig::new() else {
-            eprintln!("skip glass_blur_is_registered_rounded_and_leaves_outside_sharp: no WARP D2D");
+            eprintln!(
+                "skip glass_blur_is_registered_rounded_and_leaves_outside_sharp: no WARP D2D"
+            );
             return;
         };
         let (w, h) = (200u32, 140u32);
         let scene_bmp = rig.bitmap(w, h, &split_scene(w, h));
-        let clear = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        let clear = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         let r = rect(20.0, 25.0, 160.0, 90.0, 16.0);
 
         let mut comp = GlassCompositor::try_new(&rig.ctx, w, h, 8.0, 1.0).expect("compositor");
@@ -861,7 +906,10 @@ mod tests {
                 }
             }
         }
-        assert!(outside_checked > 5000, "only {outside_checked} outside pixels checked");
+        assert!(
+            outside_checked > 5000,
+            "only {outside_checked} outside pixels checked"
+        );
 
         // 2. The bounding-box corner is outside the rounded mask: exact sharp value.
         assert_eq!(px(&glass, w, 20, 25), px(&sharp, w, 20, 25));
@@ -871,21 +919,38 @@ mod tests {
         // 3. Inside the straight part of the top edge the mask is active: the scene boundary
         //    at x=100 is blurred there, so the pixel is a mid gray instead of the sharp 30.
         let top_mid = px(&glass, w, 100, 27)[0];
-        assert!(top_mid > 70 && top_mid < 190, "top edge inside rect should be blurred, got {top_mid}");
+        assert!(
+            top_mid > 70 && top_mid < 190,
+            "top edge inside rect should be blurred, got {top_mid}"
+        );
 
         // 4. Registration: on row y=70 the 220/30 transition stays centred at x=100.
         let row = |x: u32| px(&glass, w, x, 70)[0] as f32;
         let light_plateau: f32 = (50..56).map(row).sum::<f32>() / 6.0;
         let dark_plateau: f32 = (144..150).map(row).sum::<f32>() / 6.0;
-        assert!((light_plateau - 220.0).abs() < 6.0, "light plateau {light_plateau}");
-        assert!((dark_plateau - 30.0).abs() < 6.0, "dark plateau {dark_plateau}");
+        assert!(
+            (light_plateau - 220.0).abs() < 6.0,
+            "light plateau {light_plateau}"
+        );
+        assert!(
+            (dark_plateau - 30.0).abs() < 6.0,
+            "dark plateau {dark_plateau}"
+        );
         let mid = row(100);
-        assert!((mid - 125.0).abs() < 10.0, "blur must stay registered: x=100 -> {mid}, expected ~125");
+        assert!(
+            (mid - 125.0).abs() < 10.0,
+            "blur must stay registered: x=100 -> {mid}, expected ~125"
+        );
 
         // 5. The hard edge is gone: the 10–90% transition takes many pixels instead of zero.
         let lo = 30.0 + 0.1 * 190.0;
         let hi = 30.0 + 0.9 * 190.0;
-        let blurred_width = (20..180).filter(|&x| { let v = row(x); v > lo && v < hi }).count();
+        let blurred_width = (20..180)
+            .filter(|&x| {
+                let v = row(x);
+                v > lo && v < hi
+            })
+            .count();
         let sharp_width = (20..180)
             .filter(|&x| {
                 let v = px(&sharp, w, x, 70)[0] as f32;
@@ -893,7 +958,10 @@ mod tests {
             })
             .count();
         assert_eq!(sharp_width, 0, "sharp reference snaps in one pixel");
-        assert!(blurred_width >= 8, "blurred transition width {blurred_width} px");
+        assert!(
+            blurred_width >= 8,
+            "blurred transition width {blurred_width} px"
+        );
     }
 
     #[test]
@@ -908,7 +976,12 @@ mod tests {
             gray[i * 4 + 3] = 255;
         }
         let scene = rig.bitmap(w, h, &gray);
-        let clear = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        let clear = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         let r = rect(0.0, 0.0, 60.0, 36.0, 12.0);
         let mut comp = GlassCompositor::try_new(&rig.ctx, w, h, 12.0, 1.0).expect("compositor");
         comp.set_rects(&rig.factory, &[r]).expect("set_rects");
@@ -919,7 +992,16 @@ mod tests {
         // Inside the straight edges that touch the window border, the HARD-border blur fades
         // to transparent and source-over leaves the sharp gray underneath: never darker,
         // never black (opaque window → alpha stays 255).
-        for (x, y) in [(30u32, 0u32), (30, 1), (30, 2), (0, 18), (1, 18), (2, 18), (30, 34), (58, 18)] {
+        for (x, y) in [
+            (30u32, 0u32),
+            (30, 1),
+            (30, 2),
+            (0, 18),
+            (1, 18),
+            (2, 18),
+            (30, 34),
+            (58, 18),
+        ] {
             let p = px(&glass, w, x, y);
             assert!(
                 (p[0] as i32 - 128).abs() <= 3
@@ -939,7 +1021,12 @@ mod tests {
         let Some(rig) = Rig::new() else { return };
         let (w, h) = (480u32, 320u32);
         let scene = rig.bitmap(w, h, &wide_stripes(w, h));
-        let clear = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        let clear = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         // Whole-window glass (radius 0 also exercises the square mask path); the 80×60
         // centre patch is >= 130 px away from every edge, so even sigma 36 HARD-border
         // edge fades cannot leak the sharp stripes back into the measurement.
@@ -975,19 +1062,28 @@ mod tests {
             }
         }
         let sharp_contrast = (shi - slo) as f32;
-        assert!(sharp_contrast >= 190.0, "sharp stripes contrast {sharp_contrast}");
+        assert!(
+            sharp_contrast >= 190.0,
+            "sharp stripes contrast {sharp_contrast}"
+        );
 
         let c8 = run(8.0);
         let c16 = run(16.0);
         let c26 = run(26.0);
         let c36 = run(36.0);
-        assert!(c8 < sharp_contrast - 20.0, "sigma 8 must already soften: {c8} vs sharp {sharp_contrast}");
+        assert!(
+            c8 < sharp_contrast - 20.0,
+            "sigma 8 must already soften: {c8} vs sharp {sharp_contrast}"
+        );
         assert!(c8 > 20.0, "sigma 8 keeps some stripe structure: {c8}");
         assert!(c8 > c16 + 8.0, "sigma 8 vs 16: {c8} vs {c16}");
         assert!(c16 > 5.0, "sigma 16 still visible blur: {c16}");
         assert!(c16 > c26 + 5.0, "sigma 16 vs 26: {c16} vs {c26}");
         // sigma 36 is a real 36 px blur now (no 26 px ceiling) and flattens the stripes.
-        assert!(c36 <= 2.0, "sigma 36 should flatten the 48px stripes in the core, got {c36}");
+        assert!(
+            c36 <= 2.0,
+            "sigma 36 should flatten the 48px stripes in the core, got {c36}"
+        );
     }
 
     #[test]
@@ -997,7 +1093,12 @@ mod tests {
         // Transparent substrate, alpha 0.5, straight colour (0.4, 0.6, 0.8). D2D Clear
         // premultiplies the colour it is given, so the backdrop holds premultiplied
         // (R 0.2, G 0.3, B 0.4, A 0.5) = bytes [B 102, G 77, R 51, A 128].
-        let clear = D2D1_COLOR_F { r: 0.4, g: 0.6, b: 0.8, a: 0.5 };
+        let clear = D2D1_COLOR_F {
+            r: 0.4,
+            g: 0.6,
+            b: 0.8,
+            a: 0.5,
+        };
         let r1 = rect(10.0, 10.0, 180.0, 140.0, 8.0);
         let r2 = rect(110.0, 70.0, 180.0, 130.0, 8.0);
         let mut comp = GlassCompositor::try_new(&rig.ctx, w, h, 8.0, 1.0).expect("compositor");
@@ -1011,11 +1112,21 @@ mod tests {
         // r1 only: one glass layer over the substrate → alpha 0.5 + 0.5·0.5 = 0.75, premult ×1.5.
         assert_close(px(&out, w, 60, 60), [153, 115, 77, 191], 4, "r1 only");
         // Overlap (r2 drawn over r1, report order): alpha 0.5 + 0.75·0.5 = 0.875, premult ×1.75.
-        assert_close(px(&out, w, 150, 120), [179, 134, 89, 223], 4, "r1+r2 overlap");
+        assert_close(
+            px(&out, w, 150, 120),
+            [179, 134, 89, 223],
+            4,
+            "r1+r2 overlap",
+        );
         // r2 only: identical to r1 only.
         assert_close(px(&out, w, 250, 165), [153, 115, 77, 191], 4, "r2 only");
         // A corner pixel of r1's bounding box is outside the rounded mask → untouched.
-        assert_close(px(&out, w, 10, 10), [102, 77, 51, 128], 1, "r1 rounded corner outside");
+        assert_close(
+            px(&out, w, 10, 10),
+            [102, 77, 51, 128],
+            1,
+            "r1 rounded corner outside",
+        );
     }
 
     #[test]
@@ -1034,7 +1145,12 @@ mod tests {
         };
         let red = rig.bitmap(w, h, &solid(30, 30, 220));
         let blue = rig.bitmap(w, h, &solid(220, 60, 30));
-        let clear = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        let clear = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         let r = rect(30.0, 30.0, 100.0, 60.0, 10.0);
         let mut comp = GlassCompositor::try_new(&rig.ctx, w, h, 8.0, 1.0).expect("compositor");
         comp.set_rects(&rig.factory, &[r]).expect("set_rects");
@@ -1043,22 +1159,47 @@ mod tests {
         // Frame 1: red backdrop.
         draw_glass_frame(&rig, &mut comp, &target.bitmap, clear, Some(&red));
         let f1 = rig.read_target(&target, w, h);
-        assert_close(px(&f1, w, 80, 60), [30, 30, 220, 255], 3, "frame 1 centre (red)");
-        assert_close(px(&f1, w, 5, 5), [30, 30, 220, 255], 1, "frame 1 outside (red)");
+        assert_close(
+            px(&f1, w, 80, 60),
+            [30, 30, 220, 255],
+            3,
+            "frame 1 centre (red)",
+        );
+        assert_close(
+            px(&f1, w, 5, 5),
+            [30, 30, 220, 255],
+            1,
+            "frame 1 outside (red)",
+        );
 
         // Frame 2: blue — SAME compositor, same effect, same backdrop bitmap object. The
         // effect must be re-evaluated from the new backdrop pixels, not replay a cached image.
         draw_glass_frame(&rig, &mut comp, &target.bitmap, clear, Some(&blue));
         let f2 = rig.read_target(&target, w, h);
-        assert_close(px(&f2, w, 80, 60), [220, 60, 30, 255], 3, "frame 2 centre must follow the new backdrop (blue)");
-        assert_close(px(&f2, w, 5, 5), [220, 60, 30, 255], 1, "frame 2 outside (blue)");
+        assert_close(
+            px(&f2, w, 80, 60),
+            [220, 60, 30, 255],
+            3,
+            "frame 2 centre must follow the new backdrop (blue)",
+        );
+        assert_close(
+            px(&f2, w, 5, 5),
+            [220, 60, 30, 255],
+            1,
+            "frame 2 outside (blue)",
+        );
 
         // Frame 3: slider moved between frames — sigma updates in place and still tracks.
         comp.set_blur_px(30.0);
         assert_eq!(comp.sigma(), 30.0);
         draw_glass_frame(&rig, &mut comp, &target.bitmap, clear, Some(&red));
         let f3 = rig.read_target(&target, w, h);
-        assert_close(px(&f3, w, 80, 60), [30, 30, 220, 255], 3, "frame 3 centre (red again, sigma 30)");
+        assert_close(
+            px(&f3, w, 80, 60),
+            [30, 30, 220, 255],
+            3,
+            "frame 3 centre (red again, sigma 30)",
+        );
     }
 
     #[test]
@@ -1088,12 +1229,20 @@ mod tests {
             }
         }
         let scene = rig.bitmap(w, h, &bytes);
-        let clear = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        let clear = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         let target = rig.new_target(w, h);
         draw_glass_frame(&rig, &mut comp, &target.bitmap, clear, Some(&scene));
         let out = rig.read_target(&target, w, h);
         let mid = px(&out, w, 89, 45)[0];
-        assert!(mid > 70 && mid < 170, "blurred boundary inside the resized rect, got {mid}");
+        assert!(
+            mid > 70 && mid < 170,
+            "blurred boundary inside the resized rect, got {mid}"
+        );
         assert_eq!(px(&out, w, 5, 5)[0], 200, "outside left stays sharp");
         assert_eq!(px(&out, w, 170, 120)[0], 40, "outside right stays sharp");
     }

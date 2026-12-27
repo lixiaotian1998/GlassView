@@ -1,14 +1,12 @@
 use windows::core::w;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
-    D2D_SIZE_U,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1Factory, ID2D1Factory1, ID2D1RenderTarget,
-    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES,
-    D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
+    D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
@@ -275,7 +273,7 @@ pub unsafe fn draw_annotation_item(
                             sink.AddLines(&path_pts[1..]);
                             sink.EndFigure(D2D1_FIGURE_END_OPEN);
                             let _ = sink.Close();
-                            let _ = rt.DrawGeometry(&path, &brush, width, round_stroke.as_ref());
+                            rt.DrawGeometry(&path, &brush, width, round_stroke.as_ref());
                         }
                     }
                 }
@@ -434,11 +432,7 @@ pub unsafe fn draw_annotation_item(
 
 /// Renders dual-contrast selection outline + crisp Apple-style circular corner/endpoint handles
 /// (high legibility on both pure white screenshots and pitch-black photos).
-pub unsafe fn draw_selection_handles(
-    rt: &ID2D1RenderTarget,
-    item: &AnnotationItem,
-    inv_zoom: f32,
-) {
+pub unsafe fn draw_selection_handles(rt: &ID2D1RenderTarget, item: &AnnotationItem, inv_zoom: f32) {
     let bb = item.bounding_box();
     let pad = 4.0 * inv_zoom;
     let stroke_w = 1.4 * inv_zoom;
@@ -673,8 +667,8 @@ unsafe fn draw_mosaic_region(
     }
 
     let step = (block_size.round() as u32).clamp(4, 48);
-    let cols = ((rw + step - 1) / step).max(1);
-    let rows = ((rh + step - 1) / step).max(1);
+    let cols = rw.div_ceil(step).max(1);
+    let rows = rh.div_ceil(step).max(1);
 
     let mut small = vec![0u8; (cols as usize) * (rows as usize) * 4];
     for by in 0..rows {
@@ -831,21 +825,21 @@ mod tests {
     // Same WARP device-context + D3D11 texture target rig the glass/tile tests use
     // (WIC bitmap targets do not receive device-context drawing on WARP).
     // -------------------------------------------------------------------------------------
+    use windows::core::Interface;
     use windows::Win32::Graphics::Direct2D::{
-        D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory,
-        ID2D1Device, ID2D1DeviceContext,
+        D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED,
     };
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
-        D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
-        ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+        D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+        D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
     use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-    use windows::core::Interface;
 
     struct BadgeRig {
         ctx: ID2D1DeviceContext,
@@ -901,10 +895,25 @@ mod tests {
                     MipLevels: 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    Usage: if staging { D3D11_USAGE_STAGING } else { D3D11_USAGE_DEFAULT },
-                    BindFlags: if staging { 0 } else { D3D11_BIND_RENDER_TARGET.0 as u32 },
-                    CPUAccessFlags: if staging { D3D11_CPU_ACCESS_READ.0 as u32 } else { 0 },
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: if staging {
+                        D3D11_USAGE_STAGING
+                    } else {
+                        D3D11_USAGE_DEFAULT
+                    },
+                    BindFlags: if staging {
+                        0
+                    } else {
+                        D3D11_BIND_RENDER_TARGET.0 as u32
+                    },
+                    CPUAccessFlags: if staging {
+                        D3D11_CPU_ACCESS_READ.0 as u32
+                    } else {
+                        0
+                    },
                     MiscFlags: 0,
                 };
                 let mut tex: Option<ID3D11Texture2D> = None;
@@ -1008,7 +1017,10 @@ mod tests {
             return; // no D3D11 at all on this host
         };
         let dwrite = create_dwrite_factory();
-        assert!(dwrite.is_some(), "DirectWrite factory must exist on Windows");
+        assert!(
+            dwrite.is_some(),
+            "DirectWrite factory must exist on Windows"
+        );
         let (w, h) = (200u32, 200u32);
         let bg = D2D1_COLOR_F {
             r: 0.2,
@@ -1038,7 +1050,10 @@ mod tests {
         );
         // 2) Contrasting white ring: radius + outline/2 ≈ 29.7 -> pixel (130, 100).
         let ring = bgra_at(&px, w, 130, 100);
-        assert!(is_white(ring), "white contrast ring expected at r+outline/2, got {ring:?}");
+        assert!(
+            is_white(ring),
+            "white contrast ring expected at r+outline/2, got {ring:?}"
+        );
         //    ... and the ring is NOT present inside the colored disc (radius − 2).
         let inner = bgra_at(&px, w, 100 + 26, 100);
         assert!(
@@ -1068,9 +1083,15 @@ mod tests {
                 }
             }
         }
-        assert_eq!(white_outside, 0, "no white pixels may leak outside the badge");
+        assert_eq!(
+            white_outside, 0,
+            "no white pixels may leak outside the badge"
+        );
         let (min_x, max_x, count) = number_pixels(&px, w, h, 100.0, 100.0, radius);
-        assert!(count > 30, "the digit '1' should be drawn in white, got {count} px");
+        assert!(
+            count > 30,
+            "the digit '1' should be drawn in white, got {count} px"
+        );
         let mid = (min_x as f32 + max_x as f32 + 1.0) * 0.5;
         assert!(
             (mid - 100.0).abs() <= 3.0,
@@ -1107,7 +1128,10 @@ mod tests {
         };
         let px12 = rig.render(w, h, bg, &item12, dwrite.as_ref());
         let (min12, max12, count12) = number_pixels(&px12, w, h, 100.0, 100.0, radius);
-        assert!(count12 > 60, "'12' should draw both digits, got {count12} px");
+        assert!(
+            count12 > 60,
+            "'12' should draw both digits, got {count12} px"
+        );
         assert!(
             max12 - min12 > max_x - min_x,
             "two digits must span wider than one ({} vs {})",
@@ -1115,7 +1139,10 @@ mod tests {
             max_x - min_x
         );
         let mid12 = (min12 as f32 + max12 as f32 + 1.0) * 0.5;
-        assert!((mid12 - 100.0).abs() <= 3.0, "two-digit number centered, mid {mid12}");
+        assert!(
+            (mid12 - 100.0).abs() <= 3.0,
+            "two-digit number centered, mid {mid12}"
+        );
         // Green disc fill (#10B981 -> R 16, G 185, B 129).
         let green = bgra_at(&px12, w, 100, 80);
         assert!(

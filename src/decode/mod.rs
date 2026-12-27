@@ -1,6 +1,6 @@
 pub mod anim;
-pub mod extra_formats;
 pub mod exif;
+pub mod extra_formats;
 pub mod svg;
 pub mod thumbs;
 pub mod wic;
@@ -133,7 +133,7 @@ pub fn is_multipage_tiff(path: &Path) -> bool {
 /// Converts straight RGBA8 to premultiplied BGRA8 for Direct2D / DXGI composition.
 pub fn rgba_to_pbgra(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len());
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         let a = px[3] as u16;
         if a == 255 {
             out.push(px[2]);
@@ -217,7 +217,9 @@ pub fn decode_image(path: &Path) -> Result<DecodedAsset, DecodeError> {
 fn read_header_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut f = File::open(path).map_err(|e| format!("无法打开文件 {}: {e}", path.display()))?;
     let mut buf = vec![0u8; 64];
-    let n = f.read(&mut buf).map_err(|e| format!("读取文件头失败: {e}"))?;
+    let n = f
+        .read(&mut buf)
+        .map_err(|e| format!("读取文件头失败: {e}"))?;
     buf.truncate(n);
     Ok(buf)
 }
@@ -254,7 +256,10 @@ fn detect_wic_label(header: &[u8], ext: &str) -> String {
 
 fn missing_store_codec_hint(ext: &str) -> Option<(&'static str, &'static str)> {
     match ext {
-        "heic" | "heif" => Some(("HEIC/HEIF", "ms-windows-store://pdp/?productid=9PMMSR1CGPWG")),
+        "heic" | "heif" => Some((
+            "HEIC/HEIF",
+            "ms-windows-store://pdp/?productid=9PMMSR1CGPWG",
+        )),
         "avif" => Some(("AVIF", "ms-windows-store://pdp/?productid=9MVZQVXJBQ9V")),
         "cr2" | "cr3" | "nef" | "arw" | "dng" | "rw2" | "orf" | "raf" => {
             Some(("RAW", "ms-windows-store://pdp/?productid=9NCTDW2W1BH8"))
@@ -284,24 +289,57 @@ mod tests {
     fn static_raster_risk_flags_only_animations_and_svg() {
         use StaticRasterRisk::*;
         // Static pictures never trigger the dialog.
-        assert_eq!(static_raster_risk(Some(Path::new("a/photo.jpg")), 1, false), None);
-        assert_eq!(static_raster_risk(Some(Path::new("a/pic.png")), 1, false), None);
-        assert_eq!(static_raster_risk(Some(Path::new("a/static.gif")), 1, false), None);
-        assert_eq!(static_raster_risk(Some(Path::new("a/static.webp")), 1, false), None);
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/photo.jpg")), 1, false),
+            None
+        );
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/pic.png")), 1, false),
+            None
+        );
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/static.gif")), 1, false),
+            None
+        );
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/static.webp")), 1, false),
+            None
+        );
         assert_eq!(static_raster_risk(None, 1, false), None);
 
         // Multi-frame GIF / animated WebP (decoder produced >1 frame).
-        assert_eq!(static_raster_risk(Some(Path::new("a/anim.gif")), 12, false), Some(Animated));
-        assert_eq!(static_raster_risk(Some(Path::new("a/anim.WEBP")), 2, false), Some(Animated));
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/anim.gif")), 12, false),
+            Some(Animated)
+        );
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/anim.WEBP")), 2, false),
+            Some(Animated)
+        );
         // Frame count alone decides — even an odd extension is still an animation.
-        assert_eq!(static_raster_risk(Some(Path::new("a/weird.bin")), 3, false), Some(Animated));
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/weird.bin")), 3, false),
+            Some(Animated)
+        );
 
         // SVG: by extension, by uppercase extension, or by the retained vector tree.
-        assert_eq!(static_raster_risk(Some(Path::new("a/logo.svg")), 1, false), Some(Svg));
-        assert_eq!(static_raster_risk(Some(Path::new("a/LOGO.SVGZ")), 1, false), Some(Svg));
-        assert_eq!(static_raster_risk(Some(Path::new("a/noext")), 1, true), Some(Svg));
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/logo.svg")), 1, false),
+            Some(Svg)
+        );
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/LOGO.SVGZ")), 1, false),
+            Some(Svg)
+        );
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/noext")), 1, true),
+            Some(Svg)
+        );
         // SVG wins over the frame count (an SVG never animates in this app).
-        assert_eq!(static_raster_risk(Some(Path::new("a/logo.svg")), 4, true), Some(Svg));
+        assert_eq!(
+            static_raster_risk(Some(Path::new("a/logo.svg")), 4, true),
+            Some(Svg)
+        );
 
         assert_eq!(Animated.as_str(), "animated");
         assert_eq!(StaticRasterRisk::MultiPageTiff.as_str(), "multipage_tiff");
@@ -317,10 +355,8 @@ mod tests {
 
     #[test]
     fn real_multipage_tiff_is_detected_and_first_page_still_decodes() {
-        let path = std::env::temp_dir().join(format!(
-            "glassview-multipage-{}.tiff",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("glassview-multipage-{}.tiff", std::process::id()));
         wic::encode_multipage_tiff_for_test(&path).expect("encode two-page TIFF");
         assert_eq!(wic::wic_frame_count(&path), 2);
         assert!(is_multipage_tiff(&path));

@@ -3,6 +3,7 @@ use std::sync::mpsc::Sender;
 
 use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, OPEN_EXISTING,
     PIPE_ACCESS_INBOUND,
@@ -12,7 +13,6 @@ use windows::Win32::System::Pipes::{
     PIPE_WAIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
 const PIPE_NAME: windows::core::PCWSTR = w!(r"\\.\pipe\GlassView_SingleInstance_v1");
 
@@ -69,7 +69,9 @@ pub fn spawn_pipe_listener(hwnd: HWND, tx: Sender<Option<PathBuf>>, msg_id: u32)
                 let mut buf = vec![0u8; 4096];
                 let mut read = 0u32;
                 if ReadFile(pipe, Some(&mut buf), Some(&mut read), None).is_ok() && read > 0 {
-                    let text = String::from_utf8_lossy(&buf[..read as usize]).trim().to_string();
+                    let text = String::from_utf8_lossy(&buf[..read as usize])
+                        .trim()
+                        .to_string();
                     let opt = if text.is_empty() || text == "__FOCUS__" {
                         None
                     } else {

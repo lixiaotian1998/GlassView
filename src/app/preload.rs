@@ -149,7 +149,8 @@ impl PreloadCache {
             self.bytes = self.bytes.saturating_sub(old.bytes);
             self.order.retain(|p| p != &path);
         }
-        self.entries.insert(path.clone(), CacheEntry { asset, bytes });
+        self.entries
+            .insert(path.clone(), CacheEntry { asset, bytes });
         self.bytes += bytes;
         self.order.push_back(path);
         self.evict(keep);
@@ -341,9 +342,15 @@ mod tests {
 
         // Normal in-flight job: finish_pending reports it was pending exactly once.
         assert!(cache.begin_pending(Path::new("C:\\pics\\b.png")));
-        assert!(!cache.begin_pending(Path::new("C:\\pics\\b.png")), "already in flight");
+        assert!(
+            !cache.begin_pending(Path::new("C:\\pics\\b.png")),
+            "already in flight"
+        );
         assert!(cache.insert(p("b.png"), asset(10), None));
-        assert!(!cache.begin_pending(Path::new("C:\\pics\\b.png")), "already cached");
+        assert!(
+            !cache.begin_pending(Path::new("C:\\pics\\b.png")),
+            "already cached"
+        );
         assert!(cache.finish_pending(Path::new("C:\\pics\\b.png")));
         assert!(!cache.finish_pending(Path::new("C:\\pics\\b.png")));
 
@@ -391,21 +398,21 @@ mod tests {
         assert!(cache.is_pending(&x));
 
         // Oversize file (200 B > 100 B single guard) is skipped, and not left pending.
-        let jobs = cache.plan(&[big.clone()], None);
+        let jobs = cache.plan(std::slice::from_ref(&big), None);
         assert!(jobs.is_empty());
         assert!(!cache.is_pending(&big));
         // Missing file is skipped as well.
-        let jobs = cache.plan(&[missing.clone()], None);
+        let jobs = cache.plan(std::slice::from_ref(&missing), None);
         assert!(jobs.is_empty());
         assert!(!cache.is_pending(&missing));
 
         // Already in flight → not planned twice.
-        let jobs = cache.plan(&[x.clone()], None);
+        let jobs = cache.plan(std::slice::from_ref(&x), None);
         assert!(jobs.is_empty());
         // Already cached → not planned again.
         assert!(cache.finish_pending(&x));
         assert!(cache.insert(x.clone(), asset(4), None));
-        let jobs = cache.plan(&[x.clone()], None);
+        let jobs = cache.plan(std::slice::from_ref(&x), None);
         assert!(jobs.is_empty());
 
         // Direction-first order is preserved in the returned plan.

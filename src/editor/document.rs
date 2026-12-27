@@ -403,9 +403,7 @@ impl AnnotationItem {
                     h: (line_count * font_size * 1.32 + 14.0).max(30.0),
                 }
             }
-            AnnotationKind::Callout {
-                center, radius, ..
-            } => {
+            AnnotationKind::Callout { center, radius, .. } => {
                 // The white contrast ring sits outside the colored disc, so the box (and
                 // the selection outline drawn around it) wraps disc + ring.
                 let r = radius.max(1.0) + callout_outline(*radius);
@@ -468,10 +466,7 @@ impl AnnotationItem {
                         .clamp(CALLOUT_RADIUS_MIN, CALLOUT_RADIUS_MAX);
                 }
             }
-            (
-                AnnotationKind::RectBox { rect, .. } | AnnotationKind::Mosaic { rect, .. },
-                h,
-            ) => {
+            (AnnotationKind::RectBox { rect, .. } | AnnotationKind::Mosaic { rect, .. }, h) => {
                 let mut x1 = rect.x;
                 let mut y1 = rect.y;
                 let mut x2 = rect.right();
@@ -508,7 +503,13 @@ impl AnnotationItem {
                 (HandleKind::ArrowEnd, *end),
             ],
             AnnotationKind::RectBox { rect, .. } | AnnotationKind::Mosaic { rect, .. } => vec![
-                (HandleKind::TopLeft, PointF { x: rect.x, y: rect.y }),
+                (
+                    HandleKind::TopLeft,
+                    PointF {
+                        x: rect.x,
+                        y: rect.y,
+                    },
+                ),
                 (
                     HandleKind::TopRight,
                     PointF {
@@ -534,13 +535,7 @@ impl AnnotationItem {
             AnnotationKind::Callout { .. } => {
                 let bb = self.bounding_box();
                 vec![
-                    (
-                        HandleKind::TopLeft,
-                        PointF {
-                            x: bb.x,
-                            y: bb.y,
-                        },
-                    ),
+                    (HandleKind::TopLeft, PointF { x: bb.x, y: bb.y }),
                     (
                         HandleKind::TopRight,
                         PointF {
@@ -619,9 +614,7 @@ impl AnnotationItem {
                     .windows(2)
                     .any(|w| dist_point_to_segment(pt, w[0], w[1]) <= th)
             }
-            AnnotationKind::Callout {
-                center, radius, ..
-            } => {
+            AnnotationKind::Callout { center, radius, .. } => {
                 // Anywhere on the colored disc or its white ring counts as a hit, plus a
                 // small pointer tolerance so a badge is easy to grab at any zoom.
                 let reach = radius.max(1.0) + callout_outline(*radius) + tol.max(4.0) * 0.5;
@@ -710,10 +703,7 @@ impl AnnotationDocument {
 
     /// True when an annotation, crop or transform needs to be composed.
     pub fn has_edits(&self) -> bool {
-        !self.items.is_empty()
-            || self.crop.is_some()
-            || self.flip_h
-            || self.rotation_quarter != 0
+        !self.items.is_empty() || self.crop.is_some() || self.flip_h || self.rotation_quarter != 0
     }
 
     /// View mode: rotate 90° clockwise as a non-destructive viewing adjustment.
@@ -1088,13 +1078,21 @@ mod tests {
             stroke_width: 4.0,
         });
         assert!(doc.dirty);
-        assert_eq!(doc.hit_test_item(PointF { x: 102.0, y: 150.0 }, 10.0), Some(id));
+        assert_eq!(
+            doc.hit_test_item(PointF { x: 102.0, y: 150.0 }, 10.0),
+            Some(id)
+        );
         assert_eq!(doc.hit_test_item(PointF { x: 200.0, y: 160.0 }, 10.0), None);
-        assert!(doc.hit_test_handle(PointF { x: 100.0, y: 100.0 }, 12.0).is_some());
+        assert!(doc
+            .hit_test_handle(PointF { x: 100.0, y: 100.0 }, 12.0)
+            .is_some());
 
         assert!(doc.undo());
         assert!(doc.items.is_empty());
-        assert!(!doc.dirty, "undoing the only annotation returns to a clean document");
+        assert!(
+            !doc.dirty,
+            "undoing the only annotation returns to a clean document"
+        );
         assert!(doc.redo());
         assert_eq!(doc.items.len(), 1);
         assert!(doc.dirty, "redo re-applies the edit");
@@ -1122,13 +1120,19 @@ mod tests {
         for _ in 0..4 {
             doc.rotate_view_cw();
         }
-        assert_eq!(doc.rotation_quarter, 0, "four view rotations are a full turn");
+        assert_eq!(
+            doc.rotation_quarter, 0,
+            "four view rotations are a full turn"
+        );
         doc.rotate_view_cw();
         doc.flip_view_h();
         assert_eq!((doc.rotation_quarter, doc.flip_h), (1, true));
         assert!(!doc.dirty);
         assert!(!doc.has_unsaved_edits());
-        assert!(!doc.can_undo(), "view adjustments must not push undo history");
+        assert!(
+            !doc.can_undo(),
+            "view adjustments must not push undo history"
+        );
 
         // Edit mode: rotation is an undoable document edit and marks the doc dirty.
         doc.rotate_edit_cw();
@@ -1136,7 +1140,10 @@ mod tests {
         assert!(doc.dirty);
         assert!(doc.can_undo());
         assert!(doc.undo());
-        assert_eq!(doc.rotation_quarter, 1, "undo reverts only the edit rotation");
+        assert_eq!(
+            doc.rotation_quarter, 1,
+            "undo reverts only the edit rotation"
+        );
         assert!(doc.flip_h, "the view-only flip is left alone");
         assert!(!doc.dirty, "back at the view baseline -> clean again");
         assert!(doc.redo());
@@ -1148,7 +1155,10 @@ mod tests {
         assert!(doc2.flip_h && !doc2.dirty && !doc2.can_undo());
         doc2.flip_edit_h();
         assert!(!doc2.flip_h);
-        assert!(doc2.dirty, "flipping back away from the baseline is still an edit");
+        assert!(
+            doc2.dirty,
+            "flipping back away from the baseline is still an edit"
+        );
         assert!(doc2.undo());
         assert!(doc2.flip_h);
         assert!(!doc2.dirty);
@@ -1164,8 +1174,14 @@ mod tests {
 
         assert!(doc.undo());
         assert!(doc.items.is_empty());
-        assert_eq!(doc.rotation_quarter, 2, "undo must not roll back the view rotation");
-        assert!(!doc.dirty, "no edits left -> clean even though rotation != 0");
+        assert_eq!(
+            doc.rotation_quarter, 2,
+            "undo must not roll back the view rotation"
+        );
+        assert!(
+            !doc.dirty,
+            "no edits left -> clean even though rotation != 0"
+        );
     }
 
     #[test]
@@ -1189,7 +1205,10 @@ mod tests {
         assert!(doc.dirty && doc.has_edits());
         doc.mark_saved();
         assert!(!doc.dirty && !doc.has_unsaved_edits());
-        assert!(doc.has_edits(), "saved pixels still need composing for copy");
+        assert!(
+            doc.has_edits(),
+            "saved pixels still need composing for copy"
+        );
 
         assert!(doc.undo());
         assert!(doc.items.is_empty());
@@ -1219,14 +1238,20 @@ mod tests {
         assert!(doc.has_edits());
 
         assert!(doc.undo());
-        assert_eq!(doc.crop, Some(RectF {
-            x: 4.0,
-            y: 6.0,
-            w: 80.0,
-            h: 60.0,
-        }));
+        assert_eq!(
+            doc.crop,
+            Some(RectF {
+                x: 4.0,
+                y: 6.0,
+                w: 80.0,
+                h: 60.0,
+            })
+        );
         assert_eq!(doc.rotation_quarter, 0);
-        assert!(doc.dirty, "crop saved, rotation undone -> differs from checkpoint");
+        assert!(
+            doc.dirty,
+            "crop saved, rotation undone -> differs from checkpoint"
+        );
         assert!(doc.has_edits());
 
         assert!(doc.redo());
@@ -1243,7 +1268,10 @@ mod tests {
         doc.flip_view_h();
         assert!(!doc.dirty);
         assert!(!doc.has_unsaved_edits());
-        assert!(doc.has_edits(), "view transforms still participate in copy/save output");
+        assert!(
+            doc.has_edits(),
+            "view transforms still participate in copy/save output"
+        );
     }
 
     #[test]
@@ -1299,7 +1327,10 @@ mod tests {
         assert_eq!(style.callout_radius, 28.0);
         assert_eq!(CALLOUT_SIZE_PRESETS, [20.0, 28.0, 38.0]);
         // Text size lives in its own 20..=72 range, independent of the stroke width (4px default).
-        assert_eq!((FONT_SIZE_MIN, FONT_SIZE_MAX, FONT_SIZE_STEP), (20.0, 72.0, 4.0));
+        assert_eq!(
+            (FONT_SIZE_MIN, FONT_SIZE_MAX, FONT_SIZE_STEP),
+            (20.0, 72.0, 4.0)
+        );
         assert_eq!(style.stroke_width, 4.0);
         // Stepper grid: 20, 24, 28 … 72 — out-of-range values clamp onto the grid ends.
         assert_eq!(snap_font_size(24.0), 24.0);
@@ -1331,7 +1362,11 @@ mod tests {
         assert_eq!(callout_number_of(&doc, second), 2);
         assert_eq!(callout_number_of(&doc, third), 3);
         assert_eq!(doc.next_callout_number(), 4);
-        assert_eq!(doc.selected_id, Some(third), "a fresh badge is the selection");
+        assert_eq!(
+            doc.selected_id,
+            Some(third),
+            "a fresh badge is the selection"
+        );
 
         // Undo removes #3 and the sequence rolls back: the next badge is #3 again.
         assert!(doc.undo());
@@ -1373,22 +1408,49 @@ mod tests {
 
         // Hit: the whole disc and its ring, plus pointer tolerance; outside is a miss.
         assert!(item.hit_test(PointF { x: 100.0, y: 100.0 }, 6.0));
-        assert!(item.hit_test(PointF { x: 128.0, y: 100.0 }, 6.0), "inside the disc edge");
-        assert!(item.hit_test(PointF { x: 100.0, y: 131.0 }, 6.0), "on the white ring");
-        assert!(item.hit_test(PointF { x: 100.0, y: 134.0 }, 8.0), "within the pointer tolerance");
-        assert!(!item.hit_test(PointF { x: 100.0, y: 140.0 }, 8.0), "outside disc + ring + tol");
+        assert!(
+            item.hit_test(PointF { x: 128.0, y: 100.0 }, 6.0),
+            "inside the disc edge"
+        );
+        assert!(
+            item.hit_test(PointF { x: 100.0, y: 131.0 }, 6.0),
+            "on the white ring"
+        );
+        assert!(
+            item.hit_test(PointF { x: 100.0, y: 134.0 }, 8.0),
+            "within the pointer tolerance"
+        );
+        assert!(
+            !item.hit_test(PointF { x: 100.0, y: 140.0 }, 8.0),
+            "outside disc + ring + tol"
+        );
         assert!(!item.hit_test(PointF { x: 60.0, y: 100.0 }, 6.0));
         // Corner of the square bounding box is outside the circle -> not a hit.
         assert!(!item.hit_test(PointF { x: 127.0, y: 127.0 }, 4.0));
 
         // Hit-testing through the document finds the top-most badge.
         let second = doc.add_callout(PointF { x: 140.0, y: 100.0 }, 28.0, 0x38BDF8);
-        assert_eq!(doc.hit_test_item(PointF { x: 125.0, y: 100.0 }, 6.0), Some(second));
-        assert_eq!(doc.hit_test_item(PointF { x: 100.0, y: 100.0 }, 6.0), Some(id));
+        assert_eq!(
+            doc.hit_test_item(PointF { x: 125.0, y: 100.0 }, 6.0),
+            Some(second)
+        );
+        assert_eq!(
+            doc.hit_test_item(PointF { x: 100.0, y: 100.0 }, 6.0),
+            Some(id)
+        );
 
         // Translate moves the center (and therefore the box).
-        doc.items.iter_mut().find(|i| i.id == id).unwrap().translate(10.0, -5.0);
-        let moved = doc.items.iter().find(|i| i.id == id).unwrap().bounding_box();
+        doc.items
+            .iter_mut()
+            .find(|i| i.id == id)
+            .unwrap()
+            .translate(10.0, -5.0);
+        let moved = doc
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .unwrap()
+            .bounding_box();
         assert!((moved.x - (bb.x + 10.0)).abs() < 1e-4);
         assert!((moved.y - (bb.y - 5.0)).abs() < 1e-4);
 
@@ -1405,18 +1467,33 @@ mod tests {
         let c = PointF { x: 110.0, y: 95.0 };
         item.apply_handle_drag(
             HandleKind::BottomRight,
-            PointF { x: c.x + 51.36, y: c.y + 51.36 },
+            PointF {
+                x: c.x + 51.36,
+                y: c.y + 51.36,
+            },
         );
         match &item.kind {
             AnnotationKind::Callout { radius, .. } => assert!((*radius - 48.0).abs() < 1e-3),
             _ => unreachable!(),
         }
-        item.apply_handle_drag(HandleKind::TopLeft, PointF { x: c.x - 1.0, y: c.y - 1.0 });
+        item.apply_handle_drag(
+            HandleKind::TopLeft,
+            PointF {
+                x: c.x - 1.0,
+                y: c.y - 1.0,
+            },
+        );
         match &item.kind {
             AnnotationKind::Callout { radius, .. } => assert_eq!(*radius, CALLOUT_RADIUS_MIN),
             _ => unreachable!(),
         }
-        item.apply_handle_drag(HandleKind::TopRight, PointF { x: c.x + 9999.0, y: c.y });
+        item.apply_handle_drag(
+            HandleKind::TopRight,
+            PointF {
+                x: c.x + 9999.0,
+                y: c.y,
+            },
+        );
         match &item.kind {
             AnnotationKind::Callout { radius, .. } => assert_eq!(*radius, CALLOUT_RADIUS_MAX),
             _ => unreachable!(),
@@ -1460,7 +1537,10 @@ mod tests {
         ));
         assert!(matches!(
             &doc.items.iter().find(|i| i.id == box_id).unwrap().kind,
-            AnnotationKind::RectBox { color_rgb: 0xF43F5E, .. }
+            AnnotationKind::RectBox {
+                color_rgb: 0xF43F5E,
+                ..
+            }
         ));
         // Same color again is a no-op (no junk undo entry).
         let undo_before = doc.undo_stack.len();
@@ -1471,7 +1551,11 @@ mod tests {
         assert!(doc.apply_callout_radius_to_selected(38.0));
         assert!(matches!(
             &doc.items.iter().find(|i| i.id == badge).unwrap().kind,
-            AnnotationKind::Callout { radius: 38.0, color_rgb: 0x38BDF8, .. }
+            AnnotationKind::Callout {
+                radius: 38.0,
+                color_rgb: 0x38BDF8,
+                ..
+            }
         ));
         // Clamped to the supported radius range.
         assert!(doc.apply_callout_radius_to_selected(1.0));
@@ -1490,12 +1574,20 @@ mod tests {
         assert!(doc.undo());
         assert!(matches!(
             &doc.items.iter().find(|i| i.id == badge).unwrap().kind,
-            AnnotationKind::Callout { radius: 28.0, color_rgb: 0x38BDF8, .. }
+            AnnotationKind::Callout {
+                radius: 28.0,
+                color_rgb: 0x38BDF8,
+                ..
+            }
         ));
         assert!(doc.undo());
         assert!(matches!(
             &doc.items.iter().find(|i| i.id == badge).unwrap().kind,
-            AnnotationKind::Callout { radius: 28.0, color_rgb: 0xF43F5E, .. }
+            AnnotationKind::Callout {
+                radius: 28.0,
+                color_rgb: 0xF43F5E,
+                ..
+            }
         ));
     }
 
@@ -1521,31 +1613,58 @@ mod tests {
         assert_eq!(doc.undo_stack.len(), undo_before);
         assert!(matches!(
             &doc.items[0].kind,
-            AnnotationKind::Text { font_size: 72.0, color_rgb: 0xF43F5E, bg_rgb: None, .. }
+            AnnotationKind::Text {
+                font_size: 72.0,
+                color_rgb: 0xF43F5E,
+                bg_rgb: None,
+                ..
+            }
         ));
         // Clamped to the supported floor.
         assert!(doc.apply_font_size_to_selected(1.0));
         assert!(!doc.apply_font_size_to_selected(19.0));
-        assert!(matches!(&doc.items[0].kind, AnnotationKind::Text { font_size: 20.0, .. }));
+        assert!(matches!(
+            &doc.items[0].kind,
+            AnnotationKind::Text {
+                font_size: 20.0,
+                ..
+            }
+        ));
 
         // Stroke width chips are a no-op on a text selection: no clobber, no undo entry.
         let undo_before = doc.undo_stack.len();
         assert!(!doc.apply_stroke_width_to_selected(8.0, 28.0));
         assert_eq!(doc.undo_stack.len(), undo_before);
-        assert!(matches!(&doc.items[0].kind, AnnotationKind::Text { font_size: 20.0, .. }));
+        assert!(matches!(
+            &doc.items[0].kind,
+            AnnotationKind::Text {
+                font_size: 20.0,
+                ..
+            }
+        ));
 
         // Recoloring text keeps its font size and background untouched.
         assert!(doc.apply_color_to_selected(0x10B981));
         assert!(doc.apply_text_bg_to_selected(Some(0x111827)));
         assert!(matches!(
             &doc.items[0].kind,
-            AnnotationKind::Text { font_size: 20.0, color_rgb: 0x10B981, bg_rgb: Some(0x111827), .. }
+            AnnotationKind::Text {
+                font_size: 20.0,
+                color_rgb: 0x10B981,
+                bg_rgb: Some(0x111827),
+                ..
+            }
         ));
         // Changing the background keeps color + font size too.
         assert!(doc.apply_text_bg_to_selected(None));
         assert!(matches!(
             &doc.items[0].kind,
-            AnnotationKind::Text { font_size: 20.0, color_rgb: 0x10B981, bg_rgb: None, .. }
+            AnnotationKind::Text {
+                font_size: 20.0,
+                color_rgb: 0x10B981,
+                bg_rgb: None,
+                ..
+            }
         ));
 
         // Undo walks back: bg, bg, color, then the font size steps.
@@ -1554,10 +1673,21 @@ mod tests {
         assert!(doc.undo());
         assert!(matches!(
             &doc.items[0].kind,
-            AnnotationKind::Text { font_size: 20.0, color_rgb: 0xF43F5E, bg_rgb: None, .. }
+            AnnotationKind::Text {
+                font_size: 20.0,
+                color_rgb: 0xF43F5E,
+                bg_rgb: None,
+                ..
+            }
         ));
         assert!(doc.undo());
-        assert!(matches!(&doc.items[0].kind, AnnotationKind::Text { font_size: 72.0, .. }));
+        assert!(matches!(
+            &doc.items[0].kind,
+            AnnotationKind::Text {
+                font_size: 72.0,
+                ..
+            }
+        ));
 
         // A box selection still follows the width chips, and the stepper ignores it.
         let box_id = doc.add_item(sample_box());
@@ -1565,7 +1695,10 @@ mod tests {
         assert!(doc.apply_stroke_width_to_selected(8.0, 28.0));
         assert!(matches!(
             &doc.items[1].kind,
-            AnnotationKind::RectBox { stroke_width: 8.0, .. }
+            AnnotationKind::RectBox {
+                stroke_width: 8.0,
+                ..
+            }
         ));
         assert!(!doc.apply_font_size_to_selected(40.0));
     }

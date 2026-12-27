@@ -25,20 +25,19 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, STGMEDIUM,
-    TYMED_HGLOBAL,
+    CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Ole::{
     IDropTarget, IDropTarget_Impl, OleInitialize, OleUninitialize, RegisterDragDrop,
     ReleaseStgMedium, RevokeDragDrop, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
-use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
-    MDT_EFFECTIVE_DPI, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
@@ -46,26 +45,25 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, FileOpenDialog, FileSaveDialog, IFileOpenDialog,
-    IFileSaveDialog, ShellExecuteW, HDROP, SIGDN_FILESYSPATH,
+    DragAcceptFiles, DragFinish, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog,
+    ShellExecuteW, HDROP, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, GetWindowPlacement, WINDOWPLACEMENT,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
-    PostMessageW,
-    PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS,
-    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
-    GWL_STYLE,
-    IDC_ARROW, IDC_CROSS, IDC_SIZEWE, MSG, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXFRAME, SM_CYFRAME, SWP_FRAMECHANGED,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SIZE_MAXIMIZED, SIZE_RESTORED, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_ACCEPTFILES, WS_EX_NOREDIRECTIONBITMAP,
-    WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    GetMessageW, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed,
+    KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
+    GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS,
+    IDC_SIZEWE, MSG, NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SIZE_RESTORED, SM_CXFRAME,
+    SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WINDOWPLACEMENT, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_ACCEPTFILES, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE,
+    WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::app::compare::{self, CompareMode, CompareSpec};
@@ -77,6 +75,8 @@ use crate::app::eyedropper;
 use crate::app::folder_nav::{self, FolderNav, SortMode, SortSpec};
 use crate::app::preload::{PreloadCache, MAX_SINGLE_BYTES};
 use crate::app::single_instance;
+use crate::app::update_flow::{self, UpdateEvent, UpdateJob};
+use crate::app::workers::TaskScheduler;
 use crate::decode::exif::{self, ImageExif};
 use crate::decode::thumbs;
 use crate::decode::{self, DecodeError, DecodedAsset, DecodedFrame, StaticRasterRisk};
@@ -88,6 +88,7 @@ use crate::io::clipboard::{self, ClipboardError, ClipboardImage, CLIPBOARD_IMAGE
 use crate::io::export;
 use crate::io::print::{self, PrintOutcome};
 use crate::io::recycle;
+use crate::io::stitch::{self, StitchBackground, StitchDirection, StitchOptions, StitchSource};
 use crate::render::annotations::text_pad;
 use crate::render::device::{DeviceLossKind, Renderer, ViewTransform};
 use crate::render::glass::{scale_glass_rects_css, GlassRect};
@@ -105,12 +106,14 @@ const WM_APP_UPDATE_EVENT: u32 = WM_APP + 7;
 const WM_APP_GRACEFUL_SHUTDOWN: u32 = WM_APP + 8;
 /// Posted by the OLE drop target: WPARAM(1) = files hover the window, WPARAM(0) = hover ended.
 const WM_APP_DRAG_OVER: u32 = WM_APP + 9;
-/// Posted by the OLE drop target on drop: LPARAM = boxed `PathBuf` of the first dropped file.
-const WM_APP_DROP_PATH: u32 = WM_APP + 10;
 /// P2-1: a filmstrip thumbnail finished decoding on a worker thread (see `thumb_rx`).
 const WM_APP_THUMBS_DONE: u32 = WM_APP + 11;
 /// P3-3: picture B of the dual-image compare finished decoding on a worker thread.
 const WM_APP_COMPARE_DONE: u32 = WM_APP + 12;
+/// Multi-file drop: LPARAM = boxed `Vec<PathBuf>` for the new multi-image stitch flow.
+const WM_APP_DROP_PATHS: u32 = WM_APP + 14;
+/// Background stitch composition finished (see `stitch_rx`).
+const WM_APP_STITCH_DONE: u32 = WM_APP + 15;
 
 const ANIM_TIMER_ID: usize = 1001;
 const SVG_DEBOUNCE_TIMER_ID: usize = 1002;
@@ -270,6 +273,14 @@ struct ThumbResultMsg {
     uri: Option<String>,
 }
 
+/// A folder scan tagged with the request that issued it. Older scans may finish after a
+/// newer navigation and must never overwrite the active folder list.
+struct FolderScanResult {
+    seq: u64,
+    path: PathBuf,
+    nav: FolderNav,
+}
+
 /// OLE drop target for file drags.
 ///
 /// WebView2 runs in visual (composition) hosting here, so it never receives OS drag
@@ -295,12 +306,13 @@ fn data_object_has_files(data: &IDataObject) -> bool {
     unsafe { data.QueryGetData(&hdrop_format()).is_ok() }
 }
 
-fn extract_dropped_path(data: &IDataObject) -> Option<PathBuf> {
+fn extract_dropped_paths(data: &IDataObject) -> Vec<PathBuf> {
     unsafe {
-        let mut medium: STGMEDIUM = data.GetData(&hdrop_format()).ok()?;
+        let Ok(mut medium) = data.GetData(&hdrop_format()) else {
+            return Vec::new();
+        };
         let hdrop = HDROP(medium.u.hGlobal.0);
-        // P1-1: dynamic-length buffer (no 1024-char cap) shared with WM_DROPFILES / CF_HDROP.
-        let out = clipboard::hdrop_paths(hdrop).into_iter().next();
+        let out = clipboard::hdrop_paths(hdrop);
         ReleaseStgMedium(&mut medium);
         out
     }
@@ -355,12 +367,13 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
             let _ = PostMessageW(self.hwnd, WM_APP_DRAG_OVER, WPARAM(0), LPARAM(0));
         }
         if let Some(obj) = pdataobj {
-            if let Some(path) = extract_dropped_path(obj) {
-                let raw = Box::into_raw(Box::new(path));
+            let paths = extract_dropped_paths(obj);
+            if !paths.is_empty() {
+                let raw = Box::into_raw(Box::new(paths));
                 unsafe {
                     let _ = PostMessageW(
                         self.hwnd,
-                        WM_APP_DROP_PATH,
+                        WM_APP_DROP_PATHS,
                         WPARAM(0),
                         LPARAM(raw as isize),
                     );
@@ -375,12 +388,26 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
 enum CanvasDrag {
     None,
     Pan,
-    DrawNew { start: PointF },
-    MoveItem { id: u64, last: PointF },
-    DragHandle { id: u64, handle: HandleKind },
-    CropMove { last: PointF },
-    CropResize { corner: u8 },
-    CropNew { start: PointF },
+    DrawNew {
+        start: PointF,
+    },
+    MoveItem {
+        id: u64,
+        last: PointF,
+    },
+    DragHandle {
+        id: u64,
+        handle: HandleKind,
+    },
+    CropMove {
+        last: PointF,
+    },
+    CropResize {
+        corner: u8,
+    },
+    CropNew {
+        start: PointF,
+    },
     /// P3-3: dragging the split-wipe divider handle (View mode compare).
     CompareSplit,
 }
@@ -573,19 +600,6 @@ struct CompareResultMsg {
     result: Result<DecodedAsset, String>,
 }
 
-enum UpdateEvent {
-    CheckDone {
-        silent: bool,
-        result: Result<UpdateManifest, String>,
-    },
-    Progress {
-        pct: u32,
-        text: String,
-    },
-    ReadyToInstall(PathBuf),
-    Failed(String),
-}
-
 struct AppState {
     hwnd: HWND,
     startup_instant: Instant,
@@ -640,11 +654,15 @@ struct AppState {
     preload_rx: Receiver<PreloadResultMsg>,
     svg_tx: Sender<SvgRerasterMsg>,
     svg_rx: Receiver<SvgRerasterMsg>,
-    folder_tx: Sender<FolderNav>,
-    folder_rx: Receiver<FolderNav>,
+    folder_tx: Sender<FolderScanResult>,
+    folder_rx: Receiver<FolderScanResult>,
+    /// Monotonic folder-scan request id; only the latest scan may replace `folder_nav`.
+    folder_scan_seq: u64,
     external_rx: Receiver<Option<PathBuf>>,
     update_tx: Sender<UpdateEvent>,
     update_rx: Receiver<UpdateEvent>,
+    /// The update job currently in flight, if any. Used to discard stale completion events.
+    update_job: Option<UpdateJob>,
     available_update: Option<UpdateManifest>,
     update_busy: bool,
     pinned: bool,
@@ -708,6 +726,38 @@ struct AppState {
     compare_seq: u64,
     compare_tx: Sender<CompareResultMsg>,
     compare_rx: Receiver<CompareResultMsg>,
+    /// Fixed-size, bounded background lanes. Decode lanes replace queued work when full;
+    /// the I/O lane serialises updater network work and folder scans.
+    decode_scheduler: TaskScheduler,
+    preload_scheduler: TaskScheduler,
+    thumb_scheduler: TaskScheduler,
+    svg_scheduler: TaskScheduler,
+    compare_scheduler: TaskScheduler,
+    stitch_scheduler: TaskScheduler,
+    io_scheduler: TaskScheduler,
+    /// Multi-image stitch dialog state (None = closed).
+    stitch: Option<StitchState>,
+    stitch_seq: u64,
+    stitch_tx: Sender<StitchResultMsg>,
+    stitch_rx: Receiver<StitchResultMsg>,
+}
+
+struct StitchState {
+    sources: Vec<StitchSourceEntry>,
+    options: StitchOptions,
+}
+
+struct StitchSourceEntry {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    /// Already-decoded clipboard frame, used when `path` is empty.
+    frame: Option<Arc<DecodedFrame>>,
+}
+
+struct StitchResultMsg {
+    seq: u64,
+    result: Result<DecodedFrame, String>,
 }
 
 impl AppState {
@@ -721,7 +771,9 @@ impl AppState {
 
     fn current_frame(&self) -> Option<&DecodedFrame> {
         let asset = self.current_asset.as_ref()?;
-        let idx = self.current_frame_idx.min(asset.frames.len().saturating_sub(1));
+        let idx = self
+            .current_frame_idx
+            .min(asset.frames.len().saturating_sub(1));
         asset.frames.get(idx)
     }
 
@@ -737,17 +789,32 @@ impl AppState {
                 self.arm_renderer_retry();
                 return;
             }
-            let frame_clone = self.current_frame().cloned();
-            let loss = {
-                let renderer = self.renderer.as_mut().expect("renderer checked above");
-                renderer.render(
+            let loss = match (&mut self.renderer, &self.current_asset) {
+                (Some(renderer), Some(asset)) => {
+                    let idx = self
+                        .current_frame_idx
+                        .min(asset.frames.len().saturating_sub(1));
+                    renderer.render(
+                        &mut self.view,
+                        &self.doc,
+                        self.mode,
+                        self.draft_item.as_ref(),
+                        self.crop_draft,
+                        asset.frames.get(idx),
+                    )
+                }
+                (Some(renderer), None) => renderer.render(
                     &mut self.view,
                     &self.doc,
                     self.mode,
                     self.draft_item.as_ref(),
                     self.crop_draft,
-                    frame_clone.as_ref(),
-                )
+                    None,
+                ),
+                (None, _) => {
+                    self.arm_renderer_retry();
+                    return;
+                }
             };
             match loss {
                 None => {
@@ -829,8 +896,8 @@ impl AppState {
         let dpi_scale = self.webview.borrow().dpi_scale();
         let _ = renderer.set_glass_dpi_scale(dpi_scale);
         let _ = renderer.set_glass_rects(&self.glass_rects_phys);
-        if let Some(frame) = self.current_frame().cloned() {
-            if let Err(err) = renderer.upload_frame(&frame) {
+        if let Some(frame) = self.current_frame() {
+            if let Err(err) = renderer.upload_frame(frame) {
                 eprintln!("[GlassView] re-uploading the current image failed: {err}");
             }
         }
@@ -840,7 +907,10 @@ impl AppState {
             if let Err(err) = renderer.upload_compare_frame(c.asset_b.primary_frame()) {
                 eprintln!("[GlassView] re-uploading compare picture B failed: {err}");
             }
-            renderer.set_compare(Some(CompareSpec { mode: c.mode, split: c.split }));
+            renderer.set_compare(Some(CompareSpec {
+                mode: c.mode,
+                split: c.split,
+            }));
         }
         let backend = renderer.backend();
         let visual = renderer.webview_visual.clone();
@@ -869,7 +939,12 @@ impl AppState {
         if !self.renderer_retry_armed {
             self.renderer_retry_armed = true;
             unsafe {
-                let _ = SetTimer(self.hwnd, RENDER_RETRY_TIMER_ID, RENDER_RETRY_INTERVAL_MS, None);
+                let _ = SetTimer(
+                    self.hwnd,
+                    RENDER_RETRY_TIMER_ID,
+                    RENDER_RETRY_INTERVAL_MS,
+                    None,
+                );
             }
         }
     }
@@ -886,9 +961,9 @@ impl AppState {
     fn guard_dirty_or_run(&mut self, nav: PendingNav) {
         if self.doc.dirty {
             self.pending_nav = Some(nav);
-            self.webview
-                .borrow_mut()
-                .exec_script("if(window.__glassview_show_unsaved)window.__glassview_show_unsaved(true);");
+            self.webview.borrow_mut().exec_script(
+                "if(window.__glassview_show_unsaved)window.__glassview_show_unsaved(true);",
+            );
         } else {
             self.execute_nav(nav);
         }
@@ -905,6 +980,7 @@ impl AppState {
                 scan_folder: scan,
                 folder_index,
             } => {
+                self.close_stitch();
                 if let Some(index) = folder_index {
                     let from = self.folder_nav.index as isize;
                     let to = index as isize;
@@ -926,6 +1002,7 @@ impl AppState {
                     self.nav_direction = delta.signum();
                 }
                 if let Some(p) = self.folder_nav.step(delta) {
+                    self.close_stitch();
                     self.doc.reset();
                     self.mode = EditorMode::View;
                     self.crop_draft = None;
@@ -967,6 +1044,7 @@ impl AppState {
             }
             PendingNav::PasteClipboard(img) => {
                 let ClipboardImage { asset, source_path } = *img;
+                self.close_stitch();
                 if let Some(path) = source_path {
                     // Files copied in Explorer (CF_HDROP) open exactly like a dropped file.
                     self.doc.reset();
@@ -1031,6 +1109,9 @@ impl AppState {
         if self.update_busy {
             return;
         }
+        if self.update_job.is_some() {
+            return;
+        }
         let url = self.config.update_manifest_url.clone();
         if !updater::manifest::is_https_url(&url) {
             if !silent {
@@ -1042,24 +1123,15 @@ impl AppState {
             self.push_ui_state(Some("正在检查更新..."));
         }
         let tx = self.update_tx.clone();
-        let hwnd_raw = self.hwnd.0 as isize;
-        std::thread::spawn(move || {
-            let result = updater::winhttp::fetch_text(&url, 6000)
-                .and_then(|raw| UpdateManifest::parse_json(&raw))
-                .and_then(|manifest| {
-                    manifest.validate(updater::windows_build_number())?;
-                    Ok(manifest)
-                });
-            let _ = tx.send(UpdateEvent::CheckDone { silent, result });
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut _),
-                    WM_APP_UPDATE_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        });
+        self.update_job = Some(UpdateJob::Check);
+        update_flow::spawn_check(
+            &self.io_scheduler,
+            tx,
+            self.hwnd,
+            WM_APP_UPDATE_EVENT,
+            url,
+            silent,
+        );
     }
 
     fn trigger_install_update(&mut self) {
@@ -1089,138 +1161,61 @@ impl AppState {
             return;
         }
         self.update_busy = true;
+        self.update_job = Some(UpdateJob::Install);
         self.push_update_ui(true, 2, "正在连接更新服务器...", None, true);
 
         let tx = self.update_tx.clone();
-        let hwnd_raw = self.hwnd.0 as isize;
-        std::thread::spawn(move || {
-            let notify = || unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut _),
-                    WM_APP_UPDATE_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            };
-
-            let dst = std::env::temp_dir()
-                .join("GlassViewUpdate")
-                .join(format!("GlassViewSetup-{}-x64.exe", manifest.version));
-
-            let mut last_err = String::from("无可用下载地址");
-            let mut downloaded = false;
-            for (idx, url) in manifest.all_download_urls().iter().enumerate() {
-                if idx > 0 {
-                    let _ = tx.send(UpdateEvent::Progress {
-                        pct: 5,
-                        text: format!("主源失败，正在切换镜像源 #{idx}..."),
-                    });
-                    notify();
-                }
-                let mut last_pct = 0u32;
-                let tx_p = tx.clone();
-                let res = updater::winhttp::download_file(url, &dst, |done, total| {
-                    let denom = if total > 0 { total } else { manifest.size_bytes };
-                    let pct = if denom > 0 {
-                        ((done * 90) / denom).min(90) as u32
-                    } else {
-                        50
-                    };
-                    if pct >= last_pct + 3 || pct == 90 {
-                        last_pct = pct;
-                        let _ = tx_p.send(UpdateEvent::Progress {
-                            pct,
-                            text: format!(
-                                "正在下载更新包 {:.1} MB...",
-                                done as f64 / (1024.0 * 1024.0)
-                            ),
-                        });
-                        notify();
-                    }
-                });
-                match res {
-                    Ok(_) => {
-                        downloaded = true;
-                        break;
-                    }
-                    Err(e) => last_err = e,
-                }
-            }
-
-            if !downloaded {
-                let _ = std::fs::remove_file(&dst);
-                let _ = tx.send(UpdateEvent::Failed(format!("下载失败: {last_err}")));
-                notify();
-                return;
-            }
-
-            let _ = tx.send(UpdateEvent::Progress {
-                pct: 94,
-                text: "正在通过 BCrypt 校验 SHA-256 完整性...".to_string(),
-            });
-            notify();
-
-            let actual_size = std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
-            if actual_size != manifest.size_bytes {
-                let _ = std::fs::remove_file(&dst);
-                let _ = tx.send(UpdateEvent::Failed(format!(
-                    "安装包大小不匹配（期望 {} 字节，实际 {} 字节，已删除下载文件）",
-                    manifest.size_bytes, actual_size
-                )));
-                notify();
-                return;
-            }
-
-            match updater::verify::sha256_file(&dst) {
-                Ok(actual) if actual == manifest.sha256 => {
-                    let _ = tx.send(UpdateEvent::Progress {
-                        pct: 100,
-                        text: "校验通过，即将静默覆盖重启...".to_string(),
-                    });
-                    let _ = tx.send(UpdateEvent::ReadyToInstall(dst));
-                }
-                Ok(actual) => {
-                    let _ = std::fs::remove_file(&dst);
-                    let _ = tx.send(UpdateEvent::Failed(format!(
-                        "SHA-256 校验不匹配（已删除受损安装包，期望 {}... 实际 {}...）",
-                        &manifest.sha256.chars().take(8).collect::<String>(),
-                        &actual.chars().take(8).collect::<String>()
-                    )));
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_file(&dst);
-                    let _ = tx.send(UpdateEvent::Failed(format!("哈希校验失败: {e}")));
-                }
-            }
-            notify();
-        });
+        update_flow::spawn_install(
+            &self.io_scheduler,
+            tx,
+            self.hwnd,
+            WM_APP_UPDATE_EVENT,
+            manifest,
+        );
     }
 
     fn process_update_event(&mut self, ev: UpdateEvent) {
         match ev {
-            UpdateEvent::CheckDone { silent, result } => match result {
-                Ok(manifest) => {
-                    if is_newer_version(APP_VERSION, &manifest.version) {
-                        self.available_update = Some(manifest);
-                        self.push_update_ui(false, 0, "", None, !silent);
-                    } else if !silent {
-                        self.push_ui_state(Some(&format!("当前已是最新版本 (v{APP_VERSION})")));
+            UpdateEvent::CheckDone { silent, result } => {
+                if self.update_job != Some(UpdateJob::Check) {
+                    return;
+                }
+                self.update_job = None;
+                match result {
+                    Ok(manifest) => {
+                        if is_newer_version(APP_VERSION, &manifest.version) {
+                            self.available_update = Some(manifest);
+                            self.push_update_ui(false, 0, "", None, !silent);
+                        } else if !silent {
+                            self.push_ui_state(Some(&format!("当前已是最新版本 (v{APP_VERSION})")));
+                        }
+                    }
+                    Err(e) => {
+                        if !silent {
+                            self.push_ui_state(Some(&format!("检查更新失败: {e}")));
+                        }
                     }
                 }
-                Err(e) => {
-                    if !silent {
-                        self.push_ui_state(Some(&format!("检查更新失败: {e}")));
-                    }
-                }
-            },
+            }
             UpdateEvent::Progress { pct, text } => {
+                if self.update_job != Some(UpdateJob::Install) {
+                    return;
+                }
                 self.push_update_ui(true, pct, &text, None, false);
             }
             UpdateEvent::ReadyToInstall(installer_path) => {
+                if self.update_job != Some(UpdateJob::Install) {
+                    return;
+                }
+                self.update_job = None;
                 self.update_busy = false;
                 self.guard_dirty_or_run(PendingNav::ApplyUpdate(installer_path));
             }
             UpdateEvent::Failed(msg) => {
+                if self.update_job != Some(UpdateJob::Install) {
+                    return;
+                }
+                self.update_job = None;
                 self.update_busy = false;
                 self.push_update_ui(false, 0, "", Some(&msg), false);
             }
@@ -1256,7 +1251,9 @@ impl AppState {
         if let Some(fast) = self.preload.get(&path) {
             eprintln!(
                 "[GlassView] preload cache hit: {}",
-                path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                path.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
             );
             let mut fast = fast;
             fast.decode_ms = 0;
@@ -1282,7 +1279,7 @@ impl AppState {
         let hwnd_raw = self.hwnd.0 as isize;
         let path_clone = path.clone();
 
-        std::thread::spawn(move || {
+        self.decode_scheduler.submit(move || {
             let result = decode::decode_image(&path_clone);
             let _ = tx.send(DecodeResultMsg {
                 gen_id,
@@ -1325,7 +1322,12 @@ impl AppState {
     fn begin_load_hint(&mut self, seq: u64) {
         self.load_hint.begin(seq, self.now_ms());
         unsafe {
-            let _ = SetTimer(self.hwnd, LOAD_HINT_TIMER_ID, LOAD_HINT_DELAY_MS as u32, None);
+            let _ = SetTimer(
+                self.hwnd,
+                LOAD_HINT_TIMER_ID,
+                LOAD_HINT_DELAY_MS as u32,
+                None,
+            );
         }
     }
 
@@ -1472,7 +1474,8 @@ impl AppState {
     }
 
     fn eyedropper_script(&self, payload: &str) {
-        let script = format!("if(window.__glassview_eyedropper)window.__glassview_eyedropper({payload});");
+        let script =
+            format!("if(window.__glassview_eyedropper)window.__glassview_eyedropper({payload});");
         self.webview.borrow_mut().exec_script(&script);
     }
 
@@ -1599,8 +1602,7 @@ impl AppState {
                 let _ = ShowWindow(self.hwnd, SW_RESTORE);
             }
             // Borderless: drop the resize frame and the min / max boxes while fullscreen.
-            let full_style =
-                saved.style & !(WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0);
+            let full_style = saved.style & !(WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0);
             let _ = SetWindowLongPtrW(self.hwnd, GWL_STYLE, full_style as isize);
             let mon = mi.rcMonitor;
             let _ = SetWindowPos(
@@ -1828,7 +1830,12 @@ impl AppState {
     fn arm_slideshow_timer(&self) {
         if self.slideshow.is_running() {
             unsafe {
-                let _ = SetTimer(self.hwnd, SLIDESHOW_TIMER_ID, self.slideshow.interval_ms, None);
+                let _ = SetTimer(
+                    self.hwnd,
+                    SLIDESHOW_TIMER_ID,
+                    self.slideshow.interval_ms,
+                    None,
+                );
             }
         }
     }
@@ -1871,15 +1878,18 @@ impl AppState {
         self.push_ui_state(Some(&format!("幻灯片间隔已设为 {} 秒", snapped / 1000)));
     }
 
-    fn spawn_folder_scan(&self, path: PathBuf) {
+    fn spawn_folder_scan(&mut self, path: PathBuf) {
+        self.folder_scan_seq = self.folder_scan_seq.wrapping_add(1);
+        let seq = self.folder_scan_seq;
         let ftx = self.folder_tx.clone();
         let hwnd_raw = self.hwnd.0 as isize;
         // P3-2: the scan itself applies the persisted sort key, so the folder list is
         // already in the right order when it lands (and the current file stays selected).
         let sort = self.sort_spec();
-        std::thread::spawn(move || {
-            let nav = FolderNav::scan_for_with(&path, sort);
-            let _ = ftx.send(nav);
+        let scan_path = path.clone();
+        self.io_scheduler.submit(move || {
+            let nav = FolderNav::scan_for_with(&scan_path, sort);
+            let _ = ftx.send(FolderScanResult { seq, path, nav });
             unsafe {
                 let _ = PostMessageW(
                     HWND(hwnd_raw as *mut _),
@@ -1915,23 +1925,47 @@ impl AppState {
             "[GlassView] preload plan (dir {}): {}",
             self.nav_direction,
             jobs.iter()
-                .map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+                .map(|p| p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default())
                 .collect::<Vec<_>>()
                 .join(", ")
         );
         let epoch = self.preload.epoch();
         let tx = self.preload_tx.clone();
         let hwnd_raw = self.hwnd.0 as isize;
-        std::thread::spawn(move || {
-            for p in jobs {
-                let asset = decode::decode_image(&p)
-                    .ok()
-                    .filter(|a| a.approx_bytes() <= MAX_SINGLE_BYTES);
-                let _ = tx.send(PreloadResultMsg {
-                    epoch,
-                    path: p,
-                    asset,
-                });
+        let cancel_jobs = jobs.clone();
+        let cancel_tx = tx.clone();
+        self.preload_scheduler.submit_with_cancel(
+            move || {
+                for p in jobs {
+                    let asset = decode::decode_image(&p)
+                        .ok()
+                        .filter(|a| a.approx_bytes() <= MAX_SINGLE_BYTES);
+                    let _ = tx.send(PreloadResultMsg {
+                        epoch,
+                        path: p,
+                        asset,
+                    });
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_PRELOAD_DONE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            },
+            move || {
+                for p in cancel_jobs {
+                    let _ = cancel_tx.send(PreloadResultMsg {
+                        epoch,
+                        path: p,
+                        asset: None,
+                    });
+                }
                 unsafe {
                     let _ = PostMessageW(
                         HWND(hwnd_raw as *mut _),
@@ -1940,8 +1974,8 @@ impl AppState {
                         LPARAM(0),
                     );
                 }
-            }
-        });
+            },
+        );
     }
 
     /// P3-2: inserts into the bounded LRU (never evicting the open picture; oversize
@@ -2033,7 +2067,10 @@ impl AppState {
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rc);
         }
-        (((rc.right - rc.left).max(1)) as f32, ((rc.bottom - rc.top).max(1)) as f32)
+        (
+            ((rc.right - rc.left).max(1)) as f32,
+            ((rc.bottom - rc.top).max(1)) as f32,
+        )
     }
 
     fn compare_active(&self) -> bool {
@@ -2054,10 +2091,10 @@ impl AppState {
 
     /// Pushes the compare layout + divider onto the renderer.
     fn apply_compare_to_renderer(&mut self) {
-        let spec = self
-            .compare
-            .as_ref()
-            .map(|c| CompareSpec { mode: c.mode, split: c.split });
+        let spec = self.compare.as_ref().map(|c| CompareSpec {
+            mode: c.mode,
+            split: c.split,
+        });
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_compare(spec);
         }
@@ -2160,7 +2197,7 @@ impl AppState {
         let hwnd_raw = self.hwnd.0 as isize;
         let path_for_thread = path.clone();
         let name_for_thread = name.clone();
-        std::thread::spawn(move || {
+        self.compare_scheduler.submit(move || {
             let result = decode::decode_image(&path_for_thread).map_err(|e| e.to_string());
             let _ = tx.send(CompareResultMsg {
                 seq,
@@ -2405,7 +2442,11 @@ impl AppState {
             "{}|{}|{}|{}",
             dir,
             self.config.sort_mode.as_str(),
-            if self.config.sort_ascending { "asc" } else { "desc" },
+            if self.config.sort_ascending {
+                "asc"
+            } else {
+                "desc"
+            },
             self.order_epoch
         )
     }
@@ -2467,9 +2508,7 @@ impl AppState {
     /// the panel, so pressing `I` twice closes it again.
     fn push_info_to_ui(&mut self) {
         let json = self.info_json();
-        let script = format!(
-            "if(window.__glassview_info)window.__glassview_info({json});"
-        );
+        let script = format!("if(window.__glassview_info)window.__glassview_info({json});");
         self.webview.borrow_mut().exec_script(&script);
     }
 
@@ -2512,27 +2551,51 @@ impl AppState {
         }
         let tx = self.thumb_tx.clone();
         let hwnd_raw = self.hwnd.0 as isize;
-        std::thread::spawn(move || {
-            for (index, path) in jobs {
-                let uri = thumbs::render_thumb_png(&path, thumbs::THUMB_MAX_SIDE)
-                    .ok()
-                    .map(|png| format!("data:image/png;base64,{}", thumbs::base64_encode(&png)));
-                let _ = tx.send(ThumbResultMsg {
-                    token: token.clone(),
-                    index,
-                    path,
-                    uri,
-                });
-                unsafe {
-                    let _ = PostMessageW(
-                        HWND(hwnd_raw as *mut _),
-                        WM_APP_THUMBS_DONE,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
-            }
-        });
+        for (index, path) in jobs {
+            let tx = tx.clone();
+            let cancel_tx = tx.clone();
+            let token = token.clone();
+            let cancel_path = path.clone();
+            self.thumb_scheduler.submit_with_cancel(
+                move || {
+                    let uri = thumbs::render_thumb_png(&path, thumbs::THUMB_MAX_SIDE)
+                        .ok()
+                        .map(|png| {
+                            format!("data:image/png;base64,{}", thumbs::base64_encode(&png))
+                        });
+                    let _ = tx.send(ThumbResultMsg {
+                        token,
+                        index,
+                        path,
+                        uri,
+                    });
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_THUMBS_DONE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                },
+                move || {
+                    let _ = cancel_tx.send(ThumbResultMsg {
+                        token: String::new(),
+                        index: 0,
+                        path: cancel_path,
+                        uri: None,
+                    });
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_THUMBS_DONE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                },
+            );
+        }
     }
 
     /// P2-1: drains finished thumbnails and hands them to the strip in one script call.
@@ -2651,7 +2714,9 @@ impl AppState {
         self.preload.invalidate(&path);
         eprintln!(
             "[GlassView] preload invalidated (recycle): {}",
-            path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+            path.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
         );
         self.thumb_cache.remove(&path);
         self.thumb_order.retain(|p| p != &path);
@@ -2691,6 +2756,7 @@ impl AppState {
 
     /// P2-1: back to the welcome card once the last image of a folder is gone.
     fn show_welcome(&mut self) {
+        self.close_stitch();
         self.stop_anim_timer();
         // Invalidate any decode still in flight so it cannot reopen a picture behind the
         // welcome card.
@@ -2725,6 +2791,315 @@ impl AppState {
         self.render_now();
     }
 
+    // -----------------------------------------------------------------------------------
+    // v0.3.0: original-size multi-image stitch
+    // -----------------------------------------------------------------------------------
+
+    fn stitch_descriptor(&self, entry: &StitchSourceEntry) -> String {
+        format!(
+            "{{\"path\":\"{}\",\"name\":\"{}\",\"width\":{},\"height\":{}}}",
+            escape_js_string(&entry.path.to_string_lossy()),
+            escape_js_string(
+                &entry
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            ),
+            entry.width,
+            entry.height
+        )
+    }
+
+    fn push_stitch_ui(&mut self, message: Option<&str>) {
+        let Some(state) = self.stitch.as_ref() else {
+            return;
+        };
+        let sources = state
+            .sources
+            .iter()
+            .map(|entry| self.stitch_descriptor(entry))
+            .collect::<Vec<_>>()
+            .join(",");
+        let specs: Vec<StitchSource> = state
+            .sources
+            .iter()
+            .map(|entry| StitchSource {
+                width: entry.width,
+                height: entry.height,
+            })
+            .collect();
+        let (out_w, out_h, error) = match stitch::layout(&specs, state.options.direction) {
+            Ok(layout) => (layout.width, layout.height, String::new()),
+            Err(err) => (0, 0, err),
+        };
+        let toast = message
+            .map(|m| format!("\"{}\"", escape_js_string(m)))
+            .unwrap_or_else(|| "null".to_string());
+        let script = format!(
+            "if(window.__glassview_stitch_update)window.__glassview_stitch_update({{sources:[{}],direction:\"{}\",background:\"{}\",output_width:{},output_height:{},error:\"{}\",toast:{}}});",
+            sources,
+            state.options.direction.as_str(),
+            state.options.background.as_str(),
+            out_w,
+            out_h,
+            escape_js_string(&error),
+            toast
+        );
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    fn open_stitch_with_paths(&mut self, paths: Vec<PathBuf>, message: Option<&str>) {
+        let mut entries = Vec::new();
+        for path in paths {
+            if !path.is_file() {
+                continue;
+            }
+            match decode::decode_image(&path) {
+                Ok(asset) => entries.push(StitchSourceEntry {
+                    path,
+                    width: asset.width,
+                    height: asset.height,
+                    frame: None,
+                }),
+                Err(err) => {
+                    self.push_ui_state(Some(&format!(
+                        "跳过无法解码的图片 {}: {err}",
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    )));
+                }
+            }
+            if entries.len() >= stitch::MAX_STITCH_IMAGES {
+                break;
+            }
+        }
+        if entries.is_empty() {
+            self.push_ui_state(Some("未找到可拼接的图片"));
+            return;
+        }
+        self.stitch = Some(StitchState {
+            sources: entries,
+            options: StitchOptions::default(),
+        });
+        self.push_stitch_ui(message);
+    }
+
+    fn append_stitch_paths(&mut self, paths: Vec<PathBuf>) {
+        let Some(state) = self.stitch.as_mut() else {
+            return;
+        };
+        let mut skipped = 0usize;
+        for path in paths {
+            if !path.is_file() {
+                continue;
+            }
+            if state.sources.len() >= stitch::MAX_STITCH_IMAGES {
+                skipped += 1;
+                continue;
+            }
+            match decode::decode_image(&path) {
+                Ok(asset) => state.sources.push(StitchSourceEntry {
+                    path,
+                    width: asset.width,
+                    height: asset.height,
+                    frame: None,
+                }),
+                Err(_) => skipped += 1,
+            }
+        }
+        let message = if skipped > 0 {
+            Some(format!("已追加图片，另有 {skipped} 张未加入"))
+        } else {
+            None
+        };
+        self.push_stitch_ui(message.as_deref());
+    }
+
+    fn close_stitch(&mut self) {
+        if self.stitch.take().is_some() {
+            self.stitch_seq = self.stitch_seq.wrapping_add(1);
+            self.webview.borrow_mut().exec_script(
+                "if(window.__glassview_stitch_close)window.__glassview_stitch_close();",
+            );
+        }
+    }
+
+    fn stitch_remove(&mut self, index: usize) {
+        let mut empty = false;
+        if let Some(state) = self.stitch.as_mut() {
+            if index < state.sources.len() {
+                state.sources.remove(index);
+            }
+            empty = state.sources.is_empty();
+        }
+        if empty {
+            self.close_stitch();
+            return;
+        }
+        self.push_stitch_ui(None);
+    }
+
+    fn stitch_move(&mut self, index: usize, delta: isize) {
+        let Some(state) = self.stitch.as_mut() else {
+            return;
+        };
+        let len = state.sources.len();
+        if len < 2 || index >= len {
+            return;
+        }
+        let target = (index as isize + delta).clamp(0, len as isize - 1) as usize;
+        if target != index {
+            state.sources.swap(index, target);
+        }
+        self.push_stitch_ui(None);
+    }
+
+    fn stitch_set_options(&mut self, direction: StitchDirection, background: StitchBackground) {
+        if let Some(state) = self.stitch.as_mut() {
+            state.options.direction = direction;
+            state.options.background = background;
+        }
+        self.push_stitch_ui(None);
+    }
+
+    fn stitch_confirm(&mut self) {
+        let Some(state) = self.stitch.as_ref() else {
+            return;
+        };
+        let paths: Vec<PathBuf> = state.sources.iter().map(|e| e.path.clone()).collect();
+        let options = state.options;
+        let inline_frames: Vec<Option<Arc<DecodedFrame>>> =
+            state.sources.iter().map(|e| e.frame.clone()).collect();
+        let specs: Vec<StitchSource> = state
+            .sources
+            .iter()
+            .map(|e| StitchSource {
+                width: e.width,
+                height: e.height,
+            })
+            .collect();
+        if let Err(err) = stitch::layout(&specs, options.direction) {
+            self.push_stitch_ui(Some(&err));
+            return;
+        }
+        self.stitch_seq = self.stitch_seq.wrapping_add(1);
+        let seq = self.stitch_seq;
+        let tx = self.stitch_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.push_stitch_ui(Some("正在生成拼接图片..."));
+        self.stitch_scheduler.submit(move || {
+            let result = if paths.iter().any(|p| p.as_os_str().is_empty()) {
+                stitch::stitch_sources(&paths, &inline_frames, options)
+            } else {
+                stitch::stitch_files(&paths, options)
+            };
+            let _ = tx.send(StitchResultMsg { seq, result });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_STITCH_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn apply_stitch_result(&mut self, msg: StitchResultMsg) {
+        if msg.seq != self.stitch_seq || self.stitch.is_none() {
+            return;
+        }
+        match msg.result {
+            Ok(frame) => {
+                self.stitch = None;
+                self.webview.borrow_mut().exec_script(
+                    "if(window.__glassview_stitch_close)window.__glassview_stitch_close();",
+                );
+                self.stop_anim_timer();
+                self.load_seq.bump();
+                self.cancel_load_hint();
+                self.clear_compare_state();
+                self.preload.clear();
+                self.stop_slideshow(false);
+                self.order_epoch = self.order_epoch.wrapping_add(1);
+                if self.current_asset.is_none() {
+                    self.fit_window_to_image(frame.width, frame.height);
+                }
+                if let Err(err) = self.upload_frame_recovering(&frame) {
+                    self.push_ui_state(Some(&format!("拼接结果上传失败: {err}")));
+                    return;
+                }
+                let asset = DecodedAsset {
+                    width: frame.width,
+                    height: frame.height,
+                    frames: vec![frame],
+                    format_label: "PNG".to_string(),
+                    decode_ms: 0,
+                    svg_tree: None,
+                    svg_raster_scale: 1.0,
+                };
+                self.view = ViewTransform::default();
+                self.doc.reset();
+                self.mode = EditorMode::Annotate;
+                self.crop_draft = None;
+                self.draft_item = None;
+                self.canvas_drag = CanvasDrag::None;
+                self.current_frame_idx = 0;
+                self.anim_playing = false;
+                self.current_path = None;
+                self.folder_nav = FolderNav::empty();
+                self.current_asset = Some(asset);
+                self.render_now();
+                self.report_first_frame();
+                self.push_ui_state(Some("已生成拼接图片，可继续标注或另存为"));
+            }
+            Err(err) => {
+                self.push_stitch_ui(Some(&format!("拼接失败: {err}")));
+            }
+        }
+    }
+
+    fn adopt_saved_untitled(&mut self, dst: &Path, saved_frame: &DecodedFrame) {
+        self.current_path = Some(dst.to_path_buf());
+        if let Some(asset) = self.current_asset.as_mut() {
+            asset.width = saved_frame.width;
+            asset.height = saved_frame.height;
+            asset.frames = vec![saved_frame.clone()];
+            asset.format_label = format_label_for_path(dst);
+            asset.svg_tree = None;
+            asset.svg_raster_scale = 1.0;
+        }
+        self.folder_nav = FolderNav::empty();
+        self.spawn_folder_scan(dst.to_path_buf());
+    }
+
+    fn handle_dropped_paths(&mut self, paths: Vec<PathBuf>) {
+        let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+        if files.is_empty() {
+            return;
+        }
+        if self.stitch.is_some() {
+            self.append_stitch_paths(files);
+            return;
+        }
+        if files.len() > 1 {
+            if self.doc.dirty {
+                self.push_ui_state(Some("当前图片有未保存修改，请先保存或放弃后再拼接"));
+                return;
+            }
+            self.open_stitch_with_paths(files, Some("已将拖入的图片加入拼接"));
+            return;
+        }
+        let path = files.into_iter().next().unwrap();
+        self.guard_dirty_or_run(PendingNav::OpenPath {
+            path,
+            scan_folder: true,
+            folder_index: None,
+        });
+    }
+
     fn stop_anim_timer(&self) {
         unsafe {
             let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
@@ -2738,7 +3113,9 @@ impl AppState {
         }
         if let Some(asset) = &self.current_asset {
             if asset.is_animated() {
-                let delay = asset.frames[self.current_frame_idx].delay_ms.clamp(16, 5000);
+                let delay = asset.frames[self.current_frame_idx]
+                    .delay_ms
+                    .clamp(16, 5000);
                 unsafe {
                     let _ = SetTimer(self.hwnd, ANIM_TIMER_ID, delay, None);
                 }
@@ -2778,7 +3155,7 @@ impl AppState {
         }
     }
 
-    fn maybe_spawn_svg_reraster(&self) {
+    fn maybe_spawn_svg_reraster(&mut self) {
         let Some(asset) = &self.current_asset else {
             return;
         };
@@ -2793,7 +3170,7 @@ impl AppState {
         let gen_id = self.load_seq.current();
         let tx = self.svg_tx.clone();
         let hwnd_raw = self.hwnd.0 as isize;
-        std::thread::spawn(move || {
+        self.svg_scheduler.submit(move || {
             if let Ok(frame) = decode::svg::rasterize_svg_tree(&tree, desired_scale) {
                 let _ = tx.send(SvgRerasterMsg {
                     gen_id,
@@ -2876,7 +3253,10 @@ impl AppState {
             println!(
                 "[GlassView Bench] First frame presented in {} ms (decode: {} ms)",
                 elapsed,
-                self.current_asset.as_ref().map(|i| i.decode_ms).unwrap_or(0)
+                self.current_asset
+                    .as_ref()
+                    .map(|i| i.decode_ms)
+                    .unwrap_or(0)
             );
         }
         if !self.webview_mounted {
@@ -2945,11 +3325,60 @@ impl AppState {
     /// An empty / non-image clipboard only raises a light toast and leaves the current
     /// picture untouched; a real image goes through the unsaved-changes guard first.
     fn paste_from_clipboard(&mut self) {
+        if self.stitch.is_some() {
+            self.paste_stitch_from_clipboard();
+            return;
+        }
         match clipboard::paste_image_from_clipboard(self.hwnd) {
             Ok(img) => self.guard_dirty_or_run(PendingNav::PasteClipboard(Box::new(img))),
             Err(ClipboardError::Empty) => self.push_ui_state(Some("剪贴板中没有图片")),
             Err(ClipboardError::Failed(e)) => self.push_ui_state(Some(&format!("粘贴失败: {e}"))),
         }
+    }
+
+    fn paste_stitch_from_clipboard(&mut self) {
+        let Ok(sources) = clipboard::paste_stitch_sources_from_clipboard(self.hwnd) else {
+            self.push_stitch_ui(Some("剪贴板中没有可加入的图片"));
+            return;
+        };
+        let mut skipped = 0usize;
+        for source in sources {
+            let Some(state) = self.stitch.as_mut() else {
+                return;
+            };
+            if state.sources.len() >= stitch::MAX_STITCH_IMAGES {
+                skipped += 1;
+                continue;
+            }
+            match source {
+                clipboard::ClipboardStitchSource::Path(path) => {
+                    if let Ok(asset) = decode::decode_image(&path) {
+                        state.sources.push(StitchSourceEntry {
+                            path,
+                            width: asset.width,
+                            height: asset.height,
+                            frame: None,
+                        });
+                    } else {
+                        skipped += 1;
+                    }
+                }
+                clipboard::ClipboardStitchSource::Frame(frame) => {
+                    state.sources.push(StitchSourceEntry {
+                        path: PathBuf::new(),
+                        width: frame.width,
+                        height: frame.height,
+                        frame: Some(Arc::new(frame)),
+                    });
+                }
+            }
+        }
+        let message = if skipped > 0 {
+            Some(format!("已加入剪贴板图片，另有 {skipped} 项未加入"))
+        } else {
+            Some("已加入剪贴板图片".to_string())
+        };
+        self.push_stitch_ui(message.as_deref());
     }
 
     fn fit_window_to_image(&mut self, img_w: u32, img_h: u32) {
@@ -3250,7 +3679,11 @@ impl AppState {
             }
             // P3-3: in side-by-side compare the zoom anchors on the pane under the cursor
             // (split-wipe and the normal view anchor on the viewport centre).
-            let (cx, cy) = self.zoom_anchor_center((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32, ax);
+            let (cx, cy) = self.zoom_anchor_center(
+                (rc.right - rc.left) as f32,
+                (rc.bottom - rc.top) as f32,
+                ax,
+            );
             let ratio = new_zoom / old_zoom;
             self.view.pan_x = (ax - cx) - ((ax - cx) - self.view.pan_x) * ratio;
             self.view.pan_y = (ay - cy) - ((ay - cy) - self.view.pan_y) * ratio;
@@ -3514,6 +3947,9 @@ impl AppState {
             .and_then(|out| export::save_frame_atomic_with(&dst, &out, &opts).map(|()| out))
         {
             Ok(saved_frame) => {
+                if self.current_path.is_none() {
+                    self.adopt_saved_untitled(&dst, &saved_frame);
+                }
                 // Reload the saved image as the new clean base so further edits build cleanly on top
                 let overwritten = self.current_path.as_ref() == Some(&dst);
                 // P3-2: the bytes on disk just changed — any cached copy of this path (and
@@ -3522,7 +3958,9 @@ impl AppState {
                 self.preload.invalidate(&dst);
                 eprintln!(
                     "[GlassView] preload invalidated (save): {}",
-                    dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                    dst.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
                 );
                 if overwritten {
                     let w = saved_frame.width;
@@ -3569,17 +4007,6 @@ impl AppState {
                     // must not overwrite it.
                     let switched_from_multipage_tiff = multipage_tiff;
                     if switched_from_multipage_tiff {
-                        self.current_path = Some(dst.clone());
-                        if let Some(asset) = self.current_asset.as_mut() {
-                            asset.format_label = format_label_for_path(&dst);
-                        }
-                        self.folder_nav = FolderNav::empty();
-                        self.spawn_folder_scan(dst.clone());
-                    }
-                    // P1-1: an in-memory clipboard image has no backing file yet, so the Save
-                    // dialog WAS the Save-As path. Adopt the chosen file as its path: the next
-                    // Ctrl+S overwrites it directly instead of asking again.
-                    if self.current_path.is_none() {
                         self.current_path = Some(dst.clone());
                         if let Some(asset) = self.current_asset.as_mut() {
                             asset.format_label = format_label_for_path(&dst);
@@ -3783,7 +4210,11 @@ impl AppState {
                     };
                     let _ = SetWindowPos(self.hwnd, insert, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 }
-                self.push_ui_state(Some(if self.pinned { "已置顶窗口" } else { "已取消置顶" }));
+                self.push_ui_state(Some(if self.pinned {
+                    "已置顶窗口"
+                } else {
+                    "已取消置顶"
+                }));
             }
             UiAction::Minimize => unsafe {
                 let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
@@ -3796,7 +4227,8 @@ impl AppState {
                 } else {
                     unsafe {
                         let zoomed = IsZoomed(self.hwnd).as_bool();
-                        let _ = ShowWindow(self.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+                        let _ =
+                            ShowWindow(self.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
                     }
                 }
             }
@@ -3847,14 +4279,41 @@ impl AppState {
             UiAction::OpenFile => {
                 // P3-4 fix: native Open dialog = blocking modal — pause + flag the slideshow.
                 let hwnd = self.hwnd;
-                if let Some(path) = self.with_native_modal(|| open_file_dialog(hwnd)) {
-                    self.guard_dirty_or_run(PendingNav::OpenPath {
-                        path,
-                        scan_folder: true,
-                        folder_index: None,
-                    });
+                if let Some(paths) = self.with_native_modal(|| open_file_dialog_multi(hwnd)) {
+                    self.handle_dropped_paths(paths);
                 }
             }
+            UiAction::OpenStitch => {
+                let hwnd = self.hwnd;
+                if let Some(paths) = self.with_native_modal(|| open_file_dialog_multi(hwnd)) {
+                    if self.doc.dirty {
+                        self.push_ui_state(Some("当前图片有未保存修改，请先保存或放弃后再拼接"));
+                    } else {
+                        self.open_stitch_with_paths(paths, None);
+                    }
+                }
+            }
+            UiAction::StitchRemove(index) => self.stitch_remove(index),
+            UiAction::StitchMove { index, delta } => self.stitch_move(index, delta),
+            UiAction::StitchSetDirection(direction) => {
+                let background = self
+                    .stitch
+                    .as_ref()
+                    .map(|s| s.options.background)
+                    .unwrap_or_default();
+                self.stitch_set_options(direction, background);
+            }
+            UiAction::StitchSetBackground(background) => {
+                let direction = self
+                    .stitch
+                    .as_ref()
+                    .map(|s| s.options.direction)
+                    .unwrap_or_default();
+                self.stitch_set_options(direction, background);
+            }
+            UiAction::StitchConfirm => self.stitch_confirm(),
+            UiAction::StitchCancel => self.close_stitch(),
+            UiAction::StitchPaste => self.paste_stitch_from_clipboard(),
             UiAction::CopyImage => self.perform_copy(),
             UiAction::PasteImage => self.paste_from_clipboard(),
             UiAction::ToggleAnim => {
@@ -3894,8 +4353,10 @@ impl AppState {
                 self.style.mosaic_size = (w * 3.5).clamp(8.0, 32.0);
                 // P2-2: stroke width no longer touches the text font size — the two are
                 // independent properties and each applies only to the kinds that use it.
-                self.doc
-                    .apply_stroke_width_to_selected(self.style.stroke_width, self.style.mosaic_size);
+                self.doc.apply_stroke_width_to_selected(
+                    self.style.stroke_width,
+                    self.style.mosaic_size,
+                );
                 self.render_now();
                 self.push_ui_state(None);
             }
@@ -3938,7 +4399,8 @@ impl AppState {
                 let lo = CALLOUT_SIZE_PRESETS[0];
                 let hi = CALLOUT_SIZE_PRESETS[CALLOUT_SIZE_PRESETS.len() - 1];
                 self.style.callout_radius = radius.clamp(lo, hi);
-                self.doc.apply_callout_radius_to_selected(self.style.callout_radius);
+                self.doc
+                    .apply_callout_radius_to_selected(self.style.callout_radius);
                 self.render_now();
                 self.push_ui_state(None);
             }
@@ -4104,7 +4566,10 @@ impl AppState {
                 self.push_ui_state(Some("已保存自定义更新源地址"));
             }
             UiAction::OpenDefaultApps => {
-                open_external_uri(self.hwnd, "ms-settings:defaultapps?registeredAppUser=GlassView");
+                open_external_uri(
+                    self.hwnd,
+                    "ms-settings:defaultapps?registeredAppUser=GlassView",
+                );
                 self.push_ui_state(Some("已打开系统默认应用页，点击顶部「设为默认值」即可"));
             }
             // P2-1: filmstrip, info overlay, Recycle Bin & canvas context menu
@@ -4195,11 +4660,9 @@ impl AppState {
         };
         let iw = asset.width as f32;
         let ih = asset.height as f32;
-        let Some(pt) = self
-            .renderer
-            .as_ref()
-            .map(|renderer| renderer.screen_to_image(x as f32, y as f32, &self.view, &self.doc, self.mode))
-        else {
+        let Some(pt) = self.renderer.as_ref().map(|renderer| {
+            renderer.screen_to_image(x as f32, y as f32, &self.view, &self.doc, self.mode)
+        }) else {
             return;
         };
         let tol = (12.0 / self.view.zoom.max(0.1)).clamp(4.0, 48.0);
@@ -4211,7 +4674,12 @@ impl AppState {
                 if let Some(c) = self.compare.as_ref() {
                     if c.mode == CompareMode::Split {
                         let (vw, _) = self.canvas_size();
-                        if compare::split_hit(x as f32, vw, c.split, compare::SPLIT_HANDLE_HIT_RADIUS) {
+                        if compare::split_hit(
+                            x as f32,
+                            vw,
+                            c.split,
+                            compare::SPLIT_HANDLE_HIT_RADIUS,
+                        ) {
                             self.canvas_drag = CanvasDrag::CompareSplit;
                             unsafe {
                                 SetCapture(self.hwnd);
@@ -4264,10 +4732,9 @@ impl AppState {
                         },
                     ),
                 ];
-                if let Some((corner, _)) = corners
-                    .into_iter()
-                    .find(|(_, cp)| ((pt.x - cp.x).powi(2) + (pt.y - cp.y).powi(2)).sqrt() <= tol * 1.6)
-                {
+                if let Some((corner, _)) = corners.into_iter().find(|(_, cp)| {
+                    ((pt.x - cp.x).powi(2) + (pt.y - cp.y).powi(2)).sqrt() <= tol * 1.6
+                }) {
                     self.canvas_drag = CanvasDrag::CropResize { corner };
                 } else if c.contains(pt, 0.0) {
                     self.canvas_drag = CanvasDrag::CropMove { last: pt };
@@ -4389,11 +4856,9 @@ impl AppState {
         if matches!(drag, CanvasDrag::None) {
             return;
         }
-        let Some(pt) = self
-            .renderer
-            .as_ref()
-            .map(|renderer| renderer.screen_to_image(x as f32, y as f32, &self.view, &self.doc, self.mode))
-        else {
+        let Some(pt) = self.renderer.as_ref().map(|renderer| {
+            renderer.screen_to_image(x as f32, y as f32, &self.view, &self.doc, self.mode)
+        }) else {
             self.canvas_drag = CanvasDrag::None;
             return;
         };
@@ -4529,7 +4994,10 @@ impl AppState {
                 if let Some(c) = self.compare.as_mut() {
                     if (c.split - split).abs() > 1e-4 {
                         c.split = split;
-                        let spec = CompareSpec { mode: c.mode, split };
+                        let spec = CompareSpec {
+                            mode: c.mode,
+                            split,
+                        };
                         if let Some(renderer) = self.renderer.as_mut() {
                             renderer.set_compare(Some(spec));
                         }
@@ -4542,7 +5010,6 @@ impl AppState {
     }
 
     fn handle_canvas_mouseup(&mut self) {
-
         let drag = std::mem::replace(&mut self.canvas_drag, CanvasDrag::None);
         if matches!(drag, CanvasDrag::None) {
             return;
@@ -4553,8 +5020,9 @@ impl AppState {
         if let CanvasDrag::DrawNew { .. } = drag {
             if let Some(draft) = self.draft_item.take() {
                 let valid = match &draft.kind {
-                    AnnotationKind::RectBox { rect, .. }
-                    | AnnotationKind::Mosaic { rect, .. } => rect.w >= 4.0 && rect.h >= 4.0,
+                    AnnotationKind::RectBox { rect, .. } | AnnotationKind::Mosaic { rect, .. } => {
+                        rect.w >= 4.0 && rect.h >= 4.0
+                    }
                     AnnotationKind::Arrow { start, end, .. } => {
                         ((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt() >= 6.0
                     }
@@ -4657,10 +5125,11 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
     let startup_instant = Instant::now();
     let config = AppConfig::load();
 
-    if config.single_instance && !bench_mode {
-        if single_instance::try_forward_to_existing(initial_path.as_deref()) {
-            return Ok(());
-        }
+    if config.single_instance
+        && !bench_mode
+        && single_instance::try_forward_to_existing(initial_path.as_deref())
+    {
+        return Ok(());
     }
 
     unsafe {
@@ -4676,11 +5145,12 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
     let (decode_tx, decode_rx) = mpsc::channel::<DecodeResultMsg>();
     let (preload_tx, preload_rx) = mpsc::channel::<PreloadResultMsg>();
     let (svg_tx, svg_rx) = mpsc::channel::<SvgRerasterMsg>();
-    let (folder_tx, folder_rx) = mpsc::channel::<FolderNav>();
+    let (folder_tx, folder_rx) = mpsc::channel::<FolderScanResult>();
     let (external_tx, external_rx) = mpsc::channel::<Option<PathBuf>>();
     let (update_tx, update_rx) = mpsc::channel::<UpdateEvent>();
     let (thumb_tx, thumb_rx) = mpsc::channel::<ThumbResultMsg>();
     let (compare_tx, compare_rx) = mpsc::channel::<CompareResultMsg>();
+    let (stitch_tx, stitch_rx) = mpsc::channel::<StitchResultMsg>();
     // P3-1: the startup decode is stamped with the first load sequence number.
     let load_seq = LoadSeq::default();
 
@@ -4699,12 +5169,12 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         }));
     }
 
-    let hinstance = unsafe {
-        GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?
-    };
+    let hinstance =
+        unsafe { GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))? };
     let class_name = w!("GlassViewWindowClass");
 
-    let app_icon = unsafe { LoadIconW(hinstance, PCWSTR(1 as *const u16)).unwrap_or_default() };
+    let app_icon =
+        unsafe { LoadIconW(hinstance, PCWSTR(std::ptr::dangling::<u16>())).unwrap_or_default() };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
@@ -4763,7 +5233,12 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
     // P1-2: Win11 DWM system acrylic → Win10 legacy acrylic tint → semi-transparent solid.
     let _ = apply_window_backdrop(hwnd, light_theme);
 
-    let mut renderer = Renderer::new(hwnd, light_theme, config.window_opacity, config.blur_radius as f32)?;
+    let mut renderer = Renderer::new(
+        hwnd,
+        light_theme,
+        config.window_opacity,
+        config.blur_radius as f32,
+    )?;
     renderer.bg_plate = config.bg_plate;
     // P3-1: the persisted pixel-grid toggle must be live from the very first frame (a
     // restart with pixel_grid=false must not draw the grid until something re-applies it).
@@ -4809,9 +5284,11 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         svg_rx,
         folder_tx,
         folder_rx,
+        folder_scan_seq: 0,
         external_rx,
         update_tx,
         update_rx,
+        update_job: None,
         available_update: None,
         update_busy: false,
         pinned: false,
@@ -4848,6 +5325,17 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         compare_seq: 0,
         compare_tx,
         compare_rx,
+        decode_scheduler: TaskScheduler::new(2, 4),
+        preload_scheduler: TaskScheduler::new(1, 2),
+        thumb_scheduler: TaskScheduler::new(2, 64),
+        svg_scheduler: TaskScheduler::new(1, 2),
+        compare_scheduler: TaskScheduler::new(1, 2),
+        stitch_scheduler: TaskScheduler::new(1, 2),
+        io_scheduler: TaskScheduler::new(1, 8),
+        stitch: None,
+        stitch_seq: 0,
+        stitch_tx,
+        stitch_rx,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -5049,7 +5537,9 @@ pub fn pick_backdrop(
         let applied = match candidate {
             BackdropStrategy::DwmSystemBackdrop => try_dwm(),
             BackdropStrategy::LegacyAcrylic => try_legacy(),
-            BackdropStrategy::SemiTransparentSolid => return BackdropStrategy::SemiTransparentSolid,
+            BackdropStrategy::SemiTransparentSolid => {
+                return BackdropStrategy::SemiTransparentSolid
+            }
         };
         if applied {
             return *candidate;
@@ -5344,6 +5834,42 @@ fn open_file_dialog(hwnd: HWND) -> Option<PathBuf> {
     }
 }
 
+fn open_file_dialog_multi(hwnd: HWND) -> Option<Vec<PathBuf>> {
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("所有支持的图片格式"),
+                pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.gif;*.svg;*.svgz;*.bmp;*.tif;*.tiff;*.ico;*.psd;*.tga;*.qoi;*.ppm;*.heic;*.avif;*.dng;*.cr2;*.nef;*.arw"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("所有文件"),
+                pszSpec: w!("*.*"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        let options = dialog.GetOptions().ok()?;
+        let _ = dialog.SetOptions(options | windows::Win32::UI::Shell::FOS_ALLOWMULTISELECT);
+        dialog.Show(hwnd).ok()?;
+        let items = dialog.GetResults().ok()?;
+        let count = items.GetCount().ok()?;
+        let mut paths = Vec::new();
+        for index in 0..count {
+            let item = items.GetItemAt(index).ok()?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path_str = pwstr.to_string().ok()?;
+            windows::Win32::System::Com::CoTaskMemFree(Some(pwstr.0 as *const _));
+            paths.push(PathBuf::from(path_str));
+        }
+        if paths.is_empty() {
+            None
+        } else {
+            Some(paths)
+        }
+    }
+}
+
 fn save_file_dialog(hwnd: HWND, current: Option<&Path>) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileSaveDialog =
@@ -5413,7 +5939,12 @@ fn begin_native_window_drag(hwnd: HWND) {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let lp = (((pt.y as u16) as usize) << 16) | ((pt.x as u16) as usize);
-        SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(lp as isize));
+        SendMessageW(
+            hwnd,
+            WM_NCLBUTTONDOWN,
+            WPARAM(HTCAPTION as usize),
+            LPARAM(lp as isize),
+        );
     }
 }
 
@@ -5472,22 +6003,31 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_APP_FOLDER_SCANNED => {
-            while let Ok(nav) = state.folder_rx.try_recv() {
+            while let Ok(scan) = state.folder_rx.try_recv() {
+                // Only the newest scan may replace the folder list. A slow scan for a
+                // previously opened folder can finish after the user has already moved on.
+                if scan.seq != state.folder_scan_seq {
+                    continue;
+                }
                 // A scan that finishes after the user pasted a clipboard image must not
                 // resurrect the previous folder's prev/next navigation.
                 if state.current_path.is_none() {
                     continue;
                 }
+                // Defensive path check: even a matching sequence must belong to the
+                // directory of the picture currently on screen.
+                if state.current_path.as_ref().map(|p| p.parent()) != Some(scan.path.parent()) {
+                    continue;
+                }
                 // P3-2: the sorted list replaces the folder; cached pre-decodes and
                 // in-flight thumbnails from the previous order are dropped together.
-                state.adopt_folder_scan(nav);
+                state.adopt_folder_scan(scan.nav);
                 // P3-2: the scan cleared the cache (the order may have changed) — put the
                 // picture on screen back in, so stepping away and back still hits, then
                 // warm the new neighbours.
-                if let (Some(path), Some(asset)) = (
-                    state.current_path.clone(),
-                    state.current_asset.clone(),
-                ) {
+                if let (Some(path), Some(asset)) =
+                    (state.current_path.clone(), state.current_asset.clone())
+                {
                     state.insert_cache(path, asset);
                 }
                 state.push_ui_state(None);
@@ -5500,9 +6040,7 @@ unsafe extern "system" fn wnd_proc(
                 // P3-2: only a job that is still pending under the current cache epoch may
                 // be inserted — results that arrive after an invalidate (save / delete) or
                 // a clear (folder / sort change) are stale and dropped.
-                if state.preload.finish_pending(&msg.path)
-                    && msg.epoch == state.preload.epoch()
-                {
+                if state.preload.finish_pending(&msg.path) && msg.epoch == state.preload.epoch() {
                     if let Some(asset) = msg.asset {
                         state.insert_cache(msg.path, asset);
                     }
@@ -5539,6 +6077,12 @@ unsafe extern "system" fn wnd_proc(
             // P3-3: picture B of the compare finished decoding (stale sequences dropped).
             while let Ok(msg) = state.compare_rx.try_recv() {
                 state.apply_compare_result(msg);
+            }
+            LRESULT(0)
+        }
+        WM_APP_STITCH_DONE => {
+            while let Ok(msg) = state.stitch_rx.try_recv() {
+                state.apply_stitch_result(msg);
             }
             LRESULT(0)
         }
@@ -5602,17 +6146,11 @@ unsafe extern "system" fn wnd_proc(
             state.webview.borrow_mut().exec_script(&script);
             LRESULT(0)
         }
-        WM_APP_DROP_PATH => {
-            let raw = lparam.0 as *mut PathBuf;
+        WM_APP_DROP_PATHS => {
+            let raw = lparam.0 as *mut Vec<PathBuf>;
             if !raw.is_null() {
-                let path = *Box::from_raw(raw);
-                if path.is_file() {
-                    state.guard_dirty_or_run(PendingNav::OpenPath {
-                        path,
-                        scan_folder: true,
-                        folder_index: None,
-                    });
-                }
+                let paths = *Box::from_raw(raw);
+                state.handle_dropped_paths(paths);
             }
             LRESULT(0)
         }
@@ -5697,17 +6235,9 @@ unsafe extern "system" fn wnd_proc(
             let hdrop = HDROP(wparam.0 as *mut _);
             // P1-1: buffer sized from DragQueryFileW's own length query — the old fixed
             // [u16; 1024] stack buffer truncated dropped paths past 1023 characters.
-            let path = clipboard::hdrop_paths(hdrop).into_iter().next();
+            let paths = clipboard::hdrop_paths(hdrop);
             DragFinish(hdrop);
-            if let Some(path) = path {
-                if path.is_file() {
-                    state.guard_dirty_or_run(PendingNav::OpenPath {
-                        path,
-                        scan_folder: true,
-                        folder_index: None,
-                    });
-                }
-            }
+            state.handle_dropped_paths(paths);
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -5730,10 +6260,13 @@ unsafe extern "system" fn wnd_proc(
             } else {
                 COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE
             };
-            state
-                .webview
-                .borrow()
-                .send_mouse_input(COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE, keys, 0, x, y);
+            state.webview.borrow().send_mouse_input(
+                COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE,
+                keys,
+                0,
+                x,
+                y,
+            );
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -5945,6 +6478,10 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
             if vk == VK_ESCAPE.0 {
+                if state.stitch.is_some() {
+                    state.close_stitch();
+                    return LRESULT(0);
+                }
                 // P2-1 + P2-5 + P3-1 + P3-2: Esc is layered. The View-mode colour eyedropper
                 // is disarmed first, then an open canvas context menu is closed, then any
                 // other dismissible popover (EXIF info, settings, update card, custom color
@@ -5993,7 +6530,9 @@ unsafe extern "system" fn wnd_proc(
                 }
                 match state.mode {
                     EditorMode::Crop => state.handle_ui_action(UiAction::CancelCrop),
-                    EditorMode::Annotate => state.handle_ui_action(UiAction::SetMode(EditorMode::View)),
+                    EditorMode::Annotate => {
+                        state.handle_ui_action(UiAction::SetMode(EditorMode::View))
+                    }
                     EditorMode::View => state.handle_ui_action(UiAction::Close),
                 }
             } else if vk == VK_F11.0 {
@@ -6106,7 +6645,12 @@ unsafe extern "system" fn wnd_proc(
                         let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
                         if !state.webview.borrow().is_point_in_ui(pt.x, pt.y) {
                             let (vw, _) = state.canvas_size();
-                            if compare::split_hit(pt.x as f32, vw, c.split, compare::SPLIT_HANDLE_HIT_RADIUS) {
+                            if compare::split_hit(
+                                pt.x as f32,
+                                vw,
+                                c.split,
+                                compare::SPLIT_HANDLE_HIT_RADIUS,
+                            ) {
                                 let cur = LoadCursorW(None, IDC_SIZEWE).unwrap_or_default();
                                 SetCursor(cur);
                                 return LRESULT(1);
@@ -6234,12 +6778,21 @@ mod tests {
         );
         // A 400×300 image at 200% would be 800×600 physical, below the 640×440 logical
         // minimum (1280×880 physical) — the minimum wins, exactly like at 96 DPI.
-        assert_eq!(fit_window_rect(400, 300, (0, 0, 2560, 1400), 192), (640, 260, 1280, 880));
+        assert_eq!(
+            fit_window_rect(400, 300, (0, 0, 2560, 1400), 192),
+            (640, 260, 1280, 880)
+        );
         // Tiny images keep the 640×440 logical minimum, scaled with the monitor DPI.
         assert_eq!(fit_window_rect(100, 100, work, 96), (640, 300, 640, 440));
-        assert_eq!(fit_window_rect(100, 100, (0, 0, 2560, 1400), 192), (640, 260, 1280, 880));
+        assert_eq!(
+            fit_window_rect(100, 100, (0, 0, 2560, 1400), 192),
+            (640, 260, 1280, 880)
+        );
         // A work area smaller than the minimum wins: 84% of the work area, never overflowing.
-        assert_eq!(fit_window_rect(100, 100, (0, 0, 500, 400), 96), (40, 32, 420, 336));
+        assert_eq!(
+            fit_window_rect(100, 100, (0, 0, 500, 400), 96),
+            (40, 32, 420, 336)
+        );
         // Oversized images are clamped to 84% of the work area with the aspect ratio kept.
         assert_eq!(fit_window_rect(8000, 6000, work, 96), (378, 83, 1164, 873));
         // Secondary monitor to the right of the primary: centred inside its own work area.
@@ -6249,7 +6802,13 @@ mod tests {
         );
         // Sweep: every result stays fully inside the work area and keeps a positive size.
         for dpi in [96u32, 120, 144, 192, 240] {
-            for (w, h) in [(1u32, 1u32), (640, 480), (1920, 1080), (3840, 2160), (12000, 400)] {
+            for (w, h) in [
+                (1u32, 1u32),
+                (640, 480),
+                (1920, 1080),
+                (3840, 2160),
+                (12000, 400),
+            ] {
                 let (x, y, ww, wh) = fit_window_rect(w, h, (100, 50, 2020, 1090), dpi);
                 assert!(
                     x >= 100 && y >= 50 && x + ww <= 2020 && y + wh <= 1090,
@@ -6288,7 +6847,10 @@ mod tests {
             backdrop_candidates(19045, None),
             vec![LegacyAcrylic, SemiTransparentSolid]
         );
-        assert_eq!(backdrop_candidates(0, None), vec![LegacyAcrylic, SemiTransparentSolid]);
+        assert_eq!(
+            backdrop_candidates(0, None),
+            vec![LegacyAcrylic, SemiTransparentSolid]
+        );
         // Windows 11 22H2 (22621) and newer: DWM system acrylic first, legacy + solid behind.
         assert!(supports_dwm_system_backdrop(22621));
         assert!(supports_dwm_system_backdrop(28000));
@@ -6310,7 +6872,10 @@ mod tests {
             vec![DwmSystemBackdrop, LegacyAcrylic, SemiTransparentSolid]
         );
         // Parsing.
-        assert_eq!(parse_backdrop_override(Some("dwm")), Some(BackdropOverride::Dwm));
+        assert_eq!(
+            parse_backdrop_override(Some("dwm")),
+            Some(BackdropOverride::Dwm)
+        );
         assert_eq!(
             parse_backdrop_override(Some(" Legacy ")),
             Some(BackdropOverride::LegacyAcrylic)
@@ -6319,7 +6884,10 @@ mod tests {
             parse_backdrop_override(Some("win10")),
             Some(BackdropOverride::LegacyAcrylic)
         );
-        assert_eq!(parse_backdrop_override(Some("SOLID")), Some(BackdropOverride::Solid));
+        assert_eq!(
+            parse_backdrop_override(Some("SOLID")),
+            Some(BackdropOverride::Solid)
+        );
         assert_eq!(parse_backdrop_override(Some("bogus")), None);
         assert_eq!(parse_backdrop_override(None), None);
     }
@@ -6332,10 +6900,14 @@ mod tests {
 
         // Win11: DWM succeeds → DWM; the legacy accent is never called.
         let mut legacy_calls = 0;
-        let s = pick_backdrop(&win11, || true, || {
-            legacy_calls += 1;
-            true
-        });
+        let s = pick_backdrop(
+            &win11,
+            || true,
+            || {
+                legacy_calls += 1;
+                true
+            },
+        );
         assert_eq!(s, DwmSystemBackdrop);
         assert_eq!(legacy_calls, 0);
 
@@ -6344,10 +6916,14 @@ mod tests {
 
         // Win10: DWM is never attempted; legacy acrylic wins when the accent call succeeds.
         let mut dwm_calls = 0;
-        let s = pick_backdrop(&win10, || {
-            dwm_calls += 1;
-            true
-        }, || true);
+        let s = pick_backdrop(
+            &win10,
+            || {
+                dwm_calls += 1;
+                true
+            },
+            || true,
+        );
         assert_eq!(s, LegacyAcrylic);
         assert_eq!(dwm_calls, 0);
 
@@ -6392,7 +6968,12 @@ mod tests {
         // Clipboard images have no path — Del is silently ignored.
         assert!(!can_recycle_current(EditorMode::View, false, false, false));
         // Annotate / Crop: Del deletes the selected annotation instead of the file.
-        assert!(!can_recycle_current(EditorMode::Annotate, true, false, false));
+        assert!(!can_recycle_current(
+            EditorMode::Annotate,
+            true,
+            false,
+            false
+        ));
         assert!(!can_recycle_current(EditorMode::Crop, true, false, false));
         // The IME text box owns the keystroke.
         assert!(!can_recycle_current(EditorMode::View, true, true, false));
@@ -6410,32 +6991,80 @@ mod tests {
         use EscapeTarget::*;
         // escape_target(menu, popover, eyedropper, compare, slideshow, fullscreen)
         // Nothing open → the mode shortcut (View closes the window, as before).
-        assert_eq!(escape_target(false, false, false, false, false, false), ModeShortcut);
+        assert_eq!(
+            escape_target(false, false, false, false, false, false),
+            ModeShortcut
+        );
         // EXIF info / settings / update card / color picker open → dismiss the popover only.
-        assert_eq!(escape_target(false, true, false, false, false, false), DismissPopover);
+        assert_eq!(
+            escape_target(false, true, false, false, false, false),
+            DismissPopover
+        );
         // Canvas context menu open → close the menu (it also reports popover_open, and the
         // context-menu branch still wins).
-        assert_eq!(escape_target(true, true, false, false, false, false), CloseContextMenu);
-        assert_eq!(escape_target(true, false, false, false, false, false), CloseContextMenu);
+        assert_eq!(
+            escape_target(true, true, false, false, false, false),
+            CloseContextMenu
+        );
+        assert_eq!(
+            escape_target(true, false, false, false, false, false),
+            CloseContextMenu
+        );
         // P3-1: the colour eyedropper is the first layer — Esc disarms it before the context
         // menu, any popover, the compare, the slideshow / fullscreen layers or the close shortcut.
-        assert_eq!(escape_target(false, false, true, false, false, false), ExitEyedropper);
-        assert_eq!(escape_target(false, true, true, false, false, false), ExitEyedropper);
-        assert_eq!(escape_target(true, false, true, false, false, false), ExitEyedropper);
-        assert_eq!(escape_target(true, true, true, true, true, true), ExitEyedropper);
+        assert_eq!(
+            escape_target(false, false, true, false, false, false),
+            ExitEyedropper
+        );
+        assert_eq!(
+            escape_target(false, true, true, false, false, false),
+            ExitEyedropper
+        );
+        assert_eq!(
+            escape_target(true, false, true, false, false, false),
+            ExitEyedropper
+        );
+        assert_eq!(
+            escape_target(true, true, true, true, true, true),
+            ExitEyedropper
+        );
         // P3-3: the dual-image compare is left before slideshow / fullscreen / the window
         // close shortcut, but after the context menu and any popover.
-        assert_eq!(escape_target(false, false, false, true, false, false), ExitCompare);
-        assert_eq!(escape_target(false, false, false, true, true, true), ExitCompare);
-        assert_eq!(escape_target(false, true, false, true, false, false), DismissPopover);
-        assert_eq!(escape_target(true, false, false, true, false, false), CloseContextMenu);
+        assert_eq!(
+            escape_target(false, false, false, true, false, false),
+            ExitCompare
+        );
+        assert_eq!(
+            escape_target(false, false, false, true, true, true),
+            ExitCompare
+        );
+        assert_eq!(
+            escape_target(false, true, false, true, false, false),
+            DismissPopover
+        );
+        assert_eq!(
+            escape_target(true, false, false, true, false, false),
+            CloseContextMenu
+        );
         // P3-2: a running slideshow stops before fullscreen is left and before the window
         // could ever close; a popover on top still closes first.
-        assert_eq!(escape_target(false, false, false, false, true, false), StopSlideshow);
-        assert_eq!(escape_target(false, false, false, false, true, true), StopSlideshow);
-        assert_eq!(escape_target(false, true, false, false, true, false), DismissPopover);
+        assert_eq!(
+            escape_target(false, false, false, false, true, false),
+            StopSlideshow
+        );
+        assert_eq!(
+            escape_target(false, false, false, false, true, true),
+            StopSlideshow
+        );
+        assert_eq!(
+            escape_target(false, true, false, false, true, false),
+            DismissPopover
+        );
         // P3-2: fullscreen alone → leave fullscreen, never close the window.
-        assert_eq!(escape_target(false, false, false, false, false, true), ExitFullscreen);
+        assert_eq!(
+            escape_target(false, false, false, false, false, true),
+            ExitFullscreen
+        );
         // Exhaustive: the only way to reach the mode shortcut is every flag false, i.e. the
         // eyedropper / a menu / a popover / compare / slideshow / fullscreen can never fall
         // through to Close.
@@ -6463,24 +7092,51 @@ mod tests {
     /// in fullscreen / maximized and rounded only on a restored window.
     #[test]
     fn fullscreen_snapshot_restores_rect_or_maximized_and_square_corners() {
-        let rect = WindowBox { left: 200, top: 120, right: 1160, bottom: 760 };
+        let rect = WindowBox {
+            left: 200,
+            top: 120,
+            right: 1160,
+            bottom: 760,
+        };
         assert_eq!(rect.width(), 960);
         assert_eq!(rect.height(), 640);
         // Restored window: restore plan is the exact saved rectangle.
-        let restored = FullscreenSaved { rect, maximized: false, style: 0x800A_0000 };
-        assert_eq!(fullscreen_restore_plan(&restored), RestorePlan::RestoreTo(rect));
+        let restored = FullscreenSaved {
+            rect,
+            maximized: false,
+            style: 0x800A_0000,
+        };
+        assert_eq!(
+            fullscreen_restore_plan(&restored),
+            RestorePlan::RestoreTo(rect)
+        );
         // Maximized window: restore plan re-maximizes (the OS recomputes the same rect).
-        let maximized = FullscreenSaved { rect, maximized: true, style: 0x800A_0000 };
+        let maximized = FullscreenSaved {
+            rect,
+            maximized: true,
+            style: 0x800A_0000,
+        };
         assert_eq!(fullscreen_restore_plan(&maximized), RestorePlan::Maximized);
         // WindowBox round-trips a RECT exactly (no DPI / inset drift on the way back).
-        let r = RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+        let r = RECT {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        };
         assert_eq!(WindowBox::from_rect(r), rect);
         // Corner preference: square while fullscreen, square while maximized, rounded when
         // restored and windowed.
         assert!(!corner_should_round(true, false), "fullscreen is square");
-        assert!(!corner_should_round(true, true), "fullscreen over maximized is square");
+        assert!(
+            !corner_should_round(true, true),
+            "fullscreen over maximized is square"
+        );
         assert!(!corner_should_round(false, true), "maximized is square");
-        assert!(corner_should_round(false, false), "restored window is rounded");
+        assert!(
+            corner_should_round(false, false),
+            "restored window is rounded"
+        );
     }
 
     /// P3-2: slideshow state machine — start / pause / resume / stop, Space toggling, and
@@ -6525,7 +7181,10 @@ mod tests {
         assert_eq!(s.on_tick(true), SlideshowTick::Idle);
         assert!(!s.pause());
         assert!(!s.resume());
-        assert!(!s.toggle_pause(), "toggle on a stopped slideshow stays unpaused");
+        assert!(
+            !s.toggle_pause(),
+            "toggle on a stopped slideshow stays unpaused"
+        );
         assert!(!s.active);
         // Restarting resets a paused slideshow to playing with the new interval.
         s.start(5000);
@@ -6552,26 +7211,98 @@ mod tests {
             compare_active: false,
         };
         assert!(slideshow_stage_clear(clear));
-        assert!(!slideshow_stage_clear(SlideshowStage { view_mode: false, ..clear }), "annotate / crop");
-        assert!(!slideshow_stage_clear(SlideshowStage { has_image: false, ..clear }), "welcome");
-        assert!(!slideshow_stage_clear(SlideshowStage { folder_count: 1, ..clear }), "single image");
-        assert!(!slideshow_stage_clear(SlideshowStage { folder_count: 0, ..clear }), "clipboard image");
-        assert!(!slideshow_stage_clear(SlideshowStage { popover_open: true, ..clear }), "popover open");
-        assert!(!slideshow_stage_clear(SlideshowStage { context_menu_open: true, ..clear }), "context menu");
-        assert!(!slideshow_stage_clear(SlideshowStage { ime_active: true, ..clear }), "IME box");
-        assert!(!slideshow_stage_clear(SlideshowStage { eyedropper: true, ..clear }), "eyedropper");
-        assert!(!slideshow_stage_clear(SlideshowStage { dirty: true, ..clear }), "unsaved edits");
-        assert!(!slideshow_stage_clear(SlideshowStage { modal_open: true, ..clear }), "modal dialog");
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                view_mode: false,
+                ..clear
+            }),
+            "annotate / crop"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                has_image: false,
+                ..clear
+            }),
+            "welcome"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                folder_count: 1,
+                ..clear
+            }),
+            "single image"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                folder_count: 0,
+                ..clear
+            }),
+            "clipboard image"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                popover_open: true,
+                ..clear
+            }),
+            "popover open"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                context_menu_open: true,
+                ..clear
+            }),
+            "context menu"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                ime_active: true,
+                ..clear
+            }),
+            "IME box"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                eyedropper: true,
+                ..clear
+            }),
+            "eyedropper"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                dirty: true,
+                ..clear
+            }),
+            "unsaved edits"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                modal_open: true,
+                ..clear
+            }),
+            "modal dialog"
+        );
         // P3-3: a fixed A/B compare never pages to another picture — the slideshow pauses.
-        assert!(!slideshow_stage_clear(SlideshowStage { compare_active: true, ..clear }), "compare active");
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                compare_active: true,
+                ..clear
+            }),
+            "compare active"
+        );
     }
 
     /// P3-4 fix: a borderless fullscreen window must never enter the native caption drag
     /// (it would be dragged off its monitor); a windowed window drags as before.
     #[test]
     fn fullscreen_never_starts_a_native_caption_drag() {
-        assert!(can_begin_native_window_drag(false), "windowed: drag moves the window");
-        assert!(!can_begin_native_window_drag(true), "fullscreen: never a native caption drag");
+        assert!(
+            can_begin_native_window_drag(false),
+            "windowed: drag moves the window"
+        );
+        assert!(
+            !can_begin_native_window_drag(true),
+            "fullscreen: never a native caption drag"
+        );
     }
 
     #[test]
@@ -6661,7 +7392,10 @@ mod tests {
         // The decode finishes → finish reports the pill was visible so the host hides it.
         assert!(hint.finish(2));
         assert!(!hint.is_visible());
-        assert!(!hint.finish(2), "second finish for the same load is a no-op");
+        assert!(
+            !hint.finish(2),
+            "second finish for the same load is a no-op"
+        );
         assert_eq!(hint.on_timer(2_600), HintTick::Idle);
 
         // Early wake-up (timer coalescing): re-arms for the remainder instead of showing early.
@@ -6691,9 +7425,19 @@ mod tests {
         hint.begin(6, 6_000);
         assert_eq!(hint.on_timer(6_120), HintTick::Show);
         assert!(hint.is_visible());
-        assert!(hint.cancel(), "the new request hides the previous load's visible pill");
-        assert!(!hint.finish(7), "a cached hit's finish has no pending hint to hide");
-        assert_eq!(hint.on_timer(6_200), HintTick::Idle, "the superseded timer can never re-show it");
+        assert!(
+            hint.cancel(),
+            "the new request hides the previous load's visible pill"
+        );
+        assert!(
+            !hint.finish(7),
+            "a cached hit's finish has no pending hint to hide"
+        );
+        assert_eq!(
+            hint.on_timer(6_200),
+            HintTick::Idle,
+            "the superseded timer can never re-show it"
+        );
         // A fresh worker decode then arms its own hint with its own delay.
         hint.begin(8, 6_300);
         assert_eq!(hint.on_timer(6_419), HintTick::ReArm(1));

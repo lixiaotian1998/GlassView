@@ -63,8 +63,8 @@ pub fn decode_svg(path: &Path, raw: &[u8]) -> Result<DecodedAsset, String> {
         opt.fontdb = font_db();
     }
 
-    let tree = usvg::Tree::from_data(&xml_bytes, &opt)
-        .map_err(|e| format!("SVG parse failed: {e}"))?;
+    let tree =
+        usvg::Tree::from_data(&xml_bytes, &opt).map_err(|e| format!("SVG parse failed: {e}"))?;
     let tree = Arc::new(tree);
 
     let size = tree.size();
@@ -98,7 +98,9 @@ pub fn decode_svg(path: &Path, raw: &[u8]) -> Result<DecodedAsset, String> {
 pub fn rasterize_svg_tree(tree: &usvg::Tree, scale: f32) -> Result<DecodedFrame, String> {
     let size = tree.size();
     let max_edge = 4096.0f32;
-    let clamped_scale = scale.min(max_edge / size.width().max(size.height()).max(1.0)).max(0.1);
+    let clamped_scale = scale
+        .min(max_edge / size.width().max(size.height()).max(1.0))
+        .max(0.1);
     let w = (size.width() * clamped_scale).round().max(1.0) as u32;
     let h = (size.height() * clamped_scale).round().max(1.0) as u32;
 
@@ -109,7 +111,7 @@ pub fn rasterize_svg_tree(tree: &usvg::Tree, scale: f32) -> Result<DecodedFrame,
 
     // tiny-skia Pixmap stores premultiplied RGBA8; swap R <-> B in place to premultiplied BGRA8 for Direct2D!
     let mut pixels = pixmap.take();
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
 

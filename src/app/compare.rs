@@ -117,8 +117,18 @@ pub fn split_clip_rects(viewport_w: f32, viewport_h: f32, split: f32) -> (RectF,
     let h = viewport_h.max(1.0);
     let dx = split_divider_x(w, split);
     (
-        RectF { x: 0.0, y: 0.0, w: dx, h },
-        RectF { x: dx, y: 0.0, w: (w - dx).max(0.0), h },
+        RectF {
+            x: 0.0,
+            y: 0.0,
+            w: dx,
+            h,
+        },
+        RectF {
+            x: dx,
+            y: 0.0,
+            w: (w - dx).max(0.0),
+            h,
+        },
     )
 }
 
@@ -128,11 +138,25 @@ pub fn split_clip_rects(viewport_w: f32, viewport_h: f32, split: f32) -> (RectF,
 pub fn side_by_side_panes(viewport_w: f32, viewport_h: f32, gutter: f32) -> (RectF, RectF) {
     let w = viewport_w.max(2.0);
     let h = viewport_h.max(1.0);
-    let g = if gutter.is_finite() { gutter.clamp(0.0, (w - 2.0).max(0.0)) } else { 0.0 };
+    let g = if gutter.is_finite() {
+        gutter.clamp(0.0, (w - 2.0).max(0.0))
+    } else {
+        0.0
+    };
     let pane_w = ((w - g) * 0.5).max(1.0);
     (
-        RectF { x: 0.0, y: 0.0, w: pane_w, h },
-        RectF { x: w - pane_w, y: 0.0, w: pane_w, h },
+        RectF {
+            x: 0.0,
+            y: 0.0,
+            w: pane_w,
+            h,
+        },
+        RectF {
+            x: w - pane_w,
+            y: 0.0,
+            w: pane_w,
+            h,
+        },
     )
 }
 
@@ -218,12 +242,21 @@ pub fn pane_matrix(pane: &RectF, size: (u32, u32), zoom: f32, pan_x: f32, pan_y:
 /// The screen point a zoom step is anchored around (`zoom_by` replaces the viewport
 /// centre with this): split-wipe → viewport centre; side-by-side → centre of the pane
 /// under the cursor, so the pixel under the wheel stays put in that pane.
-pub fn zoom_center(viewport_w: f32, viewport_h: f32, mode: CompareMode, pointer_x: f32) -> (f32, f32) {
+pub fn zoom_center(
+    viewport_w: f32,
+    viewport_h: f32,
+    mode: CompareMode,
+    pointer_x: f32,
+) -> (f32, f32) {
     match mode {
         CompareMode::Split => (viewport_w * 0.5, viewport_h * 0.5),
         CompareMode::SideBySide => {
             let (left, right) = side_by_side_panes(viewport_w, viewport_h, SIDE_BY_SIDE_GUTTER);
-            let pane = if pointer_x < viewport_w * 0.5 { left } else { right };
+            let pane = if pointer_x < viewport_w * 0.5 {
+                left
+            } else {
+                right
+            };
             (pane.x + pane.w * 0.5, pane.y + pane.h * 0.5)
         }
     }
@@ -241,7 +274,10 @@ pub fn next_compare_index(current_index: usize, folder_len: usize) -> Option<usi
 
 /// After swapping A and B: which folder index the new A (old B) has, if B came from the
 /// same folder listing. Pure helper for the window's swap bookkeeping.
-pub fn index_after_swap(files: &[std::path::PathBuf], new_a: Option<&std::path::Path>) -> Option<usize> {
+pub fn index_after_swap(
+    files: &[std::path::PathBuf],
+    new_a: Option<&std::path::Path>,
+) -> Option<usize> {
     let new_a = new_a?;
     files.iter().position(|p| p == new_a)
 }
@@ -279,7 +315,7 @@ mod tests {
         assert_eq!(split_divider_x(400.0, 0.5), 200.0);
         assert_eq!(split_divider_x(400.0, 0.25), 100.0);
         assert_eq!(split_divider_x(401.0, 0.5), 201.0); // 200.5 rounds to 201
-        // Even at the extreme fractions the divider keeps ≥1px on both sides.
+                                                        // Even at the extreme fractions the divider keeps ≥1px on both sides.
         assert_eq!(split_divider_x(400.0, 0.0), 16.0);
         assert_eq!(split_divider_x(400.0, 1.0), 384.0);
         assert_eq!(split_divider_x(2.0, 0.04), 1.0);
@@ -314,8 +350,24 @@ mod tests {
     #[test]
     fn split_clip_rects_butt_together_at_the_divider_without_gap_or_overlap() {
         let (left, right) = split_clip_rects(400.0, 600.0, 0.5);
-        assert_eq!(left, RectF { x: 0.0, y: 0.0, w: 200.0, h: 600.0 });
-        assert_eq!(right, RectF { x: 200.0, y: 0.0, w: 200.0, h: 600.0 });
+        assert_eq!(
+            left,
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 200.0,
+                h: 600.0
+            }
+        );
+        assert_eq!(
+            right,
+            RectF {
+                x: 200.0,
+                y: 0.0,
+                w: 200.0,
+                h: 600.0
+            }
+        );
         // Shared edge: left.right() == right.x, widths sum to the viewport, full height.
         assert_eq!(left.right(), right.x);
         assert_eq!(left.w + right.w, 400.0);
@@ -339,8 +391,24 @@ mod tests {
     #[test]
     fn side_by_side_panes_are_symmetric_and_leave_the_gutter_between_them() {
         let (left, right) = side_by_side_panes(900.0, 700.0, SIDE_BY_SIDE_GUTTER);
-        assert_eq!(left, RectF { x: 0.0, y: 0.0, w: 442.0, h: 700.0 });
-        assert_eq!(right, RectF { x: 458.0, y: 0.0, w: 442.0, h: 700.0 });
+        assert_eq!(
+            left,
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 442.0,
+                h: 700.0
+            }
+        );
+        assert_eq!(
+            right,
+            RectF {
+                x: 458.0,
+                y: 0.0,
+                w: 442.0,
+                h: 700.0
+            }
+        );
         // Equal width, same height, symmetric about the viewport centre, gutter between.
         assert_eq!(left.w, right.w);
         assert_eq!(left.h, right.h);
@@ -367,26 +435,57 @@ mod tests {
     #[test]
     fn compare_fit_zoom_fits_split_bounds_or_half_width_panes_without_upscaling() {
         // 800x600 pair in an 800x600 viewport: split fits at 1:1 (capped), side-by-side at 0.24.
-        assert_eq!(compare_fit_zoom(CompareMode::Split, 800.0, 600.0, (800, 600), (800, 600)), 1.0);
-        let side = compare_fit_zoom(CompareMode::SideBySide, 800.0, 600.0, (800, 600), (800, 600));
+        assert_eq!(
+            compare_fit_zoom(CompareMode::Split, 800.0, 600.0, (800, 600), (800, 600)),
+            1.0
+        );
+        let side = compare_fit_zoom(
+            CompareMode::SideBySide,
+            800.0,
+            600.0,
+            (800, 600),
+            (800, 600),
+        );
         assert!(close(side, 392.0 / 800.0), "side={side}");
         // A 1600x1200 pair in an 800x600 viewport: split halves it to 0.5.
-        assert_eq!(compare_fit_zoom(CompareMode::Split, 800.0, 600.0, (1600, 1200), (1600, 1200)), 0.5);
+        assert_eq!(
+            compare_fit_zoom(CompareMode::Split, 800.0, 600.0, (1600, 1200), (1600, 1200)),
+            0.5
+        );
         // Different sizes: the larger extent (union bounds) decides — 1200x600 vs 400x300 → 800/1200.
         let z = compare_fit_zoom(CompareMode::Split, 800.0, 600.0, (400, 300), (1200, 600));
         assert!(close(z, 800.0 / 1200.0), "z={z}");
         // Tiny pictures are never upscaled past 100% (same rule as the single-image fit).
-        assert_eq!(compare_fit_zoom(CompareMode::Split, 1920.0, 1080.0, (32, 32), (32, 32)), 1.0);
-        assert_eq!(compare_fit_zoom(CompareMode::SideBySide, 1920.0, 1080.0, (32, 32), (32, 32)), 1.0);
+        assert_eq!(
+            compare_fit_zoom(CompareMode::Split, 1920.0, 1080.0, (32, 32), (32, 32)),
+            1.0
+        );
+        assert_eq!(
+            compare_fit_zoom(CompareMode::SideBySide, 1920.0, 1080.0, (32, 32), (32, 32)),
+            1.0
+        );
         // Side-by-side is always ≤ split for the same pair (each picture gets half the width).
-        for (wa, ha, wb, hb) in [(800u32, 600u32, 800u32, 600u32), (1600, 900, 1200, 1600), (100, 2000, 3000, 100)] {
+        for (wa, ha, wb, hb) in [
+            (800u32, 600u32, 800u32, 600u32),
+            (1600, 900, 1200, 1600),
+            (100, 2000, 3000, 100),
+        ] {
             let split = compare_fit_zoom(CompareMode::Split, 900.0, 700.0, (wa, ha), (wb, hb));
             let side = compare_fit_zoom(CompareMode::SideBySide, 900.0, 700.0, (wa, ha), (wb, hb));
             assert!(side <= split + 1e-6);
             assert!(split <= 1.0 && side >= COMPARE_ZOOM_MIN);
         }
         // Absurdly large images clamp to the 5% minimum zoom instead of collapsing to zero.
-        assert_eq!(compare_fit_zoom(CompareMode::Split, 400.0, 600.0, (100_000, 100_000), (100_000, 100_000)), 0.05);
+        assert_eq!(
+            compare_fit_zoom(
+                CompareMode::Split,
+                400.0,
+                600.0,
+                (100_000, 100_000),
+                (100_000, 100_000)
+            ),
+            0.05
+        );
     }
 
     #[test]
@@ -440,10 +539,16 @@ mod tests {
         assert!(close(right.x, 200.0));
         let inv_b = |sx: f32| (sx - mb.M31) / mb.M11;
         let bx = inv_b(right.x + 0.5);
-        assert!(bx > 0.0 && bx < size_b.0 as f32, "right of the divider shows B, got B x={bx}");
+        assert!(
+            bx > 0.0 && bx < size_b.0 as f32,
+            "right of the divider shows B, got B x={bx}"
+        );
         // …and B is not clipped at the viewport's right edge either: 275 < 400.
         let b_right = size_b.0 as f32 * mb.M11 + mb.M31;
-        assert!(b_right > right.x && b_right <= vw, "B visible width right of divider = {b_right}");
+        assert!(
+            b_right > right.x && b_right <= vw,
+            "B visible width right of divider = {b_right}"
+        );
         // A still spans the whole viewport width: 640*0.625 = 400 → [0, 400].
         assert!(close(ma.M31, 0.0) && close(size_a.0 as f32 * ma.M11 + ma.M31, 400.0));
         // Pan moves both by the same screen delta.
@@ -479,12 +584,24 @@ mod tests {
     #[test]
     fn zoom_center_uses_the_pane_under_the_cursor_for_side_by_side() {
         // Split-wipe zooms around the viewport centre (the shared system's centre).
-        assert_eq!(zoom_center(900.0, 700.0, CompareMode::Split, 10.0), (450.0, 350.0));
-        assert_eq!(zoom_center(900.0, 700.0, CompareMode::Split, 890.0), (450.0, 350.0));
+        assert_eq!(
+            zoom_center(900.0, 700.0, CompareMode::Split, 10.0),
+            (450.0, 350.0)
+        );
+        assert_eq!(
+            zoom_center(900.0, 700.0, CompareMode::Split, 890.0),
+            (450.0, 350.0)
+        );
         // Side-by-side: cursor in the left pane → left pane centre; right → right pane centre.
         let (left, right) = side_by_side_panes(900.0, 700.0, SIDE_BY_SIDE_GUTTER);
-        assert_eq!(zoom_center(900.0, 700.0, CompareMode::SideBySide, 100.0), (left.x + left.w * 0.5, 350.0));
-        assert_eq!(zoom_center(900.0, 700.0, CompareMode::SideBySide, 800.0), (right.x + right.w * 0.5, 350.0));
+        assert_eq!(
+            zoom_center(900.0, 700.0, CompareMode::SideBySide, 100.0),
+            (left.x + left.w * 0.5, 350.0)
+        );
+        assert_eq!(
+            zoom_center(900.0, 700.0, CompareMode::SideBySide, 800.0),
+            (right.x + right.w * 0.5, 350.0)
+        );
         // Exactly on the centre line counts as the right pane; both centres share the y.
         let (cx, cy) = zoom_center(900.0, 700.0, CompareMode::SideBySide, 450.0);
         assert!(close(cx, right.x + right.w * 0.5) && close(cy, 350.0));
@@ -507,13 +624,26 @@ mod tests {
     #[test]
     fn swap_index_and_mode_strings_round_trip() {
         use std::path::PathBuf;
-        let files: Vec<PathBuf> = vec![PathBuf::from("a.png"), PathBuf::from("b.png"), PathBuf::from("c.png")];
-        assert_eq!(index_after_swap(&files, Some(std::path::Path::new("b.png"))), Some(1));
-        assert_eq!(index_after_swap(&files, Some(std::path::Path::new("zzz.png"))), None);
+        let files: Vec<PathBuf> = vec![
+            PathBuf::from("a.png"),
+            PathBuf::from("b.png"),
+            PathBuf::from("c.png"),
+        ];
+        assert_eq!(
+            index_after_swap(&files, Some(std::path::Path::new("b.png"))),
+            Some(1)
+        );
+        assert_eq!(
+            index_after_swap(&files, Some(std::path::Path::new("zzz.png"))),
+            None
+        );
         assert_eq!(index_after_swap(&files, None), None);
         assert_eq!(CompareMode::from_str("split"), CompareMode::Split);
         assert_eq!(CompareMode::from_str("side"), CompareMode::SideBySide);
-        assert_eq!(CompareMode::from_str("side_by_side"), CompareMode::SideBySide);
+        assert_eq!(
+            CompareMode::from_str("side_by_side"),
+            CompareMode::SideBySide
+        );
         assert_eq!(CompareMode::from_str("weird"), CompareMode::Split);
         assert_eq!(CompareMode::Split.as_str(), "split");
         assert_eq!(CompareMode::SideBySide.as_str(), "side");

@@ -9,12 +9,13 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES,
-    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_EXTEND_MODE_WRAP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE,
+    ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_WRAP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ELLIPSE,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
@@ -40,13 +41,13 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use crate::app::compare::{self, CompareMode, CompareSpec};
 use crate::app::config::BgPlate;
-use crate::render::glass::{GlassCompositor, GlassRect};
 use crate::decode::DecodedFrame;
 use crate::editor::document::{AnnotationDocument, AnnotationItem, EditorMode, PointF, RectF};
 use crate::render::annotations::{
     create_dwrite_factory, draw_annotation_item, draw_crop_overlay, draw_selection_handles,
     rgb_to_d2d,
 };
+use crate::render::glass::{GlassCompositor, GlassRect};
 
 /// Checkerboard cell size in device pixels (kept screen-sized by scaling with `1 / zoom`).
 const CHECKER_CELL_PX: u32 = 8;
@@ -70,8 +71,8 @@ pub(crate) fn build_checker_tile_pixels(light_theme: bool) -> Vec<u8> {
     let (col_a, col_b) = checker_colors(light_theme);
     let to_px = |rgb: u32| -> [u8; 4] {
         [
-            (rgb & 0xFF) as u8,        // B
-            ((rgb >> 8) & 0xFF) as u8, // G
+            (rgb & 0xFF) as u8,         // B
+            ((rgb >> 8) & 0xFF) as u8,  // G
             ((rgb >> 16) & 0xFF) as u8, // R
             0xFF,
         ]
@@ -92,7 +93,9 @@ pub(crate) fn build_checker_tile_pixels(light_theme: bool) -> Vec<u8> {
 
 /// Sampling mode for the zoomed image: nearest-neighbour (hard pixel edges) at ≥300%,
 /// high-quality cubic when shrinking below 100%, linear in between.
-pub(crate) fn interpolation_mode_for_zoom(zoom: f32) -> windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE {
+pub(crate) fn interpolation_mode_for_zoom(
+    zoom: f32,
+) -> windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE {
     if zoom >= 3.0 {
         D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
     } else if zoom < 1.0 {
@@ -129,7 +132,11 @@ pub fn visible_pixel_grid_lines(
     if !(zoom >= PIXEL_GRID_MIN_ZOOM) || img_w == 0 || img_h == 0 {
         return (Vec::new(), Vec::new());
     }
-    if !vis_left.is_finite() || !vis_top.is_finite() || !vis_right.is_finite() || !vis_bottom.is_finite() {
+    if !vis_left.is_finite()
+        || !vis_top.is_finite()
+        || !vis_right.is_finite()
+        || !vis_bottom.is_finite()
+    {
         return (Vec::new(), Vec::new());
     }
     // Clamp the visible span to the image bounds first.
@@ -180,18 +187,38 @@ pub fn pixel_grid_line_color(avg_luma: Option<f32>, light_theme: bool) -> D2D1_C
         Some(v) if v.is_finite() => v.clamp(0.0, 255.0),
         _ => {
             return if light_theme {
-                D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.20 }
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.20,
+                }
             } else {
-                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.26 }
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.26,
+                }
             };
         }
     };
     if luma <= 128.0 {
         let strength = 0.16 + 0.16 * ((128.0 - luma) / 128.0);
-        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: strength }
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: strength,
+        }
     } else {
         let strength = 0.16 + 0.16 * ((luma - 128.0) / 127.0);
-        D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: strength }
+        D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: strength,
+        }
     }
 }
 
@@ -224,7 +251,12 @@ pub fn pixel_grid_snap_offsets(mat: &Matrix3x2) -> (f32, f32) {
 pub fn viewport_rect_in_image_space(mat: &Matrix3x2, viewport_w: f32, viewport_h: f32) -> RectF {
     let det = mat.M11 * mat.M22 - mat.M12 * mat.M21;
     if det.abs() < 1e-9 {
-        return RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+        return RectF {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        };
     }
     let inv = |sx: f32, sy: f32| -> (f32, f32) {
         let dx = sx - mat.M31;
@@ -241,9 +273,15 @@ pub fn viewport_rect_in_image_space(mat: &Matrix3x2, viewport_w: f32, viewport_h
         inv(viewport_w, viewport_h),
     ];
     let min_x = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
-    let max_x = corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
+    let max_x = corners
+        .iter()
+        .map(|c| c.0)
+        .fold(f32::NEG_INFINITY, f32::max);
     let min_y = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
-    let max_y = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+    let max_y = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(f32::NEG_INFINITY, f32::max);
     RectF {
         x: min_x,
         y: min_y,
@@ -307,7 +345,12 @@ pub fn visible_average_luma(frame: &DecodedFrame, rect: RectF) -> Option<f32> {
         let mut x = x0;
         while x < x1 {
             let off = (y * w + x) * 4;
-            let px = [frame.pixels_pbgra[off], frame.pixels_pbgra[off + 1], frame.pixels_pbgra[off + 2], frame.pixels_pbgra[off + 3]];
+            let px = [
+                frame.pixels_pbgra[off],
+                frame.pixels_pbgra[off + 1],
+                frame.pixels_pbgra[off + 2],
+                frame.pixels_pbgra[off + 3],
+            ];
             let c = crate::app::eyedropper::unpremultiply_pbgra(px);
             if c.a >= 16 {
                 sum += 0.2126 * c.r as f64 + 0.7152 * c.g as f64 + 0.0722 * c.b as f64;
@@ -363,7 +406,12 @@ pub(crate) fn draw_pixel_grid_lines(
         let right = grid_rect.right();
         let bottom = grid_rect.bottom();
         rt.PushAxisAlignedClip(
-            &D2D_RECT_F { left, top, right, bottom },
+            &D2D_RECT_F {
+                left,
+                top,
+                right,
+                bottom,
+            },
             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         );
         for &k in &xs {
@@ -494,7 +542,7 @@ pub fn mip_levels_for(max_dim: u32, limit: u32) -> u32 {
     let mut levels = 0u32;
     let mut dim = max_dim;
     while dim > limit && levels < 30 {
-        dim = (dim + 1) / 2;
+        dim = dim.div_ceil(2);
         levels += 1;
     }
     levels
@@ -518,8 +566,8 @@ pub fn build_downscale_mip(
         if cur_w <= 1 && cur_h <= 1 {
             break;
         }
-        let next_w = (cur_w + 1) / 2;
-        let next_h = (cur_h + 1) / 2;
+        let next_w = cur_w.div_ceil(2);
+        let next_h = cur_h.div_ceil(2);
         let src: &[u8] = owned.as_deref().unwrap_or(pixels_pbgra);
         let src_stride = (cur_w * 4) as usize;
         let mut next = vec![0u8; (next_w as usize) * (next_h as usize) * 4];
@@ -594,7 +642,10 @@ unsafe fn create_image_upload(
     overlap: u32,
 ) -> Result<ImageUpload, (String, Option<DeviceLossKind>)> {
     if width == 0 || height == 0 {
-        return Err(("D2D upload: frame has zero width or height".to_string(), None));
+        return Err((
+            "D2D upload: frame has zero width or height".to_string(),
+            None,
+        ));
     }
     let props = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -617,7 +668,10 @@ unsafe fn create_image_upload(
     let plan = plan_tiles(width, height, max_edge, overlap);
     if plan.is_empty() {
         if (pitch as usize).saturating_mul(height as usize) > buffer_len {
-            return Err(("D2D upload: pixel buffer is smaller than its dimensions".to_string(), None));
+            return Err((
+                "D2D upload: pixel buffer is smaller than its dimensions".to_string(),
+                None,
+            ));
         }
         let bmp = ctx
             .CreateBitmap(
@@ -642,7 +696,10 @@ unsafe fn create_image_upload(
             .saturating_mul(pitch as usize)
             .saturating_add((t.src_x + t.src_w) as usize * 4);
         if last_byte > buffer_len {
-            return Err(("D2D tiled upload: pixel buffer is smaller than its dimensions".to_string(), None));
+            return Err((
+                "D2D tiled upload: pixel buffer is smaller than its dimensions".to_string(),
+                None,
+            ));
         }
         // Pitch stays the full frame width: Direct2D reads `src_w` pixels per row and
         // skips the rest of the row, so a tile is uploaded straight out of the frame buffer
@@ -697,7 +754,10 @@ unsafe fn create_image_upload(
             .map_err(|e| {
                 fail(
                     e,
-                    format!("D2D CreateBitmap failed ({mip_w}x{mip_h} mip, 1/{} of {width}x{height})", 1u32 << levels),
+                    format!(
+                        "D2D CreateBitmap failed ({mip_w}x{mip_h} mip, 1/{} of {width}x{height})",
+                        1u32 << levels
+                    ),
                 )
             })?;
         Some(ImageMip {
@@ -790,8 +850,16 @@ unsafe fn draw_image_upload(
         // single-bitmap path draws — is not cut off there.
         let pad_l = if tile.x == 0 { TILE_OVERLAP } else { 0 };
         let pad_t = if tile.y == 0 { TILE_OVERLAP } else { 0 };
-        let pad_r = if tile.x + tile.w >= img_w { TILE_OVERLAP } else { 0 };
-        let pad_b = if tile.y + tile.h >= img_h { TILE_OVERLAP } else { 0 };
+        let pad_r = if tile.x + tile.w >= img_w {
+            TILE_OVERLAP
+        } else {
+            0
+        };
+        let pad_b = if tile.y + tile.h >= img_h {
+            TILE_OVERLAP
+        } else {
+            0
+        };
         ctx.PushAxisAlignedClip(
             &D2D_RECT_F {
                 left: tile.x as f32 - pad_l as f32,
@@ -989,12 +1057,18 @@ impl Renderer {
     /// first; when it fails (or `GLASSVIEW_FORCE_WARP` simulates that failure) the device is
     /// created on the WARP software rasterizer instead, so VMs / remote desktop / broken
     /// drivers still get a working canvas instead of an error and an empty window.
-    pub fn new(hwnd: HWND, light_theme: bool, window_opacity: f32, blur_px: f32) -> Result<Self, String> {
+    pub fn new(
+        hwnd: HWND,
+        light_theme: bool,
+        window_opacity: f32,
+        blur_px: f32,
+    ) -> Result<Self, String> {
         let force_warp = env_flag_set(std::env::var("GLASSVIEW_FORCE_WARP").ok().as_deref());
         let mut last_err = String::new();
         for backend in render_backend_plan() {
             if backend == RenderBackend::Hardware && force_warp {
-                last_err = "GLASSVIEW_FORCE_WARP: simulated hardware D3D11 device failure".to_string();
+                last_err =
+                    "GLASSVIEW_FORCE_WARP: simulated hardware D3D11 device failure".to_string();
                 eprintln!(
                     "[GlassView] D3D11 hardware device skipped ({last_err}) - falling back to WARP software rendering"
                 );
@@ -1152,9 +1226,14 @@ impl Renderer {
             // Failure is non-fatal: the renderer then draws the sharp canvas without glass.
             let dpi_scale = {
                 let dpi = GetDpiForWindow(hwnd);
-                if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+                if dpi == 0 {
+                    1.0
+                } else {
+                    dpi as f32 / 96.0
+                }
             };
-            let glass = match GlassCompositor::try_new(&d2d_ctx, width, height, blur_px, dpi_scale) {
+            let glass = match GlassCompositor::try_new(&d2d_ctx, width, height, blur_px, dpi_scale)
+            {
                 Ok(compositor) => Some(compositor),
                 Err(err) => {
                     eprintln!(
@@ -1201,7 +1280,9 @@ impl Renderer {
                 backend,
                 render_count: 0,
                 simulate_loss_at: parse_simulate_device_lost(
-                    std::env::var("GLASSVIEW_SIMULATE_DEVICE_LOST").ok().as_deref(),
+                    std::env::var("GLASSVIEW_SIMULATE_DEVICE_LOST")
+                        .ok()
+                        .as_deref(),
                 ),
                 pending_device_loss: None,
             };
@@ -1258,13 +1339,7 @@ impl Renderer {
             self.d2d_ctx.SetTarget(None);
             self.target_bitmap = None;
             self.swap_chain
-                .ResizeBuffers(
-                    2,
-                    w,
-                    h,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_SWAP_CHAIN_FLAG(0),
-                )
+                .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))
                 .map_err(|e| format!("ResizeBuffers failed: {e}"))?;
             self.viewport = (w, h);
             self.bind_backbuffer()?;
@@ -1427,16 +1502,18 @@ impl Renderer {
         let vw = self.viewport.0 as f32;
         let vh = self.viewport.1 as f32;
         if view.fit_mode {
-            view.zoom = compare::compare_fit_zoom(spec.mode, vw, vh, self.image_size, self.image_b_size);
+            view.zoom =
+                compare::compare_fit_zoom(spec.mode, vw, vh, self.image_size, self.image_b_size);
             view.pan_x = 0.0;
             view.pan_y = 0.0;
         }
-        let checker =
-            if (self.image_has_alpha || self.image_b_has_alpha) && self.bg_plate == BgPlate::Checker {
-                self.ensure_checker_tile(self.light_theme)
-            } else {
-                None
-            };
+        let checker = if (self.image_has_alpha || self.image_b_has_alpha)
+            && self.bg_plate == BgPlate::Checker
+        {
+            self.ensure_checker_tile(self.light_theme)
+        } else {
+            None
+        };
         let a = ComparePicture {
             upload: &self.image,
             size: self.image_size,
@@ -1804,7 +1881,8 @@ impl Renderer {
                             self.image_size.0,
                             self.image_size.1,
                         );
-                        let avg_luma = source_frame.and_then(|f| visible_average_luma(f, grid_rect));
+                        let avg_luma =
+                            source_frame.and_then(|f| visible_average_luma(f, grid_rect));
                         let line_col = pixel_grid_line_color(avg_luma, self.light_theme);
                         draw_pixel_grid_lines(
                             &rt,
@@ -1870,7 +1948,6 @@ impl Renderer {
                     self.d2d_ctx.PopAxisAlignedClip();
                 }
             }
-
         }
     }
 }
@@ -2033,7 +2110,12 @@ unsafe fn draw_compare_picture(
 /// P3-3: the split-wipe divider: a 2 device-px white line on the pixel boundary (with a
 /// soft dark under-stroke so it reads on light pictures too) plus the round drag handle at
 /// the vertical centre — white disc, accent ring, ‹ › chevrons.
-unsafe fn draw_split_divider(ctx: &ID2D1DeviceContext, viewport_w: f32, viewport_h: f32, split: f32) {
+unsafe fn draw_split_divider(
+    ctx: &ID2D1DeviceContext,
+    viewport_w: f32,
+    viewport_h: f32,
+    split: f32,
+) {
     let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() else {
         return;
     };
@@ -2124,7 +2206,10 @@ unsafe fn draw_split_divider(ctx: &ID2D1DeviceContext, viewport_w: f32, viewport
             let tip = cx + dir * 7.5;
             let base = cx + dir * 3.0;
             rt.DrawLine(
-                D2D_POINT_2F { x: base, y: cy - 5.0 },
+                D2D_POINT_2F {
+                    x: base,
+                    y: cy - 5.0,
+                },
                 D2D_POINT_2F { x: tip, y: cy },
                 &chev,
                 2.0,
@@ -2132,7 +2217,10 @@ unsafe fn draw_split_divider(ctx: &ID2D1DeviceContext, viewport_w: f32, viewport
             );
             rt.DrawLine(
                 D2D_POINT_2F { x: tip, y: cy },
-                D2D_POINT_2F { x: base, y: cy + 5.0 },
+                D2D_POINT_2F {
+                    x: base,
+                    y: cy + 5.0,
+                },
                 &chev,
                 2.0,
                 None,
@@ -2143,7 +2231,12 @@ unsafe fn draw_split_divider(ctx: &ID2D1DeviceContext, viewport_w: f32, viewport
 
 /// P3-3: hairline in the middle of the side-by-side gutter so the two panes read as
 /// separate surfaces (same subtle tone as the picture frame).
-unsafe fn draw_side_gutter(ctx: &ID2D1DeviceContext, viewport_w: f32, viewport_h: f32, light_theme: bool) {
+unsafe fn draw_side_gutter(
+    ctx: &ID2D1DeviceContext,
+    viewport_w: f32,
+    viewport_h: f32,
+    light_theme: bool,
+) {
     let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() else {
         return;
     };
@@ -2203,10 +2296,32 @@ unsafe fn draw_compare_pictures(
             // P3-4 fix: each picture is centred on the shared viewport centre (same zoom and
             // pan). Equal-size pairs get identical matrices (a true pixel-aligned wipe);
             // different-size pairs keep a small picture B visible right of the divider.
-            let mat_a = compare::split_matrix_for(viewport_w, viewport_h, zoom, pan_x, pan_y, a.size);
-            let mat_b = compare::split_matrix_for(viewport_w, viewport_h, zoom, pan_x, pan_y, b.size);
-            draw_compare_picture(ctx, a, &left, &mat_a, zoom, interp, light_theme, bg_plate, checker);
-            draw_compare_picture(ctx, b, &right, &mat_b, zoom, interp, light_theme, bg_plate, checker);
+            let mat_a =
+                compare::split_matrix_for(viewport_w, viewport_h, zoom, pan_x, pan_y, a.size);
+            let mat_b =
+                compare::split_matrix_for(viewport_w, viewport_h, zoom, pan_x, pan_y, b.size);
+            draw_compare_picture(
+                ctx,
+                a,
+                &left,
+                &mat_a,
+                zoom,
+                interp,
+                light_theme,
+                bg_plate,
+                checker,
+            );
+            draw_compare_picture(
+                ctx,
+                b,
+                &right,
+                &mat_b,
+                zoom,
+                interp,
+                light_theme,
+                bg_plate,
+                checker,
+            );
             draw_split_divider(ctx, viewport_w, viewport_h, spec.split);
         }
         CompareMode::SideBySide => {
@@ -2214,8 +2329,28 @@ unsafe fn draw_compare_pictures(
                 compare::side_by_side_panes(viewport_w, viewport_h, compare::SIDE_BY_SIDE_GUTTER);
             let mat_a = compare::pane_matrix(&left, a.size, zoom, pan_x, pan_y);
             let mat_b = compare::pane_matrix(&right, b.size, zoom, pan_x, pan_y);
-            draw_compare_picture(ctx, a, &left, &mat_a, zoom, interp, light_theme, bg_plate, checker);
-            draw_compare_picture(ctx, b, &right, &mat_b, zoom, interp, light_theme, bg_plate, checker);
+            draw_compare_picture(
+                ctx,
+                a,
+                &left,
+                &mat_a,
+                zoom,
+                interp,
+                light_theme,
+                bg_plate,
+                checker,
+            );
+            draw_compare_picture(
+                ctx,
+                b,
+                &right,
+                &mat_b,
+                zoom,
+                interp,
+                light_theme,
+                bg_plate,
+                checker,
+            );
             draw_side_gutter(ctx, viewport_w, viewport_h, light_theme);
         }
     }
@@ -2225,7 +2360,9 @@ unsafe fn draw_compare_pictures(
 /// fully opaque, so the checkerboard plate is only drawn behind images that really need it.
 fn frame_has_transparency(pixels_pbgra: &[u8]) -> bool {
     pixels_pbgra
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|px| px[3] != 0xFF)
 }
 
@@ -2234,9 +2371,9 @@ mod tests {
     use super::*;
     // P1-3 tile-rendering rig (WARP device + D3D11 texture target for pixel readback).
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
-        D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, ID3D11DeviceContext,
-        ID3D11Texture2D,
+        ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ,
+        D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+        D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
     use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
@@ -2244,7 +2381,12 @@ mod tests {
 
     fn pixel(pixels: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
         let off = ((y * size + x) * 4) as usize;
-        [pixels[off], pixels[off + 1], pixels[off + 2], pixels[off + 3]]
+        [
+            pixels[off],
+            pixels[off + 1],
+            pixels[off + 2],
+            pixels[off + 3],
+        ]
     }
 
     #[test]
@@ -2265,7 +2407,7 @@ mod tests {
         assert_eq!(pixel(&dark, size, 8, 8), [0x30, 0x24, 0x1e, 0xff]);
         assert_eq!(pixel(&dark, size, 15, 0), [0x3d, 0x2e, 0x26, 0xff]); // last pixel of the odd cell
         assert_eq!(pixel(&dark, size, 15, 15), [0x30, 0x24, 0x1e, 0xff]); // (1,1) cell is even again
-        assert!(dark.chunks_exact(4).all(|px| px[3] == 0xff));
+        assert!(dark.as_chunks::<4>().0.iter().all(|px| px[3] == 0xff));
 
         // #f1f5f9 -> B=0xf9 G=0xf5 R=0xf1; #e2e8f0 -> B=0xf0 G=0xe8 R=0xe2
         let light = build_checker_tile_pixels(true);
@@ -2273,7 +2415,7 @@ mod tests {
         assert_eq!(pixel(&light, size, 8, 0), [0xf0, 0xe8, 0xe2, 0xff]);
         assert_eq!(pixel(&light, size, 0, 8), [0xf0, 0xe8, 0xe2, 0xff]);
         assert_eq!(pixel(&light, size, 8, 8), [0xf9, 0xf5, 0xf1, 0xff]);
-        assert!(light.chunks_exact(4).all(|px| px[3] == 0xff));
+        assert!(light.as_chunks::<4>().0.iter().all(|px| px[3] == 0xff));
     }
 
     /// Runs the same bitmap-brush plate the live canvas uses through a real Direct2D software
@@ -2427,7 +2569,10 @@ mod tests {
             interpolation_mode_for_zoom(2.999),
             D2D1_INTERPOLATION_MODE_LINEAR
         );
-        assert_eq!(interpolation_mode_for_zoom(1.0), D2D1_INTERPOLATION_MODE_LINEAR);
+        assert_eq!(
+            interpolation_mode_for_zoom(1.0),
+            D2D1_INTERPOLATION_MODE_LINEAR
+        );
         assert_eq!(
             interpolation_mode_for_zoom(0.5),
             D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
@@ -2475,7 +2620,10 @@ mod tests {
         assert_eq!(device_loss_from_hresult(0x80004005u32 as i32), None);
         assert_eq!(device_loss_from_hresult(0x887A0001u32 as i32), None);
         assert_eq!(DeviceLossKind::Removed.label(), "DXGI_ERROR_DEVICE_REMOVED");
-        assert_eq!(DeviceLossKind::RecreateTarget.label(), "D2DERR_RECREATE_TARGET");
+        assert_eq!(
+            DeviceLossKind::RecreateTarget.label(),
+            "D2DERR_RECREATE_TARGET"
+        );
     }
 
     #[test]
@@ -2515,7 +2663,7 @@ mod tests {
     #[test]
     fn warp_device_supports_d2d_interop_and_glass_compositor() {
         use windows::Win32::Graphics::Direct2D::{
-            D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, ID2D1Factory1,
+            ID2D1Factory1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
         };
         unsafe {
             let mut device: Option<ID3D11Device> = None;
@@ -2548,7 +2696,11 @@ mod tests {
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
                 .expect("D2D context on WARP");
             let glass = GlassCompositor::try_new(&ctx, 96, 96, 22.0, 1.0);
-            assert!(glass.is_ok(), "glass compositor on WARP failed: {:?}", glass.err());
+            assert!(
+                glass.is_ok(),
+                "glass compositor on WARP failed: {:?}",
+                glass.err()
+            );
         }
     }
 
@@ -2558,12 +2710,12 @@ mod tests {
     /// again. Uses a hidden top-level window, never shown.
     #[test]
     fn renderer_can_be_rebuilt_on_the_same_hwnd_and_redraws_the_image() {
+        use windows::core::w;
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, WNDCLASSEXW,
             WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
         };
-        use windows::core::w;
 
         unsafe extern "system" fn test_wnd_proc(
             hwnd: HWND,
@@ -2610,7 +2762,9 @@ mod tests {
 
             let mut first = Renderer::new(hwnd, false, 0.78, 22.0).expect("first renderer");
             let first_backend = first.backend();
-            first.upload_frame(&frame).expect("upload to first renderer");
+            first
+                .upload_frame(&frame)
+                .expect("upload to first renderer");
             let mut view = ViewTransform::default();
             assert_eq!(
                 first.render(&mut view, &doc, EditorMode::View, None, None, Some(&frame)),
@@ -2623,7 +2777,9 @@ mod tests {
             drop(first);
             let mut second = Renderer::new(hwnd, false, 0.78, 22.0).expect("rebuild on same hwnd");
             assert_eq!(second.backend(), first_backend);
-            second.upload_frame(&frame).expect("re-upload after rebuild");
+            second
+                .upload_frame(&frame)
+                .expect("re-upload after rebuild");
             let mut view = ViewTransform::default();
             assert_eq!(
                 second.render(&mut view, &doc, EditorMode::View, None, None, Some(&frame)),
@@ -2663,8 +2819,14 @@ mod tests {
         assert_eq!(a.src_y + a.src_h, b.y + TILE_OVERLAP);
         assert_eq!(b.src_y + TILE_OVERLAP, a.y + a.h);
         for t in &plan {
-            assert!(t.src_w <= 16384 && t.src_h <= 16384, "tile {t:?} exceeds the device limit");
-            assert!(t.src_x + t.src_w <= 1080 && t.src_y + t.src_h <= 20000, "tile {t:?} leaves the image");
+            assert!(
+                t.src_w <= 16384 && t.src_h <= 16384,
+                "tile {t:?} exceeds the device limit"
+            );
+            assert!(
+                t.src_x + t.src_w <= 1080 && t.src_y + t.src_h <= 20000,
+                "tile {t:?} leaves the image"
+            );
             assert!(t.src_x <= t.x && t.src_y <= t.y);
             assert!(t.x + t.w <= t.src_x + t.src_w && t.y + t.h <= t.src_y + t.src_h);
         }
@@ -2675,7 +2837,10 @@ mod tests {
         let owned: u64 = plan.iter().map(|t| t.w as u64 * t.h as u64).sum();
         assert_eq!(owned, 20000u64 * 17000);
         for t in &plan {
-            assert!(t.src_w <= 16384 && t.src_h <= 16384, "tile {t:?} exceeds the device limit");
+            assert!(
+                t.src_w <= 16384 && t.src_h <= 16384,
+                "tile {t:?} exceeds the device limit"
+            );
             assert!(t.src_x + t.src_w <= 20000 && t.src_y + t.src_h <= 17000);
             assert!(t.w >= 1 && t.h >= 1);
             // Overlap on each side exactly when that side has a neighbour.
@@ -2684,36 +2849,62 @@ mod tests {
             let lead_y = t.y - t.src_y;
             let tail_y = t.src_y + t.src_h - (t.y + t.h);
             assert_eq!(lead_x, if t.x > 0 { TILE_OVERLAP } else { 0 }, "tile {t:?}");
-            assert_eq!(tail_x, if t.x + t.w < 20000 { TILE_OVERLAP } else { 0 }, "tile {t:?}");
+            assert_eq!(
+                tail_x,
+                if t.x + t.w < 20000 { TILE_OVERLAP } else { 0 },
+                "tile {t:?}"
+            );
             assert_eq!(lead_y, if t.y > 0 { TILE_OVERLAP } else { 0 }, "tile {t:?}");
-            assert_eq!(tail_y, if t.y + t.h < 17000 { TILE_OVERLAP } else { 0 }, "tile {t:?}");
+            assert_eq!(
+                tail_y,
+                if t.y + t.h < 17000 { TILE_OVERLAP } else { 0 },
+                "tile {t:?}"
+            );
         }
         // No gaps and no double ownership: every pixel belongs to exactly one tile.
         for (i, t) in plan.iter().enumerate() {
             for u in plan.iter().skip(i + 1) {
                 let cols = t.x < u.x + u.w && u.x < t.x + t.w;
                 let rows = t.y < u.y + u.h && u.y < t.y + t.h;
-                assert!(!(cols && rows), "tiles {t:?} and {u:?} own overlapping pixels");
+                assert!(
+                    !(cols && rows),
+                    "tiles {t:?} and {u:?} own overlapping pixels"
+                );
             }
         }
 
         // Tiny limits: the overlap shrinks so a tile never exceeds the limit.
         let plan = plan_tiles(5, 3, 2, TILE_OVERLAP); // limit 2 → no room for overlap
         assert_eq!(plan.len(), 6);
-        assert!(plan.iter().all(|t| t.src_w <= 2 && t.src_h <= 2 && t.w <= 2 && t.h <= 2));
-        assert_eq!(plan.iter().map(|t| t.w as u64 * t.h as u64).sum::<u64>(), 15);
+        assert!(plan
+            .iter()
+            .all(|t| t.src_w <= 2 && t.src_h <= 2 && t.w <= 2 && t.h <= 2));
+        assert_eq!(
+            plan.iter().map(|t| t.w as u64 * t.h as u64).sum::<u64>(),
+            15
+        );
         let plan = plan_tiles(4, 4, 1, TILE_OVERLAP);
         assert_eq!(plan.len(), 16);
-        assert!(plan.iter().all(|t| t.src_w == 1 && t.src_h == 1 && t.w == 1 && t.h == 1));
+        assert!(plan
+            .iter()
+            .all(|t| t.src_w == 1 && t.src_h == 1 && t.w == 1 && t.h == 1));
         let plan = plan_tiles(5, 1, 3, TILE_OVERLAP); // limit 3 → 1 px overlap each side
         assert_eq!(plan.len(), 5);
-        assert!(plan.iter().all(|t| t.src_w <= 3 && t.w == 1 && t.src_h == 1));
+        assert!(plan
+            .iter()
+            .all(|t| t.src_w <= 3 && t.w == 1 && t.src_h == 1));
         assert_eq!((plan[2].src_x, plan[2].src_w), (1, 3));
         // The real limit is used verbatim: a 16385 px tall frame becomes 2 tiles.
         let plan = plan_tiles(1, 16385, 16384, TILE_OVERLAP);
         assert_eq!(plan.len(), 2);
-        assert_eq!((plan[0].y, plan[0].h, plan[0].src_y, plan[0].src_h), (0, 16380, 0, 16382));
-        assert_eq!((plan[1].y, plan[1].h, plan[1].src_y, plan[1].src_h), (16380, 5, 16378, 7));
+        assert_eq!(
+            (plan[0].y, plan[0].h, plan[0].src_y, plan[0].src_h),
+            (0, 16380, 0, 16382)
+        );
+        assert_eq!(
+            (plan[1].y, plan[1].h, plan[1].src_y, plan[1].src_h),
+            (16380, 5, 16378, 7)
+        );
     }
 
     /// Deterministic opaque test pattern with hard edges on both axes: colour wedges, a
@@ -2728,7 +2919,11 @@ mod tests {
                     0 => (((x * 9 + y * 3) % 256) as u8, 40u8, 230u8),
                     1 => (30u8, (((x + y) * 13) % 256) as u8, 60u8),
                     2 => (220u8, (((x * 5) % 256) as u8).wrapping_add(120), 20u8),
-                    _ => ((((x ^ y) * 17) % 256) as u8, (250u32.saturating_sub(x * 3)) as u8, 10u8),
+                    _ => (
+                        (((x ^ y) * 17) % 256) as u8,
+                        (250u32.saturating_sub(x * 3)) as u8,
+                        10u8,
+                    ),
                 };
                 px.extend_from_slice(&[b, g, r, 255]);
             }
@@ -2823,10 +3018,25 @@ mod tests {
                     MipLevels: 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    Usage: if staging { D3D11_USAGE_STAGING } else { D3D11_USAGE_DEFAULT },
-                    BindFlags: if staging { 0 } else { D3D11_BIND_RENDER_TARGET.0 as u32 },
-                    CPUAccessFlags: if staging { D3D11_CPU_ACCESS_READ.0 as u32 } else { 0 },
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: if staging {
+                        D3D11_USAGE_STAGING
+                    } else {
+                        D3D11_USAGE_DEFAULT
+                    },
+                    BindFlags: if staging {
+                        0
+                    } else {
+                        D3D11_BIND_RENDER_TARGET.0 as u32
+                    },
+                    CPUAccessFlags: if staging {
+                        D3D11_CPU_ACCESS_READ.0 as u32
+                    } else {
+                        0
+                    },
                     MiscFlags: 0,
                 };
                 let mut tex: Option<ID3D11Texture2D> = None;
@@ -2925,15 +3135,19 @@ mod tests {
                 } else {
                     seam_probe_opaque(w, h)
                 };
-                let whole =
-                    create_image_upload(&rig.ctx, w, h, &pixels, max, TILE_OVERLAP).expect("single upload");
+                let whole = create_image_upload(&rig.ctx, w, h, &pixels, max, TILE_OVERLAP)
+                    .expect("single upload");
                 assert!(whole.bitmap.is_some() && whole.tiles.is_empty());
                 let tiled = create_image_upload(&rig.ctx, w, h, &pixels, limit, TILE_OVERLAP)
                     .expect("tiled upload");
                 assert!(tiled.bitmap.is_none());
                 let plan = plan_tiles(w, h, limit, TILE_OVERLAP);
                 assert_eq!(tiled.tiles.len(), plan.len());
-                assert!(plan.len() >= 30, "expected a multi-row, multi-column grid, got {}", plan.len());
+                assert!(
+                    plan.len() >= 30,
+                    "expected a multi-row, multi-column grid, got {}",
+                    plan.len()
+                );
                 for (tile, p) in tiled.tiles.iter().zip(&plan) {
                     assert_eq!((tile.x, tile.y, tile.w, tile.h), (p.x, p.y, p.w, p.h));
                     assert_eq!((tile.src_x, tile.src_y), (p.src_x, p.src_y));
@@ -2967,10 +3181,15 @@ mod tests {
 
                     // The reference must really show the image (not just the clear colour).
                     let varied_pixels = reference
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .filter(|p| p[0] != 51 || p[1] != 89 || p[2] != 128)
                         .count();
-                    assert!(varied_pixels > 1000, "reference draw covers too little: {varied_pixels}px");
+                    assert!(
+                        varied_pixels > 1000,
+                        "reference draw covers too little: {varied_pixels}px"
+                    );
 
                     // The image's screen-space rect (the transform is scale + translate).
                     // Pixels only partly covered by the image's own outer edge are left
@@ -3017,7 +3236,8 @@ mod tests {
                     if worst > tol {
                         let mut dump = String::new();
                         for yy in worst_at.1.saturating_sub(2)..=(worst_at.1 + 2).min(out_h - 1) {
-                            for xx in worst_at.0.saturating_sub(2)..=(worst_at.0 + 2).min(out_w - 1) {
+                            for xx in worst_at.0.saturating_sub(2)..=(worst_at.0 + 2).min(out_w - 1)
+                            {
                                 let o = ((yy * out_w + xx) * 4) as usize;
                                 dump.push_str(&format!(
                                     "({xx},{yy}) ref={:?} got={:?} | ",
@@ -3043,12 +3263,12 @@ mod tests {
     /// back to the single-bitmap path. Uses the WARP backend on a hidden window.
     #[test]
     fn renderer_uploads_an_image_beyond_the_device_bitmap_limit_as_tiles() {
+        use windows::core::w;
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, WNDCLASSEXW,
             WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
         };
-        use windows::core::w;
 
         unsafe extern "system" fn tile_test_wnd_proc(
             hwnd: HWND,
@@ -3085,11 +3305,13 @@ mod tests {
             )
             .expect("create hidden test window");
 
-            let mut renderer =
-                Renderer::with_backend(hwnd, false, 0.78, 22.0, RenderBackend::Warp)
-                    .expect("WARP renderer");
+            let mut renderer = Renderer::with_backend(hwnd, false, 0.78, 22.0, RenderBackend::Warp)
+                .expect("WARP renderer");
             let max = renderer.max_bitmap_size;
-            assert!(max >= 2048, "WARP max bitmap size should be the FL11 limit, got {max}");
+            assert!(
+                max >= 2048,
+                "WARP max bitmap size should be the FL11 limit, got {max}"
+            );
 
             // Premise: this device really refuses a bitmap taller than its maximum size —
             // the very failure the tiled path exists to avoid.
@@ -3131,7 +3353,13 @@ mod tests {
             // device can create.
             let (w, tall) = (12u32, max + 40);
             let pixels: Vec<u8> = (0..(w * tall * 4) as usize)
-                .map(|i| if i % 4 == 3 { 255 } else { ((i / 4) * 7 % 251) as u8 })
+                .map(|i| {
+                    if i % 4 == 3 {
+                        255
+                    } else {
+                        ((i / 4) * 7 % 251) as u8
+                    }
+                })
                 .collect();
             let big = DecodedFrame {
                 width: w,
@@ -3142,28 +3370,48 @@ mod tests {
             renderer
                 .upload_frame(&big)
                 .expect("an oversized frame must upload as tiles, not fail");
-            assert!(renderer.image.bitmap.is_none(), "oversized frame must not use one bitmap");
+            assert!(
+                renderer.image.bitmap.is_none(),
+                "oversized frame must not use one bitmap"
+            );
             assert!(renderer.has_image());
             let expected = plan_tiles(w, tall, max, TILE_OVERLAP);
             assert_eq!(renderer.image.tiles.len(), expected.len());
-            assert!(expected.len() >= 2, "a {w}x{tall} frame on a {max} px device needs tiling");
+            assert!(
+                expected.len() >= 2,
+                "a {w}x{tall} frame on a {max} px device needs tiling"
+            );
             let mut owned = 0u64;
             for (tile, p) in renderer.image.tiles.iter().zip(&expected) {
-                assert!(p.src_w <= max && p.src_h <= max, "tile bitmap {p:?} exceeds the device limit");
+                assert!(
+                    p.src_w <= max && p.src_h <= max,
+                    "tile bitmap {p:?} exceeds the device limit"
+                );
                 assert_eq!((tile.x, tile.y, tile.w, tile.h), (p.x, p.y, p.w, p.h));
                 assert_eq!((tile.src_x, tile.src_y), (p.src_x, p.src_y));
                 assert!(tile.x + tile.w <= w && tile.y + tile.h <= tall);
                 owned += tile.w as u64 * tile.h as u64;
             }
-            assert_eq!(owned, w as u64 * tall as u64, "tiles must own every pixel exactly once");
+            assert_eq!(
+                owned,
+                w as u64 * tall as u64,
+                "tiles must own every pixel exactly once"
+            );
             assert_eq!(renderer.image_size, (w, tall));
             assert!(!renderer.image_has_alpha);
             // The tiled upload also carries its prefiltered single-bitmap mip for < 100%:
             // 16424 px → one halving → 6 × 8212 px, a single bitmap within the limit.
-            let mip = renderer.image.mip.as_ref().expect("tiled upload carries a mip");
+            let mip = renderer
+                .image
+                .mip
+                .as_ref()
+                .expect("tiled upload carries a mip");
             assert_eq!(mip.scale, 2);
             let mip_size = mip.bitmap.GetSize();
-            assert_eq!((mip_size.width as u32, mip_size.height as u32), (6, (tall + 1) / 2));
+            assert_eq!(
+                (mip_size.width as u32, mip_size.height as u32),
+                (6, tall.div_ceil(2))
+            );
             assert!(renderer.image.mip_for_zoom(0.5).is_some());
             assert!(renderer.image.mip_for_zoom(1.0).is_none());
 
@@ -3177,7 +3425,9 @@ mod tests {
             );
 
             // A normal frame afterwards replaces the grid and releases the tiles.
-            renderer.upload_frame(&small).expect("re-upload small frame");
+            renderer
+                .upload_frame(&small)
+                .expect("re-upload small frame");
             assert!(renderer.image.bitmap.is_some() && renderer.image.tiles.is_empty());
             assert_eq!(renderer.image_size, (4, 3));
 
@@ -3191,12 +3441,12 @@ mod tests {
     /// a folder is recycled. Covers both the single-bitmap and the tiled upload shapes.
     #[test]
     fn clear_image_drops_the_uploaded_frame_so_the_welcome_canvas_is_clean() {
+        use windows::core::w;
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, WNDCLASSEXW,
             WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
         };
-        use windows::core::w;
 
         unsafe extern "system" fn clear_test_wnd_proc(
             hwnd: HWND,
@@ -3233,9 +3483,8 @@ mod tests {
             )
             .expect("create hidden test window");
 
-            let mut renderer =
-                Renderer::with_backend(hwnd, false, 0.78, 22.0, RenderBackend::Warp)
-                    .expect("WARP renderer");
+            let mut renderer = Renderer::with_backend(hwnd, false, 0.78, 22.0, RenderBackend::Warp)
+                .expect("WARP renderer");
             let doc = AnnotationDocument::default();
             let mut view = ViewTransform::default();
 
@@ -3252,7 +3501,10 @@ mod tests {
             assert!(renderer.image_has_alpha);
 
             renderer.clear_image();
-            assert!(!renderer.has_image(), "clear_image must drop the uploaded bitmap");
+            assert!(
+                !renderer.has_image(),
+                "clear_image must drop the uploaded bitmap"
+            );
             assert!(renderer.image.bitmap.is_none() && renderer.image.tiles.is_empty());
             assert!(renderer.image.mip.is_none());
             assert_eq!(renderer.image_size, (0, 0));
@@ -3271,7 +3523,13 @@ mod tests {
             let max = renderer.max_bitmap_size;
             let (w, tall) = (12u32, max + 40);
             let pixels: Vec<u8> = (0..(w * tall * 4) as usize)
-                .map(|i| if i % 4 == 3 { 255 } else { ((i / 4) * 7 % 251) as u8 })
+                .map(|i| {
+                    if i % 4 == 3 {
+                        255
+                    } else {
+                        ((i / 4) * 7 % 251) as u8
+                    }
+                })
                 .collect();
             let big = DecodedFrame {
                 width: w,
@@ -3324,7 +3582,11 @@ mod tests {
         let at = |x: usize, y: usize| mip[(y * 2 + x) * 4];
         assert_eq!(at(0, 0), 6, "avg(0,1,10,11) = 5.5 → 6");
         assert_eq!(at(1, 0), 7, "odd column duplicated: avg(2,2,12,12) = 7");
-        assert_eq!(at(0, 1), 21, "odd row duplicated: avg(20,21,20,21) = 20.5 → 21");
+        assert_eq!(
+            at(0, 1),
+            21,
+            "odd row duplicated: avg(20,21,20,21) = 20.5 → 21"
+        );
         assert_eq!(at(1, 1), 22);
         assert_eq!(mip[3], 255);
         // Two levels on 4×4 is the plain average of all 16 pixels.
@@ -3430,31 +3692,53 @@ mod tests {
     fn pixel_grid_lines_are_clipped_to_the_visible_viewport() {
         // Below 800%: no lines at all, even for a big visible rect.
         let (xs, ys) = visible_pixel_grid_lines(0.0, 0.0, 400.0, 400.0, 1000, 1000, 7.99);
-        assert!(xs.is_empty() && ys.is_empty(), "grid must stay hidden below 800%");
+        assert!(
+            xs.is_empty() && ys.is_empty(),
+            "grid must stay hidden below 800%"
+        );
         // 800% exactly turns it on.
         let (xs, ys) = visible_pixel_grid_lines(10.2, 5.0, 20.7, 9.4, 100, 100, 8.0);
         assert_eq!(xs, vec![11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
         assert_eq!(ys, vec![5, 6, 7, 8, 9]);
         // A boundary on the right/bottom edge (half-open span) is not drawn: [0, 2) → k = 1.
-        assert_eq!(visible_pixel_grid_lines(0.0, 0.0, 2.0, 2.0, 4, 4, 8.0), (vec![1], vec![1]));
+        assert_eq!(
+            visible_pixel_grid_lines(0.0, 0.0, 2.0, 2.0, 4, 4, 8.0),
+            (vec![1], vec![1])
+        );
         // The image's outer edges are never grid lines (a 1-px image has no boundary).
         let (xs, ys) = visible_pixel_grid_lines(0.0, 0.0, 4.0, 3.0, 4, 3, 8.0);
         assert_eq!(xs, vec![1, 2, 3]);
         assert_eq!(ys, vec![1, 2]);
-        assert_eq!(visible_pixel_grid_lines(0.0, 0.0, 1.0, 1.0, 1, 1, 16.0), (vec![], vec![]));
+        assert_eq!(
+            visible_pixel_grid_lines(0.0, 0.0, 1.0, 1.0, 1, 1, 16.0),
+            (vec![], vec![])
+        );
         // Visible rect partially outside the image: clamped to the image bounds.
         let (xs, ys) = visible_pixel_grid_lines(-5.0, -5.0, 3.5, 2.5, 10, 10, 8.0);
         assert_eq!(xs, vec![1, 2, 3]);
         assert_eq!(ys, vec![1, 2]);
         // Visible rect completely outside the image, empty rect, zero-size image, NaN: none.
-        assert_eq!(visible_pixel_grid_lines(20.0, 20.0, 30.0, 30.0, 10, 10, 8.0), (vec![], vec![]));
-        assert_eq!(visible_pixel_grid_lines(2.0, 2.0, 2.0, 5.0, 10, 10, 8.0), (vec![], vec![]));
-        assert_eq!(visible_pixel_grid_lines(0.0, 0.0, 5.0, 5.0, 0, 10, 8.0), (vec![], vec![]));
-        assert_eq!(visible_pixel_grid_lines(f32::NAN, 0.0, 5.0, 5.0, 10, 10, 8.0), (vec![], vec![]));
+        assert_eq!(
+            visible_pixel_grid_lines(20.0, 20.0, 30.0, 30.0, 10, 10, 8.0),
+            (vec![], vec![])
+        );
+        assert_eq!(
+            visible_pixel_grid_lines(2.0, 2.0, 2.0, 5.0, 10, 10, 8.0),
+            (vec![], vec![])
+        );
+        assert_eq!(
+            visible_pixel_grid_lines(0.0, 0.0, 5.0, 5.0, 0, 10, 8.0),
+            (vec![], vec![])
+        );
+        assert_eq!(
+            visible_pixel_grid_lines(f32::NAN, 0.0, 5.0, 5.0, 10, 10, 8.0),
+            (vec![], vec![])
+        );
 
         // Huge picture, 400×600 viewport at 800%: the viewport shows 50 × 75 image pixels,
         // so only 50 + 75 lines exist — the generator never touches the 100000² image.
-        let (xs, ys) = visible_pixel_grid_lines(50000.3, 20000.0, 50050.3, 20075.0, 100_000, 100_000, 8.0);
+        let (xs, ys) =
+            visible_pixel_grid_lines(50000.3, 20000.0, 50050.3, 20075.0, 100_000, 100_000, 8.0);
         assert_eq!(xs.len(), 50, "vertical lines bounded by the visible span");
         assert_eq!(ys.len(), 75, "horizontal lines bounded by the visible span");
         assert_eq!(*xs.first().unwrap(), 50001);
@@ -3462,7 +3746,8 @@ mod tests {
         assert_eq!(*ys.first().unwrap(), 20000);
         assert_eq!(*ys.last().unwrap(), 20074);
         // Doubling the zoom halves the line count again (fewer image pixels on screen).
-        let (xs2, ys2) = visible_pixel_grid_lines(50000.3, 20000.0, 50025.3, 20037.5, 100_000, 100_000, 16.0);
+        let (xs2, ys2) =
+            visible_pixel_grid_lines(50000.3, 20000.0, 50025.3, 20037.5, 100_000, 100_000, 16.0);
         assert_eq!(xs2.len(), 25);
         assert_eq!(ys2.len(), 38);
         assert!(xs2.len() + ys2.len() < xs.len() + ys.len());
@@ -3475,27 +3760,48 @@ mod tests {
     fn pixel_grid_line_colour_adapts_to_the_visible_pixels() {
         let dark = pixel_grid_line_color(Some(8.0), false);
         assert_eq!((dark.r, dark.g, dark.b), (1.0, 1.0, 1.0));
-        assert!(dark.a > 0.29 && dark.a <= 0.32 + 1e-6, "dark image → strong light line, a={}", dark.a);
+        assert!(
+            dark.a > 0.29 && dark.a <= 0.32 + 1e-6,
+            "dark image → strong light line, a={}",
+            dark.a
+        );
 
         let bright = pixel_grid_line_color(Some(250.0), false);
         assert_eq!((bright.r, bright.g, bright.b), (0.0, 0.0, 0.0));
-        assert!(bright.a > 0.29 && bright.a <= 0.32 + 1e-6, "bright image → strong dark line, a={}", bright.a);
+        assert!(
+            bright.a > 0.29 && bright.a <= 0.32 + 1e-6,
+            "bright image → strong dark line, a={}",
+            bright.a
+        );
 
         // Mid-grey sits at the minimum strength but still draws (a hairline, never 0).
         let mid = pixel_grid_line_color(Some(128.0), true);
-        assert!(mid.a >= 0.16 - 1e-6 && mid.a < 0.2, "mid grey → faint line, a={}", mid.a);
+        assert!(
+            mid.a >= 0.16 - 1e-6 && mid.a < 0.2,
+            "mid grey → faint line, a={}",
+            mid.a
+        );
         let mid_light = pixel_grid_line_color(Some(100.0), true);
         let mid_dark = pixel_grid_line_color(Some(20.0), true);
         assert!(mid_light.a > mid.a, "further from mid-grey → stronger line");
-        assert!(mid_dark.a > mid_light.a, "further from mid-grey → stronger line");
+        assert!(
+            mid_dark.a > mid_light.a,
+            "further from mid-grey → stronger line"
+        );
         assert!(mid_dark.a <= 0.32 + 1e-6);
 
         // No source pixels: theme fallback — light theme gets a dark line, dark theme a light one.
         let fallback_light = pixel_grid_line_color(None, true);
-        assert_eq!((fallback_light.r, fallback_light.g, fallback_light.b), (0.0, 0.0, 0.0));
+        assert_eq!(
+            (fallback_light.r, fallback_light.g, fallback_light.b),
+            (0.0, 0.0, 0.0)
+        );
         assert!(fallback_light.a > 0.1 && fallback_light.a <= 0.3);
         let fallback_dark = pixel_grid_line_color(None, false);
-        assert_eq!((fallback_dark.r, fallback_dark.g, fallback_dark.b), (1.0, 1.0, 1.0));
+        assert_eq!(
+            (fallback_dark.r, fallback_dark.g, fallback_dark.b),
+            (1.0, 1.0, 1.0)
+        );
         assert!(fallback_dark.a > 0.1 && fallback_dark.a <= 0.3);
         // NaN luma is treated like "no data" instead of poisoning the colour.
         let nan = pixel_grid_line_color(Some(f32::NAN), false);
@@ -3512,38 +3818,93 @@ mod tests {
         };
         // Upright at 800%, integer translation: vertical line x=1 lands on x = 8.5 (the
         // centre of device pixel column 8); horizontal line y=1 on y = 8.5 (row 8).
-        let upright = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 0.0, M32: 0.0 };
+        let upright = Matrix3x2 {
+            M11: 8.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 8.0,
+            M31: 0.0,
+            M32: 0.0,
+        };
         let (ox, oy) = pixel_grid_snap_offsets(&upright);
-        assert!((ox - 0.0625).abs() < 1e-6 && (oy - 0.0625).abs() < 1e-6, "upright offsets {ox},{oy}");
+        assert!(
+            (ox - 0.0625).abs() < 1e-6 && (oy - 0.0625).abs() < 1e-6,
+            "upright offsets {ox},{oy}"
+        );
         let (sx, _) = apply(&upright, 1.0 + ox, 0.0);
-        assert!((sx - 8.5).abs() < 1e-4, "vertical boundary 1 → device x {sx}");
+        assert!(
+            (sx - 8.5).abs() < 1e-4,
+            "vertical boundary 1 → device x {sx}"
+        );
         let (_, sy) = apply(&upright, 0.0, 1.0 + oy);
-        assert!((sy - 8.5).abs() < 1e-4, "horizontal boundary 1 → device y {sy}");
+        assert!(
+            (sy - 8.5).abs() < 1e-4,
+            "horizontal boundary 1 → device y {sy}"
+        );
 
         // Quarter turn (90° clockwise): the image x axis runs down the screen. A vertical
         // image line (x = k) is a horizontal device line — its shifted screen coordinate
         // must sit at +0.5 / -0.5 (a pixel centre), never on an integer boundary.
-        let quarter = Matrix3x2 { M11: 0.0, M12: 8.0, M21: -8.0, M22: 0.0, M31: 100.0, M32: 50.0 };
+        let quarter = Matrix3x2 {
+            M11: 0.0,
+            M12: 8.0,
+            M21: -8.0,
+            M22: 0.0,
+            M31: 100.0,
+            M32: 50.0,
+        };
         let (ox, oy) = pixel_grid_snap_offsets(&quarter);
-        assert!((ox.abs() - 0.0625).abs() < 1e-6 && (oy.abs() - 0.0625).abs() < 1e-6, "quarter offsets {ox},{oy}");
+        assert!(
+            (ox.abs() - 0.0625).abs() < 1e-6 && (oy.abs() - 0.0625).abs() < 1e-6,
+            "quarter offsets {ox},{oy}"
+        );
         let (_, y0) = apply(&quarter, 2.0, 0.0);
         let (_, y1) = apply(&quarter, 2.0 + ox, 0.0);
-        assert!((y1 - y0).abs() - 0.5 < 1e-4, "rotated vertical boundary shift {}", (y1 - y0).abs());
+        assert!(
+            (y1 - y0).abs() - 0.5 < 1e-4,
+            "rotated vertical boundary shift {}",
+            (y1 - y0).abs()
+        );
         let (x0, _) = apply(&quarter, 0.0, 3.0);
         let (x1, _) = apply(&quarter, 0.0, 3.0 + oy);
-        assert!((x1 - x0).abs() - 0.5 < 1e-4, "rotated horizontal boundary shift {}", (x1 - x0).abs());
+        assert!(
+            (x1 - x0).abs() - 0.5 < 1e-4,
+            "rotated horizontal boundary shift {}",
+            (x1 - x0).abs()
+        );
 
         // Horizontal flip keeps the offsets at ±0.5 device px.
-        let flipped = Matrix3x2 { M11: -8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 200.0, M32: 0.0 };
+        let flipped = Matrix3x2 {
+            M11: -8.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 8.0,
+            M31: 200.0,
+            M32: 0.0,
+        };
         let (ox, oy) = pixel_grid_snap_offsets(&flipped);
         let (sx0, _) = apply(&flipped, 2.0, 0.0);
         let (sx1, _) = apply(&flipped, 2.0 + ox, 0.0);
-        assert!(((sx1 - sx0).abs() - 0.5).abs() < 1e-4, "flipped vertical shift {}", (sx1 - sx0).abs());
+        assert!(
+            ((sx1 - sx0).abs() - 0.5).abs() < 1e-4,
+            "flipped vertical shift {}",
+            (sx1 - sx0).abs()
+        );
         let (_, sy1) = apply(&flipped, 0.0, 1.0 + oy);
-        assert!(((sy1 - 8.0).abs() - 0.5).abs() < 1e-4, "flipped horizontal lands on pixel centre {sy1}");
+        assert!(
+            ((sy1 - 8.0).abs() - 0.5).abs() < 1e-4,
+            "flipped horizontal lands on pixel centre {sy1}"
+        );
 
         // Degenerate matrix: no NaN, no offset.
-        let degenerate = Matrix3x2 { M11: 0.0, M12: 0.0, M21: 0.0, M22: 0.0, M31: 0.0, M32: 0.0 };
+        let degenerate = Matrix3x2 {
+            M11: 0.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 0.0,
+            M31: 0.0,
+            M32: 0.0,
+        };
         assert_eq!(pixel_grid_snap_offsets(&degenerate), (0.0, 0.0));
     }
 
@@ -3551,35 +3912,99 @@ mod tests {
     /// image rect ∩ the image bounds — for an upright view and for a 90° rotated one.
     #[test]
     fn pixel_grid_clip_rect_intersects_viewport_visible_rect_and_image() {
-        let full = RectF { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
+        let full = RectF {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+        };
         // Upright 800%, viewport 40×40 at origin: 5×5 image pixels visible.
-        let upright = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 0.0, M32: 0.0 };
+        let upright = Matrix3x2 {
+            M11: 8.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 8.0,
+            M31: 0.0,
+            M32: 0.0,
+        };
         let r = pixel_grid_clip_rect(&upright, 40.0, 40.0, full, 100, 100);
-        assert!((r.x - 0.0).abs() < 1e-4 && (r.y - 0.0).abs() < 1e-4 && (r.w - 5.0).abs() < 1e-4 && (r.h - 5.0).abs() < 1e-4);
+        assert!(
+            (r.x - 0.0).abs() < 1e-4
+                && (r.y - 0.0).abs() < 1e-4
+                && (r.w - 5.0).abs() < 1e-4
+                && (r.h - 5.0).abs() < 1e-4
+        );
 
         // Panned so the viewport straddles the image's right edge: clipped to the image.
-        let panned = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: -760.0, M32: -760.0 };
+        let panned = Matrix3x2 {
+            M11: 8.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 8.0,
+            M31: -760.0,
+            M32: -760.0,
+        };
         let r = pixel_grid_clip_rect(&panned, 80.0, 80.0, full, 100, 100);
         // Viewport shows image x 95..105 → clamped to 95..100.
-        assert!((r.x - 95.0).abs() < 1e-4 && (r.w - 5.0).abs() < 1e-4, "panned clip rect {:?}", (r.x, r.w));
+        assert!(
+            (r.x - 95.0).abs() < 1e-4 && (r.w - 5.0).abs() < 1e-4,
+            "panned clip rect {:?}",
+            (r.x, r.w)
+        );
         assert!((r.y - 95.0).abs() < 1e-4 && (r.h - 5.0).abs() < 1e-4);
 
         // A non-destructive crop (visible rect smaller than the image) narrows the grid too.
-        let crop = RectF { x: 20.0, y: 30.0, w: 10.0, h: 10.0 };
+        let crop = RectF {
+            x: 20.0,
+            y: 30.0,
+            w: 10.0,
+            h: 10.0,
+        };
         let r = pixel_grid_clip_rect(&upright, 400.0, 400.0, crop, 100, 100);
-        assert!((r.x - 20.0).abs() < 1e-4 && (r.y - 30.0).abs() < 1e-4 && (r.w - 10.0).abs() < 1e-4 && (r.h - 10.0).abs() < 1e-4);
+        assert!(
+            (r.x - 20.0).abs() < 1e-4
+                && (r.y - 30.0).abs() < 1e-4
+                && (r.w - 10.0).abs() < 1e-4
+                && (r.h - 10.0).abs() < 1e-4
+        );
 
         // Quarter turn: image x maps down the screen, image y maps left. Viewport 80×160.
-        let quarter = Matrix3x2 { M11: 0.0, M12: 8.0, M21: -8.0, M22: 0.0, M31: 100.0, M32: 50.0 };
+        let quarter = Matrix3x2 {
+            M11: 0.0,
+            M12: 8.0,
+            M21: -8.0,
+            M22: 0.0,
+            M31: 100.0,
+            M32: 50.0,
+        };
         let r = pixel_grid_clip_rect(&quarter, 80.0, 160.0, full, 100, 100);
         // From the corner mapping: image x ∈ [-6.25, 13.75] → [0, 13.75]; y ∈ [2.5, 12.5].
-        assert!((r.x - 0.0).abs() < 1e-4 && (r.w - 13.75).abs() < 1e-4, "rotated clip x/w {:?}", (r.x, r.w));
-        assert!((r.y - 2.5).abs() < 1e-4 && (r.h - 10.0).abs() < 1e-4, "rotated clip y/h {:?}", (r.y, r.h));
+        assert!(
+            (r.x - 0.0).abs() < 1e-4 && (r.w - 13.75).abs() < 1e-4,
+            "rotated clip x/w {:?}",
+            (r.x, r.w)
+        );
+        assert!(
+            (r.y - 2.5).abs() < 1e-4 && (r.h - 10.0).abs() < 1e-4,
+            "rotated clip y/h {:?}",
+            (r.y, r.h)
+        );
 
         // Viewport completely outside the image → empty rect (nothing to draw).
-        let off = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 2000.0, M32: 2000.0 };
+        let off = Matrix3x2 {
+            M11: 8.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 8.0,
+            M31: 2000.0,
+            M32: 2000.0,
+        };
         let r = pixel_grid_clip_rect(&off, 40.0, 40.0, full, 100, 100);
-        assert!(r.w == 0.0 && r.h == 0.0, "off-image clip rect must be empty, got {:?}", (r.x, r.y, r.w, r.h));
+        assert!(
+            r.w == 0.0 && r.h == 0.0,
+            "off-image clip rect must be empty, got {:?}",
+            (r.x, r.y, r.w, r.h)
+        );
     }
 
     /// P3-1: the adaptive line colour is fed from the visible source pixels only, sampled
@@ -3597,19 +4022,89 @@ mod tests {
                 }
             }
         }
-        let frame = DecodedFrame { width: 8, height: 2, pixels_pbgra: pixels, delay_ms: 0 };
-        let left = visible_average_luma(&frame, RectF { x: 0.0, y: 0.0, w: 4.0, h: 2.0 }).unwrap();
-        let right = visible_average_luma(&frame, RectF { x: 4.0, y: 0.0, w: 4.0, h: 2.0 }).unwrap();
-        let all = visible_average_luma(&frame, RectF { x: 0.0, y: 0.0, w: 8.0, h: 2.0 }).unwrap();
+        let frame = DecodedFrame {
+            width: 8,
+            height: 2,
+            pixels_pbgra: pixels,
+            delay_ms: 0,
+        };
+        let left = visible_average_luma(
+            &frame,
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 4.0,
+                h: 2.0,
+            },
+        )
+        .unwrap();
+        let right = visible_average_luma(
+            &frame,
+            RectF {
+                x: 4.0,
+                y: 0.0,
+                w: 4.0,
+                h: 2.0,
+            },
+        )
+        .unwrap();
+        let all = visible_average_luma(
+            &frame,
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 8.0,
+                h: 2.0,
+            },
+        )
+        .unwrap();
         assert!(left < 1.0, "black half luma {left}");
         assert!(right > 254.0, "white half luma {right}");
         assert!((all - 127.5).abs() < 1.0, "whole frame luma {all}");
         // Outside the frame / empty rect → None.
-        assert_eq!(visible_average_luma(&frame, RectF { x: 20.0, y: 0.0, w: 4.0, h: 2.0 }), None);
-        assert_eq!(visible_average_luma(&frame, RectF { x: 0.0, y: 0.0, w: 0.0, h: 2.0 }), None);
+        assert_eq!(
+            visible_average_luma(
+                &frame,
+                RectF {
+                    x: 20.0,
+                    y: 0.0,
+                    w: 4.0,
+                    h: 2.0
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            visible_average_luma(
+                &frame,
+                RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.0,
+                    h: 2.0
+                }
+            ),
+            None
+        );
         // Fully transparent pixels contribute no luma.
-        let clear = DecodedFrame { width: 2, height: 2, pixels_pbgra: vec![0; 16], delay_ms: 0 };
-        assert_eq!(visible_average_luma(&clear, RectF { x: 0.0, y: 0.0, w: 2.0, h: 2.0 }), None);
+        let clear = DecodedFrame {
+            width: 2,
+            height: 2,
+            pixels_pbgra: vec![0; 16],
+            delay_ms: 0,
+        };
+        assert_eq!(
+            visible_average_luma(
+                &clear,
+                RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 2.0,
+                    h: 2.0
+                }
+            ),
+            None
+        );
         // A 3000×2000 frame is still sampled on the bounded grid and gives the right mean.
         let big = DecodedFrame {
             width: 3000,
@@ -3617,7 +4112,16 @@ mod tests {
             pixels_pbgra: vec![255; 3000 * 2000 * 4],
             delay_ms: 0,
         };
-        let l = visible_average_luma(&big, RectF { x: 0.0, y: 0.0, w: 3000.0, h: 2000.0 }).unwrap();
+        let l = visible_average_luma(
+            &big,
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 3000.0,
+                h: 2000.0,
+            },
+        )
+        .unwrap();
         assert!((l - 255.0).abs() < 0.5, "big white frame luma {l}");
     }
 
@@ -3627,7 +4131,9 @@ mod tests {
     #[test]
     fn pixel_grid_draws_one_device_pixel_lines_only_inside_the_clip() {
         let Some(rig) = TileRig::new() else {
-            eprintln!("skip pixel_grid_draws_one_device_pixel_lines_only_inside_the_clip: no WARP D2D");
+            eprintln!(
+                "skip pixel_grid_draws_one_device_pixel_lines_only_inside_the_clip: no WARP D2D"
+            );
             return;
         };
         unsafe {
@@ -3635,23 +4141,41 @@ mod tests {
             // the faint white line (alpha 0.16): 128·0.84 + 255·0.16 ≈ 148.
             let (img_w, img_h) = (4u32, 4u32);
             let (out_w, out_h) = (32u32, 32u32);
-            let mat = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 0.0, M32: 0.0 };
+            let mat = Matrix3x2 {
+                M11: 8.0,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 8.0,
+                M31: 0.0,
+                M32: 0.0,
+            };
             let frame = DecodedFrame {
                 width: img_w,
                 height: img_h,
-                pixels_pbgra: vec![128, 128, 128, 255].repeat((img_w * img_h) as usize),
+                pixels_pbgra: [128, 128, 128, 255].repeat((img_w * img_h) as usize),
                 delay_ms: 0,
             };
             let target = rig.target(out_w, out_h);
             let render = |grid_rect: RectF, zoom: f32| -> Vec<u8> {
-                let vis = RectF { x: 0.0, y: 0.0, w: img_w as f32, h: img_h as f32 };
-                let clip = pixel_grid_clip_rect(&mat, out_w as f32, out_h as f32, vis, img_w, img_h);
+                let vis = RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: img_w as f32,
+                    h: img_h as f32,
+                };
+                let clip =
+                    pixel_grid_clip_rect(&mat, out_w as f32, out_h as f32, vis, img_w, img_h);
                 let luma = visible_average_luma(&frame, clip);
                 let color = pixel_grid_line_color(luma, false);
                 rig.ctx.SetTarget(&target.bitmap);
                 rig.ctx.BeginDraw();
                 rig.ctx.SetTransform(&Matrix3x2::identity());
-                rig.ctx.Clear(Some(&D2D1_COLOR_F { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }));
+                rig.ctx.Clear(Some(&D2D1_COLOR_F {
+                    r: 0.5,
+                    g: 0.5,
+                    b: 0.5,
+                    a: 1.0,
+                }));
                 rig.ctx.SetTransform(&mat);
                 let rt: ID2D1RenderTarget = rig.ctx.cast().expect("ID2D1RenderTarget");
                 draw_pixel_grid_lines(&rt, grid_rect, img_w, img_h, &mat, zoom, color);
@@ -3664,46 +4188,128 @@ mod tests {
             };
 
             // 1) Whole image visible: boundaries at image 1, 2, 3 → device columns/rows 8, 16, 24.
-            let full = RectF { x: 0.0, y: 0.0, w: 4.0, h: 4.0 };
+            let full = RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 4.0,
+                h: 4.0,
+            };
             let buf = render(full, 8.0);
             for k in 1..=3u32 {
                 let p = k * 8;
-                assert!(lum(&buf, p, 4) >= 140, "vertical grid line at device column {p} (got {})", lum(&buf, p, 4));
-                assert!(lum(&buf, p, 20) >= 140, "vertical grid line at device column {p} row 20");
-                assert!(lum(&buf, 4, p) >= 140, "horizontal grid line at device row {p} (got {})", lum(&buf, 4, p));
-                assert!(lum(&buf, 28, p) >= 140, "horizontal grid line at device row {p} col 28");
+                assert!(
+                    lum(&buf, p, 4) >= 140,
+                    "vertical grid line at device column {p} (got {})",
+                    lum(&buf, p, 4)
+                );
+                assert!(
+                    lum(&buf, p, 20) >= 140,
+                    "vertical grid line at device column {p} row 20"
+                );
+                assert!(
+                    lum(&buf, 4, p) >= 140,
+                    "horizontal grid line at device row {p} (got {})",
+                    lum(&buf, 4, p)
+                );
+                assert!(
+                    lum(&buf, 28, p) >= 140,
+                    "horizontal grid line at device row {p} col 28"
+                );
                 // Crisp 1-px line: the neighbouring columns keep the untouched pixel colour.
-                assert_eq!(lum(&buf, p - 1, 4), 128, "column {} must stay untouched (line is 1px)", p - 1);
-                assert_eq!(lum(&buf, p + 1, 4), 128, "column {} must stay untouched (line is 1px)", p + 1);
-                assert_eq!(lum(&buf, 4, p - 1), 128, "row {} must stay untouched (line is 1px)", p - 1);
-                assert_eq!(lum(&buf, 4, p + 1), 128, "row {} must stay untouched (line is 1px)", p + 1);
+                assert_eq!(
+                    lum(&buf, p - 1, 4),
+                    128,
+                    "column {} must stay untouched (line is 1px)",
+                    p - 1
+                );
+                assert_eq!(
+                    lum(&buf, p + 1, 4),
+                    128,
+                    "column {} must stay untouched (line is 1px)",
+                    p + 1
+                );
+                assert_eq!(
+                    lum(&buf, 4, p - 1),
+                    128,
+                    "row {} must stay untouched (line is 1px)",
+                    p - 1
+                );
+                assert_eq!(
+                    lum(&buf, 4, p + 1),
+                    128,
+                    "row {} must stay untouched (line is 1px)",
+                    p + 1
+                );
             }
             // A pixel cell interior is never touched.
             assert_eq!(lum(&buf, 4, 4), 128);
             assert_eq!(lum(&buf, 12, 12), 128);
             // The line is semi-transparent: the pixel still shows through (not pure white).
-            assert!(lum(&buf, 8, 4) < 200, "grid line must stay semi-transparent (got {})", lum(&buf, 8, 4));
+            assert!(
+                lum(&buf, 8, 4) < 200,
+                "grid line must stay semi-transparent (got {})",
+                lum(&buf, 8, 4)
+            );
 
             // 2) Clip rect covers image x ∈ [0, 2) only: the boundary at x = 2 (column 16)
             //    is not drawn, and the horizontal lines stop at device x = 16.
-            let half = RectF { x: 0.0, y: 0.0, w: 2.0, h: 4.0 };
+            let half = RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 2.0,
+                h: 4.0,
+            };
             let buf = render(half, 8.0);
-            assert!(lum(&buf, 8, 4) >= 140, "k=1 vertical line is inside the clip");
-            assert_eq!(lum(&buf, 16, 4), 128, "k=2 boundary lies outside the clip → not drawn");
-            assert_eq!(lum(&buf, 24, 4), 128, "k=3 boundary lies outside the clip → not drawn");
-            assert!(lum(&buf, 4, 8) >= 140, "horizontal line k=1 inside the clip");
-            assert!(lum(&buf, 14, 8) >= 140, "horizontal line k=1 reaches the clip edge (col 14)");
-            assert_eq!(lum(&buf, 18, 8), 128, "horizontal line stops at the clip edge (col 18 untouched)");
+            assert!(
+                lum(&buf, 8, 4) >= 140,
+                "k=1 vertical line is inside the clip"
+            );
+            assert_eq!(
+                lum(&buf, 16, 4),
+                128,
+                "k=2 boundary lies outside the clip → not drawn"
+            );
+            assert_eq!(
+                lum(&buf, 24, 4),
+                128,
+                "k=3 boundary lies outside the clip → not drawn"
+            );
+            assert!(
+                lum(&buf, 4, 8) >= 140,
+                "horizontal line k=1 inside the clip"
+            );
+            assert!(
+                lum(&buf, 14, 8) >= 140,
+                "horizontal line k=1 reaches the clip edge (col 14)"
+            );
+            assert_eq!(
+                lum(&buf, 18, 8),
+                128,
+                "horizontal line stops at the clip edge (col 18 untouched)"
+            );
             assert_eq!(lum(&buf, 4, 4), 128);
 
             // 3) Below 800%: nothing is drawn, every pixel keeps the untouched image colour.
             let buf = render(full, 7.99);
-            assert!(buf.chunks_exact(4).all(|px| px[0] == 128 && px[1] == 128 && px[2] == 128),
-                "no grid line may be drawn below 800%");
+            assert!(
+                buf.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|px| px[0] == 128 && px[1] == 128 && px[2] == 128),
+                "no grid line may be drawn below 800%"
+            );
 
             // 4) Empty clip rect (viewport off the image): nothing drawn.
-            let buf = render(RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, 8.0);
-            assert!(buf.chunks_exact(4).all(|px| px[0] == 128));
+            let buf = render(
+                RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.0,
+                    h: 0.0,
+                },
+                8.0,
+            );
+            assert!(buf.as_chunks::<4>().0.iter().all(|px| px[0] == 128));
         }
     }
     /// P3-3 at the WARP device level: the compare scene draws picture A left of the
@@ -3713,7 +4319,9 @@ mod tests {
     #[test]
     fn compare_scene_draws_split_wipe_and_side_by_side_with_warp() {
         let Some(rig) = TileRig::new() else {
-            eprintln!("skip compare_scene_draws_split_wipe_and_side_by_side_with_warp: no WARP D2D");
+            eprintln!(
+                "skip compare_scene_draws_split_wipe_and_side_by_side_with_warp: no WARP D2D"
+            );
             return;
         };
         unsafe {
@@ -3721,19 +4329,57 @@ mod tests {
             let (iw, ih) = (32u32, 20u32);
             let max = rig.ctx.GetMaximumBitmapSize();
             // A: opaque red; B: opaque blue — both 32x20.
-            let red = DecodedFrame { width: iw, height: ih, pixels_pbgra: vec![0, 0, 255, 255].repeat((iw * ih) as usize), delay_ms: 0 };
-            let blue = DecodedFrame { width: iw, height: ih, pixels_pbgra: vec![255, 0, 0, 255].repeat((iw * ih) as usize), delay_ms: 0 };
-            let up_a = create_image_upload(&rig.ctx, iw, ih, &red.pixels_pbgra, max, TILE_OVERLAP).expect("upload A");
-            let up_b = create_image_upload(&rig.ctx, iw, ih, &blue.pixels_pbgra, max, TILE_OVERLAP).expect("upload B");
-            let pa = ComparePicture { upload: &up_a, size: (iw, ih), has_alpha: false };
-            let pb = ComparePicture { upload: &up_b, size: (iw, ih), has_alpha: false };
+            let red = DecodedFrame {
+                width: iw,
+                height: ih,
+                pixels_pbgra: [0, 0, 255, 255].repeat((iw * ih) as usize),
+                delay_ms: 0,
+            };
+            let blue = DecodedFrame {
+                width: iw,
+                height: ih,
+                pixels_pbgra: [255, 0, 0, 255].repeat((iw * ih) as usize),
+                delay_ms: 0,
+            };
+            let up_a = create_image_upload(&rig.ctx, iw, ih, &red.pixels_pbgra, max, TILE_OVERLAP)
+                .expect("upload A");
+            let up_b = create_image_upload(&rig.ctx, iw, ih, &blue.pixels_pbgra, max, TILE_OVERLAP)
+                .expect("upload B");
+            let pa = ComparePicture {
+                upload: &up_a,
+                size: (iw, ih),
+                has_alpha: false,
+            };
+            let pb = ComparePicture {
+                upload: &up_b,
+                size: (iw, ih),
+                has_alpha: false,
+            };
             let target = rig.target(vw, vh);
             let render = |spec: CompareSpec, zoom: f32, pan_x: f32| -> Vec<u8> {
                 rig.ctx.SetTarget(&target.bitmap);
                 rig.ctx.BeginDraw();
                 rig.ctx.SetTransform(&Matrix3x2::identity());
-                rig.ctx.Clear(Some(&D2D1_COLOR_F { r: 0.2, g: 0.2, b: 0.2, a: 1.0 }));
-                draw_compare_pictures(&rig.ctx, &pa, &pb, spec, zoom, pan_x, 0.0, vw as f32, vh as f32, false, BgPlate::Dark, None);
+                rig.ctx.Clear(Some(&D2D1_COLOR_F {
+                    r: 0.2,
+                    g: 0.2,
+                    b: 0.2,
+                    a: 1.0,
+                }));
+                draw_compare_pictures(
+                    &rig.ctx,
+                    &pa,
+                    &pb,
+                    spec,
+                    zoom,
+                    pan_x,
+                    0.0,
+                    vw as f32,
+                    vh as f32,
+                    false,
+                    BgPlate::Dark,
+                    None,
+                );
                 rig.ctx.EndDraw(None, None).expect("compare test EndDraw");
                 rig.read(&target, vw, vh)
             };
@@ -3744,54 +4390,165 @@ mod tests {
             let is_red = |c: [i32; 3]| c[0] >= 235 && c[1] <= 20 && c[2] <= 20;
             let is_blue = |c: [i32; 3]| c[2] >= 235 && c[0] <= 20 && c[1] <= 20;
             let is_white = |c: [i32; 3]| c[0] >= 235 && c[1] >= 235 && c[2] >= 235;
-            let is_grey = |c: [i32; 3]| (c[0] - 51).abs() <= 4 && (c[1] - 51).abs() <= 4 && (c[2] - 51).abs() <= 4;
+            let is_grey = |c: [i32; 3]| {
+                (c[0] - 51).abs() <= 4 && (c[1] - 51).abs() <= 4 && (c[2] - 51).abs() <= 4
+            };
 
             // 1) Split-wipe at 400%: the 32x20 pair spans x 0..128, y 20..100 (centred in
             //    the 128x120 viewport), divider at x = 64, handle at (64, 60).
-            let split = CompareSpec { mode: CompareMode::Split, split: 0.5 };
+            let split = CompareSpec {
+                mode: CompareMode::Split,
+                split: 0.5,
+            };
             let buf = render(split, 4.0, 0.0);
-            assert!(is_red(px(&buf, 40, 30)), "left of the divider shows A: {:?}", px(&buf, 40, 30));
-            assert!(is_blue(px(&buf, 90, 30)), "right of the divider shows B: {:?}", px(&buf, 90, 30));
-            assert!(is_grey(px(&buf, 10, 10)), "outside the shared bounds is the substrate: {:?}", px(&buf, 10, 10));
+            assert!(
+                is_red(px(&buf, 40, 30)),
+                "left of the divider shows A: {:?}",
+                px(&buf, 40, 30)
+            );
+            assert!(
+                is_blue(px(&buf, 90, 30)),
+                "right of the divider shows B: {:?}",
+                px(&buf, 90, 30)
+            );
+            assert!(
+                is_grey(px(&buf, 10, 10)),
+                "outside the shared bounds is the substrate: {:?}",
+                px(&buf, 10, 10)
+            );
             // Divider at x = 64: 2px white line on columns 63..64, soft under-stroke beside it.
-            assert!(is_white(px(&buf, 63, 30)), "divider column 63: {:?}", px(&buf, 63, 30));
-            assert!(is_white(px(&buf, 64, 30)), "divider column 64: {:?}", px(&buf, 64, 30));
-            assert!(is_red(px(&buf, 61, 30)), "column 61 is still picture A: {:?}", px(&buf, 61, 30));
-            assert!(is_blue(px(&buf, 67, 30)), "column 67 is still picture B: {:?}", px(&buf, 67, 30));
+            assert!(
+                is_white(px(&buf, 63, 30)),
+                "divider column 63: {:?}",
+                px(&buf, 63, 30)
+            );
+            assert!(
+                is_white(px(&buf, 64, 30)),
+                "divider column 64: {:?}",
+                px(&buf, 64, 30)
+            );
+            assert!(
+                is_red(px(&buf, 61, 30)),
+                "column 61 is still picture A: {:?}",
+                px(&buf, 61, 30)
+            );
+            assert!(
+                is_blue(px(&buf, 67, 30)),
+                "column 67 is still picture B: {:?}",
+                px(&buf, 67, 30)
+            );
             let c62 = px(&buf, 62, 30);
-            assert!(c62[0] > 110 && c62[0] < 210 && c62[1] < 40 && c62[2] < 40, "column 62 is picture A under the soft under-stroke: {c62:?}");
+            assert!(
+                c62[0] > 110 && c62[0] < 210 && c62[1] < 40 && c62[2] < 40,
+                "column 62 is picture A under the soft under-stroke: {c62:?}"
+            );
             let c65 = px(&buf, 65, 30);
-            assert!(c65[2] > 110 && c65[2] < 210 && c65[0] < 40, "column 65 is picture B under the soft under-stroke: {c65:?}");
-            assert!(is_blue(px(&buf, 66, 30)), "column 66 is still picture B: {:?}", px(&buf, 66, 30));
+            assert!(
+                c65[2] > 110 && c65[2] < 210 && c65[0] < 40,
+                "column 65 is picture B under the soft under-stroke: {c65:?}"
+            );
+            assert!(
+                is_blue(px(&buf, 66, 30)),
+                "column 66 is still picture B: {:?}",
+                px(&buf, 66, 30)
+            );
             // The round handle sits at the vertical centre (64, 60): white disc there.
-            assert!(is_white(px(&buf, 64, 60)), "handle centre is the white disc: {:?}", px(&buf, 64, 60));
-            assert!(is_white(px(&buf, 74, 60)), "handle disc at +10px: {:?}", px(&buf, 74, 60));
+            assert!(
+                is_white(px(&buf, 64, 60)),
+                "handle centre is the white disc: {:?}",
+                px(&buf, 64, 60)
+            );
+            assert!(
+                is_white(px(&buf, 74, 60)),
+                "handle disc at +10px: {:?}",
+                px(&buf, 74, 60)
+            );
             // Far from the handle the line is still white (over the substrate below the picture).
-            assert!(is_white(px(&buf, 63, 118)), "divider near the bottom edge: {:?}", px(&buf, 63, 118));
+            assert!(
+                is_white(px(&buf, 63, 118)),
+                "divider near the bottom edge: {:?}",
+                px(&buf, 63, 118)
+            );
 
             // 2) Drag the divider to 25% (x = 32): A now owns columns < 32, B the rest.
-            let dragged = CompareSpec { mode: CompareMode::Split, split: 0.25 };
+            let dragged = CompareSpec {
+                mode: CompareMode::Split,
+                split: 0.25,
+            };
             let buf = render(dragged, 4.0, 0.0);
-            assert!(is_red(px(&buf, 14, 30)), "after drag, column 14 shows A: {:?}", px(&buf, 14, 30));
-            assert!(is_blue(px(&buf, 56, 30)), "after drag, column 56 shows B: {:?}", px(&buf, 56, 30));
-            assert!(is_white(px(&buf, 31, 30)) && is_white(px(&buf, 32, 30)), "divider moved to x=32");
+            assert!(
+                is_red(px(&buf, 14, 30)),
+                "after drag, column 14 shows A: {:?}",
+                px(&buf, 14, 30)
+            );
+            assert!(
+                is_blue(px(&buf, 56, 30)),
+                "after drag, column 56 shows B: {:?}",
+                px(&buf, 56, 30)
+            );
+            assert!(
+                is_white(px(&buf, 31, 30)) && is_white(px(&buf, 32, 30)),
+                "divider moved to x=32"
+            );
 
             // 3) Side-by-side at 100%: panes 0..56 and 72..128, 16px gutter with the hairline.
-            let side = CompareSpec { mode: CompareMode::SideBySide, split: 0.5 };
+            let side = CompareSpec {
+                mode: CompareMode::SideBySide,
+                split: 0.5,
+            };
             let buf = render(side, 1.0, 0.0);
-            assert!(is_red(px(&buf, 20, 60)), "left pane shows A: {:?}", px(&buf, 20, 60));
-            assert!(is_blue(px(&buf, 100, 60)), "right pane shows B: {:?}", px(&buf, 100, 60));
-            assert!(is_grey(px(&buf, 60, 60)), "gutter between the panes is the substrate: {:?}", px(&buf, 60, 60));
-            assert!(is_grey(px(&buf, 76, 60)), "inside the right pane before the picture starts: {:?}", px(&buf, 76, 60));
+            assert!(
+                is_red(px(&buf, 20, 60)),
+                "left pane shows A: {:?}",
+                px(&buf, 20, 60)
+            );
+            assert!(
+                is_blue(px(&buf, 100, 60)),
+                "right pane shows B: {:?}",
+                px(&buf, 100, 60)
+            );
+            assert!(
+                is_grey(px(&buf, 60, 60)),
+                "gutter between the panes is the substrate: {:?}",
+                px(&buf, 60, 60)
+            );
+            assert!(
+                is_grey(px(&buf, 76, 60)),
+                "inside the right pane before the picture starts: {:?}",
+                px(&buf, 76, 60)
+            );
             let mid = px(&buf, 64, 60);
-            assert!(mid[0] > 51 && mid[0] < 120, "gutter hairline is a subtle lift, not a picture: {mid:?}");
+            assert!(
+                mid[0] > 51 && mid[0] < 120,
+                "gutter hairline is a subtle lift, not a picture: {mid:?}"
+            );
             // Pan +10px: BOTH panes shift right by 10 — the pictures start at 22 and 94.
             let buf = render(side, 1.0, 10.0);
-            assert!(is_grey(px(&buf, 16, 60)), "left pane panned: column 16 is substrate: {:?}", px(&buf, 16, 60));
-            assert!(is_red(px(&buf, 30, 60)), "left pane panned: column 30 shows A: {:?}", px(&buf, 30, 60));
-            assert!(is_grey(px(&buf, 88, 60)), "right pane panned by the same 10px: column 88 is substrate: {:?}", px(&buf, 88, 60));
-            assert!(is_blue(px(&buf, 100, 60)), "right pane panned: column 100 shows B: {:?}", px(&buf, 100, 60));
-            assert!(is_red(px(&buf, 40, 60)), "no split divider in side-by-side: {:?}", px(&buf, 40, 60));
+            assert!(
+                is_grey(px(&buf, 16, 60)),
+                "left pane panned: column 16 is substrate: {:?}",
+                px(&buf, 16, 60)
+            );
+            assert!(
+                is_red(px(&buf, 30, 60)),
+                "left pane panned: column 30 shows A: {:?}",
+                px(&buf, 30, 60)
+            );
+            assert!(
+                is_grey(px(&buf, 88, 60)),
+                "right pane panned by the same 10px: column 88 is substrate: {:?}",
+                px(&buf, 88, 60)
+            );
+            assert!(
+                is_blue(px(&buf, 100, 60)),
+                "right pane panned: column 100 shows B: {:?}",
+                px(&buf, 100, 60)
+            );
+            assert!(
+                is_red(px(&buf, 40, 60)),
+                "no split divider in side-by-side: {:?}",
+                px(&buf, 40, 60)
+            );
         }
     }
 }

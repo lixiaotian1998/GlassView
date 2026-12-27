@@ -1,6 +1,6 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use windows::core::{HSTRING, Interface, PCWSTR, PROPVARIANT};
+use windows::core::{Interface, HSTRING, PCWSTR, PROPVARIANT};
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA,
@@ -11,8 +11,7 @@ use windows::Win32::Graphics::Imaging::{
     WICColorContextExifColorSpace, WICColorContextProfile, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 
 use super::{DecodedAsset, DecodedFrame};
@@ -213,7 +212,7 @@ pub(crate) fn encode_multipage_tiff_for_test(path: &Path) -> Result<(), String> 
                 .SetPixelFormat(&mut format)
                 .map_err(|e| e.to_string())?;
             let mut pixels = vec![0u8; 2 * 2 * 4];
-            for (i, px) in pixels.chunks_exact_mut(4).enumerate() {
+            for (i, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 px.copy_from_slice(&[value.wrapping_add(i as u8), 20, 10, 255]);
             }
             frame
@@ -281,11 +280,15 @@ impl IccProfileInfo {
     }
 
     fn color_space_label(&self) -> String {
-        String::from_utf8_lossy(&self.color_space).trim().to_string()
+        String::from_utf8_lossy(&self.color_space)
+            .trim()
+            .to_string()
     }
 
     fn device_class_label(&self) -> String {
-        String::from_utf8_lossy(&self.device_class).trim().to_string()
+        String::from_utf8_lossy(&self.device_class)
+            .trim()
+            .to_string()
     }
 }
 
@@ -311,7 +314,10 @@ pub fn parse_icc_profile(profile: &[u8]) -> Option<IccProfileInfo> {
         }
         let offset = be_u32(&header[4..8])? as usize;
         let size = be_u32(&header[8..12])? as usize;
-        if let Some(data) = offset.checked_add(size).and_then(|end| profile.get(offset..end)) {
+        if let Some(data) = offset
+            .checked_add(size)
+            .and_then(|end| profile.get(offset..end))
+        {
             description = parse_icc_text_tag(data);
             if description.is_some() {
                 break;
@@ -341,7 +347,9 @@ fn parse_icc_text_tag(data: &[u8]) -> Option<String> {
         let offset = be_u32(data.get(24..28)?)? as usize;
         let bytes = data.get(offset..offset.checked_add(length)?)?;
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         let text = String::from_utf16_lossy(&units);
@@ -450,7 +458,10 @@ unsafe fn srgb_destination_contexts(factory: &IWICImagingFactory) -> Vec<IWICCol
         }
     }
     if let Ok(ctx) = factory.CreateColorContext() {
-        if ctx.InitializeFromExifColorSpace(EXIF_COLOR_SPACE_SRGB).is_ok() {
+        if ctx
+            .InitializeFromExifColorSpace(EXIF_COLOR_SPACE_SRGB)
+            .is_ok()
+        {
             out.push(ctx);
         }
     }
@@ -705,9 +716,18 @@ mod tests {
             (b"desc", desc),
             (b"cprt", tag_mluc("Public Domain")),
             (b"wtpt", tag_xyz(0.9642, 1.0, 0.8249)),
-            (b"rXYZ", tag_xyz(colorants[0][0], colorants[0][1], colorants[0][2])),
-            (b"gXYZ", tag_xyz(colorants[1][0], colorants[1][1], colorants[1][2])),
-            (b"bXYZ", tag_xyz(colorants[2][0], colorants[2][1], colorants[2][2])),
+            (
+                b"rXYZ",
+                tag_xyz(colorants[0][0], colorants[0][1], colorants[0][2]),
+            ),
+            (
+                b"gXYZ",
+                tag_xyz(colorants[1][0], colorants[1][1], colorants[1][2]),
+            ),
+            (
+                b"bXYZ",
+                tag_xyz(colorants[2][0], colorants[2][1], colorants[2][2]),
+            ),
             (b"rTRC", trc.clone()),
             (b"gTRC", trc.clone()),
             (b"bTRC", trc),
@@ -790,11 +810,8 @@ mod tests {
     }
 
     fn decode_temp_png(name: &str, bytes: &[u8]) -> Result<DecodedAsset, String> {
-        let path = std::env::temp_dir().join(format!(
-            "glassview-p13-{}-{}.png",
-            std::process::id(),
-            name
-        ));
+        let path =
+            std::env::temp_dir().join(format!("glassview-p13-{}-{}.png", std::process::id(), name));
         std::fs::write(&path, bytes).expect("write temp png");
         let result = decode_with_wic(&path);
         let _ = std::fs::remove_file(&path);
@@ -825,7 +842,10 @@ mod tests {
         assert_eq!(&info.pcs, b"XYZ ");
         assert!(info.is_transformable());
         assert!(!info.is_srgb());
-        assert!(info.needs_transform(), "Display P3 must go through the sRGB transform");
+        assert!(
+            info.needs_transform(),
+            "Display P3 must go through the sRGB transform"
+        );
     }
 
     #[test]
@@ -850,17 +870,23 @@ mod tests {
         );
         let info = parse_icc_profile(&adobe).expect("valid v2-desc profile");
         assert_eq!(info.description, "Adobe RGB (1998)");
-        assert!(info.needs_transform(), "Adobe RGB is a wide gamut that needs converting");
+        assert!(
+            info.needs_transform(),
+            "Adobe RGB is a wide gamut that needs converting"
+        );
 
         // Gray / CMYK data spaces are never sent through the RGB→sRGB transform.
-        let gray = parse_icc_profile(&build_icc("Gray Gamma 2.2", b"GRAY", SRGB_D50, false)).unwrap();
+        let gray =
+            parse_icc_profile(&build_icc("Gray Gamma 2.2", b"GRAY", SRGB_D50, false)).unwrap();
         assert!(!gray.is_transformable());
         assert!(!gray.needs_transform());
-        let cmyk = parse_icc_profile(&build_icc("Coated FOGRA39", b"CMYK", SRGB_D50, false)).unwrap();
+        let cmyk =
+            parse_icc_profile(&build_icc("Coated FOGRA39", b"CMYK", SRGB_D50, false)).unwrap();
         assert!(!cmyk.is_transformable());
 
         // "sRGB Linear" is linear-light: same primaries, different transfer curve → transform.
-        let linear = parse_icc_profile(&build_icc("sRGB Linear", b"RGB ", SRGB_D50, false)).unwrap();
+        let linear =
+            parse_icc_profile(&build_icc("sRGB Linear", b"RGB ", SRGB_D50, false)).unwrap();
         assert!(!linear.is_srgb());
         assert!(linear.needs_transform());
     }
@@ -868,7 +894,7 @@ mod tests {
     #[test]
     fn icc_parser_rejects_garbage_and_truncated_profiles() {
         assert!(parse_icc_profile(&[]).is_none());
-        assert!(parse_icc_profile(&vec![0u8; 200]).is_none()); // no 'acsp' signature
+        assert!(parse_icc_profile(&[0u8; 200]).is_none()); // no 'acsp' signature
         let mut truncated = display_p3_profile();
         truncated.truncate(60);
         assert!(parse_icc_profile(&truncated).is_none());
@@ -882,7 +908,10 @@ mod tests {
         untagged[128..132].copy_from_slice(&0u32.to_be_bytes());
         let info = parse_icc_profile(&untagged).expect("header still valid");
         assert_eq!(info.description, "");
-        assert!(info.needs_transform(), "an unnamed RGB matrix profile is still converted");
+        assert!(
+            info.needs_transform(),
+            "an unnamed RGB matrix profile is still converted"
+        );
     }
 
     // ---------------------------------------------------------------------------------
@@ -898,8 +927,8 @@ mod tests {
     #[test]
     fn wic_converts_display_p3_png_to_srgb() {
         let rgba: Vec<u8> = vec![
-            117, 251, 76, 255,  // sRGB (0, 255, 0)
-            234, 51, 35, 255,   // sRGB (255, 0, 0)
+            117, 251, 76, 255, // sRGB (0, 255, 0)
+            234, 51, 35, 255, // sRGB (255, 0, 0)
             128, 128, 128, 255, // sRGB gray: the D65 white point is shared → stays put
         ];
         let png = encode_png(3, 1, &rgba, Some(&display_p3_profile()));
@@ -908,16 +937,34 @@ mod tests {
 
         // Premultiplied BGRA. Raw green would be [76, 251, 117, 255].
         let green = px(&asset, 0, 0);
-        assert!(green[2] <= 40, "P3 green: red channel should drop from 117 toward 0, got {green:?}");
-        assert!(green[1] >= 248, "P3 green: green channel should reach ~255, got {green:?}");
-        assert!(green[0] <= 40, "P3 green: blue channel should drop from 76 toward 0, got {green:?}");
+        assert!(
+            green[2] <= 40,
+            "P3 green: red channel should drop from 117 toward 0, got {green:?}"
+        );
+        assert!(
+            green[1] >= 248,
+            "P3 green: green channel should reach ~255, got {green:?}"
+        );
+        assert!(
+            green[0] <= 40,
+            "P3 green: blue channel should drop from 76 toward 0, got {green:?}"
+        );
         assert_eq!(green[3], 255);
 
         // Raw red would be [35, 51, 234, 255].
         let red = px(&asset, 1, 0);
-        assert!(red[2] >= 248, "P3 red: red channel should reach ~255, got {red:?}");
-        assert!(red[1] <= 20, "P3 red: green channel should drop from 51 toward 0, got {red:?}");
-        assert!(red[0] <= 40, "P3 red: blue channel should drop from 35 toward 0, got {red:?}");
+        assert!(
+            red[2] >= 248,
+            "P3 red: red channel should reach ~255, got {red:?}"
+        );
+        assert!(
+            red[1] <= 20,
+            "P3 red: green channel should drop from 51 toward 0, got {red:?}"
+        );
+        assert!(
+            red[0] <= 40,
+            "P3 red: blue channel should drop from 35 toward 0, got {red:?}"
+        );
         assert_eq!(red[3], 255);
 
         for c in 0..3 {
@@ -936,21 +983,30 @@ mod tests {
     fn wic_color_transform_preserves_alpha_and_premultiplies() {
         let rgba: Vec<u8> = vec![
             117, 251, 76, 128, // 50% P3 green → sRGB green @ 50%
-            117, 251, 76, 0,   // fully transparent
+            117, 251, 76, 0, // fully transparent
         ];
         let png = encode_png(2, 1, &rgba, Some(&display_p3_profile()));
         let asset = decode_temp_png("p3-alpha", &png).expect("P3 + alpha PNG must decode");
 
         let semi = px(&asset, 0, 0);
-        assert_eq!(semi[3], 128, "alpha must survive the colour transform: {semi:?}");
-        assert!(semi[1] >= 120, "premultiplied green at 50% is ~128, got {semi:?}");
+        assert_eq!(
+            semi[3], 128,
+            "alpha must survive the colour transform: {semi:?}"
+        );
+        assert!(
+            semi[1] >= 120,
+            "premultiplied green at 50% is ~128, got {semi:?}"
+        );
         assert!(
             semi[2] <= 16 && semi[0] <= 16,
             "red/blue premultiplied at 50% ≈ 0 (raw would be 58/38), got {semi:?}"
         );
 
         let clear = px(&asset, 1, 0);
-        assert_eq!(clear[3], 0, "transparent pixel stays transparent: {clear:?}");
+        assert_eq!(
+            clear[3], 0,
+            "transparent pixel stays transparent: {clear:?}"
+        );
         assert!(clear[0] <= 1 && clear[1] <= 1 && clear[2] <= 1, "{clear:?}");
     }
 
@@ -961,9 +1017,15 @@ mod tests {
         let rgba: Vec<u8> = vec![10, 20, 30, 255, 200, 120, 40, 128];
         let untagged =
             decode_temp_png("untagged", &encode_png(2, 1, &rgba, None)).expect("untagged");
-        let tagged = decode_temp_png("srgb", &encode_png(2, 1, &rgba, Some(&srgb_named_profile())))
-            .expect("sRGB-tagged");
-        assert_eq!(untagged.frames[0].pixels_pbgra, tagged.frames[0].pixels_pbgra);
+        let tagged = decode_temp_png(
+            "srgb",
+            &encode_png(2, 1, &rgba, Some(&srgb_named_profile())),
+        )
+        .expect("sRGB-tagged");
+        assert_eq!(
+            untagged.frames[0].pixels_pbgra,
+            tagged.frames[0].pixels_pbgra
+        );
         assert_eq!(px(&tagged, 0, 0), [30, 20, 10, 255]);
         assert_eq!(px(&tagged, 1, 0), [20, 60, 100, 128]);
     }
@@ -974,13 +1036,19 @@ mod tests {
     #[test]
     fn wic_unusable_icc_profiles_fall_back_to_raw_pixels() {
         let rgba: Vec<u8> = vec![117, 251, 76, 255, 10, 20, 30, 255];
-        let untagged = decode_temp_png("raw-ref", &encode_png(2, 1, &rgba, None)).expect("untagged");
+        let untagged =
+            decode_temp_png("raw-ref", &encode_png(2, 1, &rgba, None)).expect("untagged");
         let expected = untagged.frames[0].pixels_pbgra.clone();
 
         // Gray profile: not transformable → raw pixels.
         let gray = decode_temp_png(
             "gray",
-            &encode_png(2, 1, &rgba, Some(&build_icc("Gray Gamma 2.2", b"GRAY", SRGB_D50, false))),
+            &encode_png(
+                2,
+                1,
+                &rgba,
+                Some(&build_icc("Gray Gamma 2.2", b"GRAY", SRGB_D50, false)),
+            ),
         )
         .expect("gray-profile PNG decodes");
         assert_eq!(gray.frames[0].pixels_pbgra, expected);

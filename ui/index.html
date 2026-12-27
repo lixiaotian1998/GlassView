@@ -1059,6 +1059,63 @@
      pill is wider than the usual labels, so tighten the padding to keep one row at 400px. */
   #static-save-modal .modal-btn { padding: 0 12px; white-space: nowrap; }
 
+  /* v0.3.0: original-size multi-image stitch dialog */
+  #stitch-modal .stitch-card {
+    width: min(560px, calc(100vw - 32px));
+    max-height: min(640px, calc(100vh - 32px));
+    padding: 18px;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .stitch-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .stitch-title { font-size: 15px; font-weight: 600; letter-spacing: -0.015em; }
+  .stitch-sub { margin-top: 3px; font-size: 11.5px; opacity: 0.64; line-height: 1.45; }
+  .stitch-close {
+    width: 28px; height: 28px; flex: 0 0 auto; border: none; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.10); color: inherit; cursor: pointer; font-size: 16px;
+    line-height: 1;
+  }
+  body.light .stitch-close { background: rgba(15, 23, 42, 0.08); }
+  .stitch-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+  .stitch-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+  body.light .stitch-seg { background: rgba(15, 23, 42, 0.07); }
+  .stitch-seg button {
+    border: none; height: 28px; padding: 0 11px; border-radius: 999px;
+    background: transparent; color: inherit; font-family: var(--font-ui); font-size: 11.5px;
+    cursor: pointer; opacity: 0.72;
+  }
+  .stitch-seg button.active { background: var(--accent-grad); color: #fff; opacity: 1; }
+  .stitch-size { margin-left: auto; font-size: 11.5px; opacity: 0.72; white-space: nowrap; }
+  .stitch-list {
+    min-height: 68px; max-height: 260px; overflow: auto; display: flex; flex-direction: column;
+    gap: 6px; padding: 2px;
+  }
+  .stitch-empty { padding: 18px 8px; text-align: center; font-size: 12px; opacity: 0.62; }
+  .stitch-row {
+    display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto auto;
+    align-items: center; gap: 8px; padding: 7px 8px; border-radius: 12px;
+    background: rgba(255, 255, 255, 0.055); border: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  body.light .stitch-row { background: rgba(255, 255, 255, 0.58); border-color: rgba(15, 23, 42, 0.08); }
+  .stitch-index { font-size: 11px; opacity: 0.52; text-align: center; }
+  .stitch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .stitch-dims { font-size: 11px; opacity: 0.60; white-space: nowrap; }
+  .stitch-mini {
+    border: none; width: 24px; height: 24px; border-radius: 999px; cursor: pointer;
+    background: rgba(255, 255, 255, 0.09); color: inherit; font-size: 12px;
+  }
+  body.light .stitch-mini { background: rgba(15, 23, 42, 0.07); }
+  .stitch-mini:disabled { opacity: 0.28; cursor: default; }
+  .stitch-mini.danger { color: #fb7185; }
+  .stitch-error { color: #fb7185; font-size: 11.5px; min-height: 16px; }
+  .stitch-error:empty { display: none; }
+  .stitch-foot { display: flex; align-items: center; gap: 8px; }
+  .stitch-foot .stitch-spacer { flex: 1; }
+  .stitch-add { border: none; height: 32px; padding: 0 12px; border-radius: 999px; cursor: pointer; background: rgba(255, 255, 255, 0.09); color: inherit; font-family: var(--font-ui); font-size: 12px; }
+  body.light .stitch-add { background: rgba(15, 23, 42, 0.07); }
+
   /* Welcome Card */
   .welcome-wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
   .welcome-card { width: 368px; padding: 30px 28px; border-radius: 24px; text-align: center; pointer-events: auto; }
@@ -1118,6 +1175,13 @@
     gap: 2px;
   }
   .welcome-link-sep { opacity: 0.35; font-size: 11px; user-select: none; -webkit-user-select: none; }
+  .welcome-stitch-btn {
+    margin-top: 10px; border: 1px solid rgba(56, 189, 248, 0.28);
+    height: 32px; padding: 0 16px; border-radius: 999px; cursor: pointer;
+    background: rgba(56, 189, 248, 0.10); color: inherit; font-family: var(--font-ui);
+    font-size: 12px; font-weight: 500;
+  }
+  body.light .welcome-stitch-btn { background: rgba(14, 165, 233, 0.08); color: #0369a1; }
 
   /* Full-window drag & drop affordance */
   .drop-overlay {
@@ -1934,6 +1998,7 @@
   <!-- P2-1: Canvas Context Menu (View mode right-click) -->
   <div id="context-menu" class="glass-regular lensing context-menu hit-region hidden" role="menu">
     <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'open_file'})"><svg class="ic ctx-ic"><use href="#ctx-ic-open"/></svg><span class="ctx-label">打开…</span><span class="ctx-key">Ctrl+O</span></button>
+    <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'open_stitch'})"><svg class="ic ctx-ic"><use href="#ctx-ic-open"/></svg><span class="ctx-label">拼接多张图片…</span></button>
     <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'paste_image'})"><svg class="ic ctx-ic"><use href="#ctx-ic-paste"/></svg><span class="ctx-label">粘贴</span><span class="ctx-key">Ctrl+V</span></button>
     <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'copy_image'})"><svg class="ic ctx-ic"><use href="#ctx-ic-copy"/></svg><span class="ctx-label">复制图片</span><span class="ctx-key">Ctrl+C</span></button>
     <span class="ctx-sep"></span>
@@ -2044,6 +2109,39 @@
     </div>
   </div>
 
+  <!-- v0.3.0: original-size multi-image stitch dialog -->
+  <div id="stitch-modal" class="modal-backdrop hit-region hidden">
+    <div class="glass-regular lensing modal-card stitch-card">
+      <div class="stitch-head">
+        <div>
+          <div class="stitch-title">拼接多张图片</div>
+          <div class="stitch-sub">保持每张图片原始像素尺寸，不缩放；可拖入图片或按 Ctrl+V 追加。</div>
+        </div>
+        <button class="stitch-close" type="button" aria-label="关闭" onclick="send({type:'stitch_cancel'})">×</button>
+      </div>
+      <div class="stitch-controls">
+        <div class="stitch-seg" role="group" aria-label="拼接方向">
+          <button id="stitch-dir-vertical" type="button" onclick="send({type:'stitch_set_direction',direction:'vertical'})">纵向</button>
+          <button id="stitch-dir-horizontal" type="button" onclick="send({type:'stitch_set_direction',direction:'horizontal'})">横向</button>
+        </div>
+        <div class="stitch-seg" role="group" aria-label="背景">
+          <button id="stitch-bg-white" type="button" onclick="send({type:'stitch_set_background',background:'white'})">白底</button>
+          <button id="stitch-bg-transparent" type="button" onclick="send({type:'stitch_set_background',background:'transparent'})">透明</button>
+        </div>
+        <span class="stitch-size" id="stitch-size">0 × 0</span>
+      </div>
+      <div class="stitch-list" id="stitch-list"></div>
+      <div class="stitch-error" id="stitch-error"></div>
+      <div class="stitch-foot">
+        <button class="stitch-add" type="button" onclick="send({type:'open_stitch'})">添加图片…</button>
+        <button class="stitch-add" type="button" onclick="send({type:'stitch_paste'})">粘贴图片</button>
+        <span class="stitch-spacer"></span>
+        <button class="modal-btn" type="button" onclick="send({type:'stitch_cancel'})">取消</button>
+        <button class="modal-btn primary" id="btn-stitch-confirm" type="button" onclick="send({type:'stitch_confirm'})">生成拼接图</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Welcome Card -->
   <div id="welcome-wrap" class="welcome-wrap">
     <div class="glass-regular lensing welcome-card hit-region">
@@ -2053,6 +2151,7 @@
       <div class="welcome-title">琉璃看图</div>
       <div class="welcome-sub">拖入任意图片到此窗口，或点击下方按钮极速打开。支持全格式看图、实时液态玻璃透明度调节与矢量化标注裁剪。</div>
       <button class="primary-pill" onclick="send({type:'open_file'})">打开图片文件</button>
+      <div><button class="welcome-stitch-btn" onclick="send({type:'open_stitch'})">拼接多张图片</button></div>
       <div class="welcome-hint">支持拖入图片或 Ctrl+V 直接粘贴</div>
       <div class="welcome-link-row">
         <button class="link-btn" onclick="send({type:'paste_image'})">Ctrl+V 粘贴图片</button>
@@ -2139,6 +2238,10 @@
   let recycleConfirmOpen = false;
   // P2-3: glass static-rasterization risk dialog (animated GIF/WebP, SVG saves).
   let staticSaveOpen = false;
+  // v0.3.0: original-size multi-image stitch dialog (host-driven).
+  let stitchOpen = false;
+  let stitchBusy = false;
+  let stitchDraft = { sources: [], direction: 'vertical', background: 'white', output_width: 0, output_height: 0, error: '' };
   // P3-1: high-zoom pixel grid toggle, canvas colour eyedropper state and the
   // "正在解码…" shimmer pill hide timer.
   let pixelGrid = true;
@@ -2239,7 +2342,7 @@
   // with the settings / update cards: only one may be open, and body.popover-open hides
   // the left/right chevrons so they never ghost through the panel edge at 400px.
   function syncPopoverClass() {
-    document.body.classList.toggle('popover-open', settingsOpen || updateCardOpen || infoOpen || contextMenuOpen || recycleConfirmOpen || staticSaveOpen);
+    document.body.classList.toggle('popover-open', settingsOpen || updateCardOpen || infoOpen || contextMenuOpen || recycleConfirmOpen || staticSaveOpen || stitchOpen);
     reportPopoverState();
   }
 
@@ -2254,7 +2357,7 @@
 
   function reportPopoverState() {
     if (!uiStateReceived) return;
-    const open = anyPopoverOpen();
+    const open = anyPopoverOpen() || stitchOpen;
     if (open === lastPopoverReported) return;
     lastPopoverReported = open;
     send({ type: 'popover_state', open });
@@ -3488,6 +3591,88 @@
     requestAnimationFrame(reportHitRegions);
   }
 
+  window.__glassview_stitch_update = function (d) {
+    stitchOpen = true;
+    stitchBusy = !!(d.toast && String(d.toast).indexOf('正在生成') >= 0);
+    stitchDraft = {
+      sources: Array.isArray(d.sources) ? d.sources : [],
+      direction: d.direction === 'horizontal' ? 'horizontal' : 'vertical',
+      background: d.background === 'transparent' ? 'transparent' : 'white',
+      output_width: Number(d.output_width) || 0,
+      output_height: Number(d.output_height) || 0,
+      error: d.error || ''
+    };
+    document.getElementById('stitch-modal').classList.remove('hidden');
+    document.body.classList.remove('chrome-hidden');
+    clearTimeout(hideTimer);
+    document.getElementById('stitch-dir-vertical').classList.toggle('active', stitchDraft.direction === 'vertical');
+    document.getElementById('stitch-dir-horizontal').classList.toggle('active', stitchDraft.direction === 'horizontal');
+    document.getElementById('stitch-bg-white').classList.toggle('active', stitchDraft.background === 'white');
+    document.getElementById('stitch-bg-transparent').classList.toggle('active', stitchDraft.background === 'transparent');
+    document.getElementById('stitch-size').textContent = stitchDraft.output_width > 0
+      ? stitchDraft.output_width + ' × ' + stitchDraft.output_height
+      : '尺寸超出限制';
+    document.getElementById('stitch-error').textContent = stitchDraft.error || '';
+    const list = document.getElementById('stitch-list');
+    list.innerHTML = '';
+    if (!stitchDraft.sources.length) {
+      const empty = document.createElement('div');
+      empty.className = 'stitch-empty';
+      empty.textContent = '尚未添加图片';
+      list.appendChild(empty);
+    } else {
+      stitchDraft.sources.forEach((src, i) => {
+        const row = document.createElement('div');
+        row.className = 'stitch-row';
+        const idx = document.createElement('span');
+        idx.className = 'stitch-index';
+        idx.textContent = String(i + 1);
+        const name = document.createElement('span');
+        name.className = 'stitch-name';
+        name.textContent = src.name || '剪贴板图片';
+        name.title = src.name || '剪贴板图片';
+        const dims = document.createElement('span');
+        dims.className = 'stitch-dims';
+        dims.textContent = (src.width || 0) + ' × ' + (src.height || 0);
+        const up = document.createElement('button');
+        up.className = 'stitch-mini';
+        up.type = 'button';
+        up.textContent = '↑';
+        up.disabled = i === 0 || stitchBusy;
+        up.onclick = () => send({ type: 'stitch_move', index: i, delta: -1 });
+        const down = document.createElement('button');
+        down.className = 'stitch-mini';
+        down.type = 'button';
+        down.textContent = '↓';
+        down.disabled = i === stitchDraft.sources.length - 1 || stitchBusy;
+        down.onclick = () => send({ type: 'stitch_move', index: i, delta: 1 });
+        const del = document.createElement('button');
+        del.className = 'stitch-mini danger';
+        del.type = 'button';
+        del.textContent = '×';
+        del.title = '移除';
+        del.disabled = stitchBusy;
+        del.onclick = () => send({ type: 'stitch_remove', index: i });
+        row.append(idx, name, dims, up, down, del);
+        list.appendChild(row);
+      });
+    }
+    const confirm = document.getElementById('btn-stitch-confirm');
+    confirm.disabled = stitchBusy || !!stitchDraft.error || !stitchDraft.sources.length;
+    confirm.style.opacity = confirm.disabled ? '0.55' : '1';
+    if (d.toast) showToast(d.toast);
+    requestAnimationFrame(reportHitRegions);
+    requestAnimationFrame(reportGlassRegions);
+  };
+
+  window.__glassview_stitch_close = function () {
+    stitchOpen = false;
+    stitchBusy = false;
+    document.getElementById('stitch-modal').classList.add('hidden');
+    syncPopoverClass();
+    requestAnimationFrame(reportHitRegions);
+  };
+
   window.__glassview_update_status = function(u) {
     if (u.available) {
       document.getElementById('update-pill-ver').textContent = 'v' + u.version;
@@ -3625,9 +3810,9 @@
     // P3-4 fix: in borderless fullscreen the floating chrome always auto-hides after the
     // idle delay — even when the windowed 「纯享自动隐身」 switch is off — so the picture
     // is never permanently covered in fullscreen.
-    if (editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen) {
+    if (editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen && !stitchOpen) {
       hideTimer = setTimeout(() => {
-        if (hasImage && editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen) {
+        if (hasImage && editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen && !stitchOpen) {
           document.body.classList.add('chrome-hidden');
           hideTooltip();
           reportHitRegions();
@@ -3664,6 +3849,18 @@
       if (k !== 'Escape' || t.id === 'ime-input' || t.id === 'cp-hex') return;
     }
     const lower = k.length === 1 ? k.toLowerCase() : k;
+    if (stitchOpen) {
+      if (k === 'Escape') {
+        e.preventDefault();
+        send({ type: 'stitch_cancel' });
+      } else if (e.ctrlKey && !e.altKey && !e.metaKey && lower === 'v') {
+        e.preventDefault();
+        send({ type: 'stitch_paste' });
+      } else if (e.ctrlKey || e.altKey || e.metaKey) {
+        e.preventDefault();
+      }
+      return;
+    }
     // P2-3: the static-rasterization risk dialog is modal: Esc cancels, Ctrl combos are
     // swallowed (no Save / Save-As / paste behind the question), everything else ignored.
     if (staticSaveOpen) {
@@ -3821,6 +4018,11 @@
       clearTimeout(hideTimer);
     }
     document.getElementById('recycle-modal').classList.toggle('hidden', !recycleNow);
+    if (stitchOpen && !recycleNow && !staticSaveNow) {
+      document.getElementById('stitch-modal').classList.remove('hidden');
+      document.body.classList.remove('chrome-hidden');
+      clearTimeout(hideTimer);
+    }
     syncPopoverClass();
 
     // P2-3: glass static-rasterization risk dialog — shown before Ctrl+S / 保存 on a

@@ -20,8 +20,8 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, MessageBoxW, IDYES, MB_DEFBUTTON1, MB_ICONWARNING, MB_SETFOREGROUND,
-    MB_YESNO, SW_SHOW,
+    GetClientRect, MessageBoxW, IDYES, MB_DEFBUTTON1, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
+    SW_SHOW,
 };
 
 use crate::app::compare::CompareMode;
@@ -29,7 +29,10 @@ use crate::app::config::{
     BgPlate, ThemeMode, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
 };
 use crate::app::folder_nav::SortMode;
-use crate::editor::document::{BoxShape, CropAspect, EditorMode, MosaicMode, StrokeVariant, ToolKind};
+use crate::editor::document::{
+    BoxShape, CropAspect, EditorMode, MosaicMode, StrokeVariant, ToolKind,
+};
+use crate::io::stitch::{StitchBackground, StitchDirection};
 use crate::render::glass::GlassRect;
 
 const EMBEDDED_UI_HTML: &str = include_str!("../../ui/index.html");
@@ -85,6 +88,18 @@ pub enum UiAction {
     RotateCw,
     FlipH,
     OpenFile,
+    /// v0.3.0: choose several images and open the original-size stitch dialog.
+    OpenStitch,
+    StitchRemove(usize),
+    StitchMove {
+        index: usize,
+        delta: isize,
+    },
+    StitchSetDirection(StitchDirection),
+    StitchSetBackground(StitchBackground),
+    StitchConfirm,
+    StitchCancel,
+    StitchPaste,
     CopyImage,
     /// P1-1: Ctrl+V — paste the clipboard image (PNG / CF_DIBV5 / CF_DIB / CF_HDROP).
     PasteImage,
@@ -110,7 +125,10 @@ pub enum UiAction {
     ApplyCrop,
     CancelCrop,
     ResetCrop,
-    CommitText { edit_id: u64, text: String },
+    CommitText {
+        edit_id: u64,
+        text: String,
+    },
     CancelText,
     Save,
     SaveAs,
@@ -258,8 +276,8 @@ impl WebViewHost {
         let user_data_dir = user_data_folder();
         let user_data_h = HSTRING::from(user_data_dir.as_os_str());
 
-        let env_handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
-            move |result, env| {
+        let env_handler =
+            CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {
                 if let Err(err) = result {
                     // P1-2: runtime detected but the environment could not be created —
                     // same native guidance, with the HRESULT in the message.
@@ -267,10 +285,7 @@ impl WebViewHost {
                     return Ok(());
                 }
                 let Some(env) = env else {
-                    show_webview2_guidance(
-                        hwnd,
-                        WebView2Failure::EnvironmentFailed(E_FAIL.0),
-                    );
+                    show_webview2_guidance(hwnd, WebView2Failure::EnvironmentFailed(E_FAIL.0));
                     return Ok(());
                 };
                 let Ok(env3) = env.cast::<ICoreWebView2Environment3>() else {
@@ -286,106 +301,100 @@ impl WebViewHost {
                 let visual_inner = webview_visual.clone();
                 let on_action_inner = on_action.clone();
 
-                let ctrl_handler =
-                    CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
-                        move |res, comp_ctrl| {
-                            if let Err(err) = res {
+                let ctrl_handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(
+                    Box::new(move |res, comp_ctrl| {
+                        if let Err(err) = res {
+                            show_webview2_guidance(hwnd, classify_webview2_failure(err.code().0));
+                            return Ok(());
+                        }
+                        let Some(comp_ctrl) = comp_ctrl else {
+                            show_webview2_guidance(
+                                hwnd,
+                                WebView2Failure::EnvironmentFailed(E_FAIL.0),
+                            );
+                            return Ok(());
+                        };
+                        unsafe {
+                            let _ = comp_ctrl.SetRootVisualTarget(&visual_inner);
+
+                            if let Ok(ctrl2) = comp_ctrl.cast::<ICoreWebView2Controller2>() {
+                                let _ = ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                                    A: 0,
+                                    R: 0,
+                                    G: 0,
+                                    B: 0,
+                                });
+                            }
+
+                            let Ok(ctrl) = comp_ctrl.cast::<ICoreWebView2Controller>() else {
                                 show_webview2_guidance(
                                     hwnd,
-                                    classify_webview2_failure(err.code().0),
+                                    WebView2Failure::EnvironmentFailed(E_NOINTERFACE.0),
                                 );
                                 return Ok(());
-                            }
-                            let Some(comp_ctrl) = comp_ctrl else {
+                            };
+
+                            let mut rect = RECT::default();
+                            let _ = GetClientRect(hwnd, &mut rect);
+                            let _ = ctrl.SetBounds(rect);
+                            let _ = ctrl.SetIsVisible(true);
+
+                            if let Ok(wv) = ctrl.CoreWebView2() {
+                                if let Ok(settings) = wv.Settings() {
+                                    let _ = settings.SetAreDefaultContextMenusEnabled(false);
+                                    let _ = settings.SetAreDevToolsEnabled(cfg!(debug_assertions));
+                                    let _ = settings.SetIsStatusBarEnabled(false);
+                                    let _ = settings.SetIsZoomControlEnabled(false);
+                                }
+
+                                let action_cb = on_action_inner.clone();
+                                let msg_handler = WebMessageReceivedEventHandler::create(Box::new(
+                                    move |_sender, args| {
+                                        if let Some(args) = args {
+                                            let mut raw = windows::core::PWSTR::null();
+                                            if args.TryGetWebMessageAsString(&mut raw).is_ok()
+                                                && !raw.is_null()
+                                            {
+                                                let s = raw.to_string().unwrap_or_default();
+                                                windows::Win32::System::Com::CoTaskMemFree(Some(
+                                                    raw.0 as *const _,
+                                                ));
+                                                if let Some(act) = parse_ui_action(&s) {
+                                                    action_cb(act);
+                                                }
+                                            }
+                                        }
+                                        Ok(())
+                                    },
+                                ));
+                                let mut token = EventRegistrationToken::default();
+                                let _ = wv.add_WebMessageReceived(&msg_handler, &mut token);
+
+                                let html_h = HSTRING::from(render_embedded_ui());
+                                let _ = wv.NavigateToString(PCWSTR(html_h.as_ptr()));
+
+                                let mut h = host_inner.borrow_mut();
+                                h.controller = Some(ctrl);
+                                h.comp_controller = Some(comp_ctrl);
+                                h.webview = Some(wv);
+                            } else {
+                                // The controller exists but has no CoreWebView2 to drive:
+                                // same guidance as any other environment failure.
                                 show_webview2_guidance(
                                     hwnd,
                                     WebView2Failure::EnvironmentFailed(E_FAIL.0),
                                 );
-                                return Ok(());
-                            };
-                            unsafe {
-                                let _ = comp_ctrl.SetRootVisualTarget(&visual_inner);
-
-                                if let Ok(ctrl2) = comp_ctrl.cast::<ICoreWebView2Controller2>() {
-                                    let _ = ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
-                                        A: 0,
-                                        R: 0,
-                                        G: 0,
-                                        B: 0,
-                                    });
-                                }
-
-                                let Ok(ctrl) = comp_ctrl.cast::<ICoreWebView2Controller>() else {
-                                    show_webview2_guidance(
-                                        hwnd,
-                                        WebView2Failure::EnvironmentFailed(E_NOINTERFACE.0),
-                                    );
-                                    return Ok(());
-                                };
-
-                                let mut rect = RECT::default();
-                                let _ = GetClientRect(hwnd, &mut rect);
-                                let _ = ctrl.SetBounds(rect);
-                                let _ = ctrl.SetIsVisible(true);
-
-                                if let Ok(wv) = ctrl.CoreWebView2() {
-                                    if let Ok(settings) = wv.Settings() {
-                                        let _ = settings.SetAreDefaultContextMenusEnabled(false);
-                                        let _ =
-                                            settings.SetAreDevToolsEnabled(cfg!(debug_assertions));
-                                        let _ = settings.SetIsStatusBarEnabled(false);
-                                        let _ = settings.SetIsZoomControlEnabled(false);
-                                    }
-
-                                    let action_cb = on_action_inner.clone();
-                                    let msg_handler = WebMessageReceivedEventHandler::create(
-                                        Box::new(move |_sender, args| {
-                                            if let Some(args) = args {
-                                                let mut raw = windows::core::PWSTR::null();
-                                                if args.TryGetWebMessageAsString(&mut raw).is_ok()
-                                                    && !raw.is_null()
-                                                {
-                                                    let s = raw.to_string().unwrap_or_default();
-                                                    windows::Win32::System::Com::CoTaskMemFree(
-                                                        Some(raw.0 as *const _),
-                                                    );
-                                                    if let Some(act) = parse_ui_action(&s) {
-                                                        action_cb(act);
-                                                    }
-                                                }
-                                            }
-                                            Ok(())
-                                        }),
-                                    );
-                                    let mut token = EventRegistrationToken::default();
-                                    let _ = wv.add_WebMessageReceived(&msg_handler, &mut token);
-
-                                    let html_h = HSTRING::from(render_embedded_ui());
-                                    let _ = wv.NavigateToString(PCWSTR(html_h.as_ptr()));
-
-                                    let mut h = host_inner.borrow_mut();
-                                    h.controller = Some(ctrl);
-                                    h.comp_controller = Some(comp_ctrl);
-                                    h.webview = Some(wv);
-                                } else {
-                                    // The controller exists but has no CoreWebView2 to drive:
-                                    // same guidance as any other environment failure.
-                                    show_webview2_guidance(
-                                        hwnd,
-                                        WebView2Failure::EnvironmentFailed(E_FAIL.0),
-                                    );
-                                }
                             }
-                            Ok(())
-                        },
-                    ));
+                        }
+                        Ok(())
+                    }),
+                );
 
                 unsafe {
                     let _ = env3.CreateCoreWebView2CompositionController(hwnd, &ctrl_handler);
                 }
                 Ok(())
-            },
-        ));
+            }));
 
         unsafe {
             let _ = CreateCoreWebView2EnvironmentWithOptions(
@@ -584,7 +593,8 @@ pub fn show_webview2_guidance(hwnd: HWND, reason: WebView2Failure) -> WebView2Gu
         "[GlassView] WebView2 unavailable ({}): showing native guidance dialog",
         match reason {
             WebView2Failure::RuntimeMissing => "runtime missing".to_string(),
-            WebView2Failure::EnvironmentFailed(hr) => format!("environment failed 0x{:08X}", hr as u32),
+            WebView2Failure::EnvironmentFailed(hr) =>
+                format!("environment failed 0x{:08X}", hr as u32),
         }
     );
     let body = HSTRING::from(webview2_guidance_body(reason));
@@ -635,7 +645,9 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
             pill_opacity: extract_json_f32(raw, "pill_opacity").unwrap_or(0.85),
             // Slider range is 8..=36 CSS px; anything else is clamped here as well as in
             // AppConfig::clamp so a hand-crafted message can never push a wild sigma.
-            blur_radius: extract_json_i32(raw, "blur_radius").unwrap_or(22).clamp(8, 36) as u32,
+            blur_radius: extract_json_i32(raw, "blur_radius")
+                .unwrap_or(22)
+                .clamp(8, 36) as u32,
         }),
         "set_theme_mode" => {
             let mode = extract_json_str(raw, "mode").unwrap_or_else(|| "system".to_string());
@@ -664,6 +676,23 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
         "rotate_cw" => Some(UiAction::RotateCw),
         "flip_h" => Some(UiAction::FlipH),
         "open_file" => Some(UiAction::OpenFile),
+        "open_stitch" => Some(UiAction::OpenStitch),
+        "stitch_remove" => Some(UiAction::StitchRemove(
+            extract_json_i64(raw, "index").unwrap_or(-1).max(0) as usize,
+        )),
+        "stitch_move" => Some(UiAction::StitchMove {
+            index: extract_json_i64(raw, "index").unwrap_or(-1).max(0) as usize,
+            delta: extract_json_i64(raw, "delta").unwrap_or(0) as isize,
+        }),
+        "stitch_set_direction" => Some(UiAction::StitchSetDirection(StitchDirection::from_str(
+            &extract_json_str(raw, "direction").unwrap_or_default(),
+        ))),
+        "stitch_set_background" => Some(UiAction::StitchSetBackground(StitchBackground::from_str(
+            &extract_json_str(raw, "background").unwrap_or_default(),
+        ))),
+        "stitch_confirm" => Some(UiAction::StitchConfirm),
+        "stitch_cancel" => Some(UiAction::StitchCancel),
+        "stitch_paste" => Some(UiAction::StitchPaste),
         "copy_image" => Some(UiAction::CopyImage),
         "paste_image" => Some(UiAction::PasteImage),
         "toggle_anim" => Some(UiAction::ToggleAnim),
@@ -694,10 +723,14 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
         )),
         // P2-2: independent font size (20..=72) and callout badge radius presets.
         "set_font_size" => Some(UiAction::SetFontSize(
-            extract_json_f32(raw, "size").unwrap_or(24.0).clamp(20.0, 72.0),
+            extract_json_f32(raw, "size")
+                .unwrap_or(24.0)
+                .clamp(20.0, 72.0),
         )),
         "set_callout_size" => Some(UiAction::SetCalloutSize(
-            extract_json_f32(raw, "radius").unwrap_or(28.0).clamp(12.0, 64.0),
+            extract_json_f32(raw, "radius")
+                .unwrap_or(28.0)
+                .clamp(12.0, 64.0),
         )),
         "set_box_shape" => Some(UiAction::SetBoxShape(BoxShape::from_str(
             &extract_json_str(raw, "shape").unwrap_or_default(),
@@ -710,7 +743,11 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
         ))),
         "set_text_bg" => {
             let v = extract_json_i64(raw, "rgb").unwrap_or(-1);
-            Some(UiAction::SetTextBg(if v < 0 { None } else { Some(v as u32) }))
+            Some(UiAction::SetTextBg(if v < 0 {
+                None
+            } else {
+                Some(v as u32)
+            }))
         }
         "undo" => Some(UiAction::Undo),
         "redo" => Some(UiAction::Redo),
@@ -1005,12 +1042,18 @@ mod tests {
         ));
         assert!(matches!(
             parse_ui_action(r#"{"type":"filmstrip_thumbs","start":4,"count":12}"#),
-            Some(UiAction::FilmstripThumbs { start: 4, count: 12 })
+            Some(UiAction::FilmstripThumbs {
+                start: 4,
+                count: 12
+            })
         ));
         // The range is capped so a hand-crafted message cannot queue hundreds of decodes.
         assert!(matches!(
             parse_ui_action(r#"{"type":"filmstrip_thumbs","start":0,"count":9999}"#),
-            Some(UiAction::FilmstripThumbs { start: 0, count: 64 })
+            Some(UiAction::FilmstripThumbs {
+                start: 0,
+                count: 64
+            })
         ));
         // Info overlay / Recycle Bin / Explorer reveal.
         assert!(matches!(
@@ -1051,20 +1094,38 @@ mod tests {
             Some(UiAction::StaticSaveChoice(c)) => c,
             other => panic!("expected StaticSaveChoice, got {other:?}"),
         };
-        assert_eq!(choice(r#"{"type":"static_save_choice","choice":"copy"}"#), "copy");
-        assert_eq!(choice(r#"{"type":"static_save_choice","choice":"continue"}"#), "continue");
-        assert_eq!(choice(r#"{"type":"static_save_choice","choice":"cancel"}"#), "cancel");
+        assert_eq!(
+            choice(r#"{"type":"static_save_choice","choice":"copy"}"#),
+            "copy"
+        );
+        assert_eq!(
+            choice(r#"{"type":"static_save_choice","choice":"continue"}"#),
+            "continue"
+        );
+        assert_eq!(
+            choice(r#"{"type":"static_save_choice","choice":"cancel"}"#),
+            "cancel"
+        );
         // Unknown choice text is passed through; the window treats anything but
         // copy/continue as cancel.
-        assert_eq!(choice(r#"{"type":"static_save_choice","choice":"wat"}"#), "wat");
+        assert_eq!(
+            choice(r#"{"type":"static_save_choice","choice":"wat"}"#),
+            "wat"
+        );
         assert_eq!(choice(r#"{"type":"static_save_choice"}"#), "cancel");
         // P2-5: popover visibility mirror for the native Esc layering.
         let popover = |raw: &str| match parse_ui_action(raw) {
             Some(UiAction::PopoverState(open)) => Some(open),
             _ => None,
         };
-        assert_eq!(popover(r#"{"type":"popover_state","open":true}"#), Some(true));
-        assert_eq!(popover(r#"{"type":"popover_state","open":false}"#), Some(false));
+        assert_eq!(
+            popover(r#"{"type":"popover_state","open":true}"#),
+            Some(true)
+        );
+        assert_eq!(
+            popover(r#"{"type":"popover_state","open":false}"#),
+            Some(false)
+        );
         // A malformed / missing flag is treated as "nothing open" — Esc then behaves as before.
         assert_eq!(popover(r#"{"type":"popover_state"}"#), Some(false));
     }
@@ -1080,11 +1141,23 @@ mod tests {
                 assert_eq!(rects.len(), 2);
                 assert_eq!(
                     rects[0],
-                    GlassRect { x: 12.5, y: 10.0, w: 218.25, h: 36.0, radius: 18.0 }
+                    GlassRect {
+                        x: 12.5,
+                        y: 10.0,
+                        w: 218.25,
+                        h: 36.0,
+                        radius: 18.0
+                    }
                 );
                 assert_eq!(
                     rects[1],
-                    GlassRect { x: -4.0, y: 56.0, w: 304.0, h: 480.0, radius: 20.0 }
+                    GlassRect {
+                        x: -4.0,
+                        y: 56.0,
+                        w: 304.0,
+                        h: 480.0,
+                        radius: 20.0
+                    }
                 );
             }
             other => panic!("expected GlassRegions, got {other:?}"),
@@ -1098,7 +1171,10 @@ mod tests {
         let msg = r#"{"type":"glass_regions","rects":[]}"#;
         assert!(matches!(parse_ui_action(msg), Some(UiAction::GlassRegions(v)) if v.is_empty()));
         assert_eq!(parse_glass_rects(r#"{"type":"glass_regions"}"#).len(), 0);
-        assert_eq!(parse_glass_rects(r#"{"type":"glass_regions","rects":[{"x":1}"#).len(), 0);
+        assert_eq!(
+            parse_glass_rects(r#"{"type":"glass_regions","rects":[{"x":1}"#).len(),
+            0
+        );
     }
 
     #[test]
@@ -1108,7 +1184,11 @@ mod tests {
                 r#"{{"type":"set_opacity","window_opacity":0.62,"pill_opacity":0.8,"blur_radius":{blur}}}"#
             );
             match parse_ui_action(&msg) {
-                Some(UiAction::SetOpacity { window_opacity, pill_opacity, blur_radius }) => {
+                Some(UiAction::SetOpacity {
+                    window_opacity,
+                    pill_opacity,
+                    blur_radius,
+                }) => {
                     assert!((window_opacity - 0.62).abs() < 1e-6);
                     assert!((pill_opacity - 0.8).abs() < 1e-6);
                     blur_radius
@@ -1132,9 +1212,18 @@ mod tests {
     #[test]
     fn webview2_failure_hresults_are_classified() {
         // The loader's "no runtime installed" codes → RuntimeMissing.
-        assert_eq!(classify_webview2_failure(0x80070002u32 as i32), WebView2Failure::RuntimeMissing);
-        assert_eq!(classify_webview2_failure(0x80070003u32 as i32), WebView2Failure::RuntimeMissing);
-        assert_eq!(classify_webview2_failure(0x80070490u32 as i32), WebView2Failure::RuntimeMissing);
+        assert_eq!(
+            classify_webview2_failure(0x80070002u32 as i32),
+            WebView2Failure::RuntimeMissing
+        );
+        assert_eq!(
+            classify_webview2_failure(0x80070003u32 as i32),
+            WebView2Failure::RuntimeMissing
+        );
+        assert_eq!(
+            classify_webview2_failure(0x80070490u32 as i32),
+            WebView2Failure::RuntimeMissing
+        );
         // Anything else is an environment failure that keeps its HRESULT for the message.
         assert_eq!(
             classify_webview2_failure(0x80070005u32 as i32),
@@ -1154,7 +1243,8 @@ mod tests {
         assert!(missing.contains("仅基础看图"));
         assert!(missing.contains("微软官方下载页"));
 
-        let failed = webview2_guidance_body(WebView2Failure::EnvironmentFailed(0x80070005u32 as i32));
+        let failed =
+            webview2_guidance_body(WebView2Failure::EnvironmentFailed(0x80070005u32 as i32));
         assert!(failed.contains("初始化失败"));
         assert!(failed.contains("0x80070005"));
         assert!(failed.contains("悬浮工具栏无法加载"));
@@ -1166,7 +1256,8 @@ mod tests {
 
     #[test]
     fn webview2_download_url_is_the_official_microsoft_page() {
-        assert!(WEBVIEW2_DOWNLOAD_URL.starts_with("https://developer.microsoft.com/microsoft-edge/webview2"));
+        assert!(WEBVIEW2_DOWNLOAD_URL
+            .starts_with("https://developer.microsoft.com/microsoft-edge/webview2"));
         assert!(!WEBVIEW2_DOWNLOAD_URL.contains(' '));
         assert!(WEBVIEW2_GUIDANCE_TITLE.contains("WebView2"));
     }

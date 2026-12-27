@@ -206,7 +206,7 @@ pub fn decode_webp(raw: &[u8]) -> Result<DecodedAsset, String> {
 
 fn rgb_to_pbgra(rgb: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity((rgb.len() / 3) * 4);
-    for px in rgb.chunks_exact(3) {
+    for px in rgb.as_chunks::<3>().0 {
         out.push(px[2]);
         out.push(px[1]);
         out.push(px[0]);

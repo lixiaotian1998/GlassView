@@ -29,12 +29,46 @@ use crate::decode::DecodedFrame;
 use crate::editor::document::{AnnotationDocument, RectF};
 use crate::render::annotations::{create_dwrite_factory, draw_annotation_item};
 
+/// Upper bound for an offscreen export/composite buffer. Keeping this explicit prevents a
+/// corrupt crop or oversized source from turning into a multi-gigabyte allocation.
+pub const MAX_EXPORT_PIXELS: u64 = 120_000_000;
+
+fn checked_output_buffer(width: u32, height: u32) -> Result<(u32, usize), String> {
+    let stride = width
+        .checked_mul(4)
+        .ok_or_else(|| format!("导出尺寸溢出: {width}×{height} 的行跨度超出 32 位范围"))?;
+    let pixels = (width as u64)
+        .checked_mul(height as u64)
+        .ok_or_else(|| format!("导出尺寸溢出: {width}×{height}"))?;
+    if pixels > MAX_EXPORT_PIXELS {
+        return Err(format!(
+            "导出图片过大: {width}×{height}（{} 万像素，上限 {} 万像素）",
+            pixels / 10_000,
+            MAX_EXPORT_PIXELS / 10_000
+        ));
+    }
+    let bytes = (stride as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| format!("导出缓冲溢出: {width}×{height}"))?;
+    Ok((stride, bytes))
+}
+
 /// Composites the original frame + non-destructive crop + rotation/flip + all vector annotations
 /// onto an offscreen Direct2D/WIC target, returning a pixel-accurate `DecodedFrame`.
 pub fn composite_document(
     frame: &DecodedFrame,
     doc: &AnnotationDocument,
 ) -> Result<DecodedFrame, String> {
+    let src_stride = frame
+        .width
+        .checked_mul(4)
+        .ok_or_else(|| "源图尺寸溢出".to_string())?;
+    let expected_src = (src_stride as usize)
+        .checked_mul(frame.height as usize)
+        .ok_or_else(|| "源图缓冲尺寸溢出".to_string())?;
+    if frame.pixels_pbgra.len() < expected_src {
+        return Err("源图像素缓冲长度不足".to_string());
+    }
     let crop = doc
         .crop
         .map(|c| c.clamp_to_image(frame.width as f32, frame.height as f32))
@@ -52,6 +86,7 @@ pub fn composite_document(
     } else {
         (cw, ch)
     };
+    let (out_stride, out_bytes) = checked_output_buffer(out_w, out_h)?;
 
     unsafe {
         let wic: IWICImagingFactory =
@@ -59,12 +94,16 @@ pub fn composite_document(
                 .map_err(|e| format!("WIC factory failed: {e}"))?;
 
         let wic_bmp = wic
-            .CreateBitmap(out_w, out_h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)
+            .CreateBitmap(
+                out_w,
+                out_h,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapCacheOnLoad,
+            )
             .map_err(|e| format!("WIC CreateBitmap failed: {e}"))?;
 
-        let d2d_factory: ID2D1Factory1 =
-            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
-                .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
+        let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+            .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
 
         let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -96,7 +135,7 @@ pub fn composite_document(
                     height: frame.height,
                 },
                 Some(frame.pixels_pbgra.as_ptr() as *const _),
-                frame.width * 4,
+                src_stride,
                 &src_props,
             )
             .map_err(|e| format!("CreateBitmap failed: {e}"))?;
@@ -150,10 +189,9 @@ pub fn composite_document(
         rt.EndDraw(None, None)
             .map_err(|e| format!("Offscreen EndDraw failed: {e}"))?;
 
-        let stride = out_w * 4;
-        let mut pixels = vec![0u8; (stride as usize) * (out_h as usize)];
+        let mut pixels = vec![0u8; out_bytes];
         wic_bmp
-            .CopyPixels(std::ptr::null(), stride, &mut pixels)
+            .CopyPixels(std::ptr::null(), out_stride, &mut pixels)
             .map_err(|e| format!("WIC CopyPixels failed: {e}"))?;
 
         Ok(DecodedFrame {
@@ -218,8 +256,7 @@ pub fn save_frame_atomic_with(
 
     let encoded = if ext == "webp" {
         encode_webp_lossless(frame, exif).and_then(|bytes| {
-            std::fs::write(&tmp_path, &bytes)
-                .map_err(|e| format!("写入临时文件失败: {e}"))
+            std::fs::write(&tmp_path, &bytes).map_err(|e| format!("写入临时文件失败: {e}"))
         })
     } else {
         let container = container_guid_for_path(target_path);
@@ -273,8 +310,7 @@ fn atomic_replace(tmp_path: &Path, target_path: &Path) -> Result<(), String> {
         };
         if replaced.is_err() {
             // Fallback rename if ReplaceFileW fails on special filesystems
-            std::fs::rename(tmp_path, target_path)
-                .map_err(|e| format!("原子替换保存失败: {e}"))
+            std::fs::rename(tmp_path, target_path).map_err(|e| format!("原子替换保存失败: {e}"))
         } else {
             Ok(())
         }
@@ -296,13 +332,19 @@ pub fn encode_webp_lossless(
     frame: &DecodedFrame,
     exif: Option<&SourceExif>,
 ) -> Result<Vec<u8>, String> {
+    let (_, expected_bytes) = checked_output_buffer(frame.width, frame.height)?;
     let pixels = (frame.width as usize)
         .checked_mul(frame.height as usize)
         .ok_or_else(|| "WebP 编码失败: 尺寸溢出".to_string())?;
-    if pixels == 0 || frame.pixels_pbgra.len() < pixels * 4 {
+    if pixels == 0 || frame.pixels_pbgra.len() < expected_bytes {
         return Err("WebP 编码失败: 像素缓冲为空或长度不足".to_string());
     }
-    let has_alpha = frame.pixels_pbgra.chunks_exact(4).any(|px| px[3] != 255);
+    let has_alpha = frame
+        .pixels_pbgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[3] != 255);
     let mut out: Vec<u8> = Vec::new();
     let mut encoder = image_webp::WebPEncoder::new(&mut out);
     if let Some(src) = exif {
@@ -312,7 +354,7 @@ pub fn encode_webp_lossless(
     }
     if has_alpha {
         let mut rgba = Vec::with_capacity(pixels * 4);
-        for px in frame.pixels_pbgra.chunks_exact(4) {
+        for px in frame.pixels_pbgra.as_chunks::<4>().0 {
             let a = px[3] as u32;
             let straight = |c: u8| -> u8 {
                 if a == 0 {
@@ -327,11 +369,16 @@ pub fn encode_webp_lossless(
             rgba.push(px[3]);
         }
         encoder
-            .encode(&rgba, frame.width, frame.height, image_webp::ColorType::Rgba8)
+            .encode(
+                &rgba,
+                frame.width,
+                frame.height,
+                image_webp::ColorType::Rgba8,
+            )
             .map_err(|e| format!("WebP 编码失败: {e}"))?;
     } else {
         let mut rgb = Vec::with_capacity(pixels * 3);
-        for px in frame.pixels_pbgra.chunks_exact(4) {
+        for px in frame.pixels_pbgra.as_chunks::<4>().0 {
             rgb.push(px[2]);
             rgb.push(px[1]);
             rgb.push(px[0]);
@@ -401,6 +448,10 @@ fn encode_wic_file(
     jpeg_quality: u32,
     exif: Option<&SourceExif>,
 ) -> Result<(), String> {
+    let (stride, expected_bytes) = checked_output_buffer(frame.width, frame.height)?;
+    if frame.pixels_pbgra.len() < expected_bytes {
+        return Err("WIC 编码失败: 像素缓冲长度不足".to_string());
+    }
     unsafe {
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
@@ -486,7 +537,7 @@ fn encode_wic_file(
                     frame.width,
                     frame.height,
                     &GUID_WICPixelFormat32bppPBGRA,
-                    frame.width * 4,
+                    stride,
                     &frame.pixels_pbgra,
                 )
                 .map_err(|e| format!("WIC CreateBitmapFromMemory failed: {e}"))?;
@@ -507,7 +558,7 @@ fn encode_wic_file(
                 .map_err(|e| format!("WIC WriteSource failed: {e}"))?;
         } else {
             frame_encode
-                .WritePixels(frame.height, frame.width * 4, &frame.pixels_pbgra)
+                .WritePixels(frame.height, stride, &frame.pixels_pbgra)
                 .map_err(|e| format!("WIC WritePixels failed: {e}"))?;
         }
 
@@ -535,7 +586,7 @@ mod tests {
         let w = 200u32;
         let h = 150u32;
         let mut pixels = vec![0u8; (w * h * 4) as usize];
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[200, 120, 40, 255]); // PBGRA
         }
         let src = DecodedFrame {
@@ -616,7 +667,7 @@ mod tests {
         let w = 120u32;
         let h = 120u32;
         let mut pixels = vec![0u8; (w * h * 4) as usize];
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[255, 255, 255, 255]); // opaque white background
         }
         let src = DecodedFrame {
@@ -735,8 +786,8 @@ mod tests {
                     2 => 128,
                     _ => 255,
                 };
-                let r = (40 + x * 5) as u32 % 256;
-                let g = (80 + y * 9) as u32 % 256;
+                let r = (40 + x * 5) % 256;
+                let g = (80 + y * 9) % 256;
                 let b = (200 - x * 3 + y * 2) as i32;
                 let b = b.clamp(0, 255) as u32;
                 let pm = |c: u32| -> u8 { ((c * a as u32 + 127) / 255) as u8 };
@@ -770,7 +821,7 @@ mod tests {
         assert_eq!(back.len(), pixels.len());
         let mut max_rgb_diff = 0i32;
         let mut max_a_diff = 0i32;
-        for (orig, got) in pixels.chunks_exact(4).zip(back.chunks_exact(4)) {
+        for (orig, got) in pixels.as_chunks::<4>().0.iter().zip(back.chunks_exact(4)) {
             max_a_diff = max_a_diff.max((orig[3] as i32 - got[3] as i32).abs());
             for c in 0..3 {
                 max_rgb_diff = max_rgb_diff.max((orig[c] as i32 - got[c] as i32).abs());
@@ -925,8 +976,12 @@ mod tests {
         //    exactly like a portrait phone photo. WIC writes the EXIF block big-endian
         //    ("MM"), so match the big-endian entry (and the little-endian one just in case).
         let mut bytes = std::fs::read(&src_path).unwrap();
-        let be = [0x01u8, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00];
-        let le = [0x12u8, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00];
+        let be = [
+            0x01u8, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+        ];
+        let le = [
+            0x12u8, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        ];
         if let Some(pos) = bytes.windows(be.len()).position(|win| win == be) {
             bytes[pos + 9] = 6;
         } else if let Some(pos) = bytes.windows(le.len()).position(|win| win == le) {
@@ -981,7 +1036,10 @@ mod tests {
         assert_eq!(back.f_number, Some((28, 10)));
         assert_eq!(back.iso, Some(400));
         assert_eq!(back.focal_length, Some((35, 1)));
-        assert_eq!(back.datetime_original.as_deref(), Some("2026:12:20 10:30:00"));
+        assert_eq!(
+            back.datetime_original.as_deref(),
+            Some("2026:12:20 10:30:00")
+        );
         // ExifVersion (UNDEFINED 4 bytes) survives as VT_VECTOR|VT_UI1 too.
         assert_eq!(back.exif_version.as_deref(), Some("0232"));
         let _ = std::fs::remove_file(&src_path);
@@ -1023,12 +1081,18 @@ mod tests {
         assert_eq!(png_exif.orientation, Some(1));
         assert_eq!(png_exif.make.as_deref(), Some("Canon"));
         assert_eq!(png_exif.model.as_deref(), Some("Canon EOS R5"));
-        assert_eq!(png_exif.lens_model.as_deref(), Some("RF24-70mm F2.8 L IS USM"));
+        assert_eq!(
+            png_exif.lens_model.as_deref(),
+            Some("RF24-70mm F2.8 L IS USM")
+        );
         assert_eq!(png_exif.exposure_time, Some((1, 250)));
         assert_eq!(png_exif.f_number, Some((28, 10)));
         assert_eq!(png_exif.iso, Some(400));
         assert_eq!(png_exif.focal_length, Some((35, 1)));
-        assert_eq!(png_exif.datetime_original.as_deref(), Some("2026:12:20 10:30:00"));
+        assert_eq!(
+            png_exif.datetime_original.as_deref(),
+            Some("2026:12:20 10:30:00")
+        );
         let png_decoded = crate::decode::decode_image(&png).expect("PNG with eXIf still decodes");
         assert_eq!((png_decoded.width, png_decoded.height), (20, 10));
         let _ = std::fs::remove_file(&png);
@@ -1039,19 +1103,32 @@ mod tests {
         let webp_bytes = std::fs::read(&webp).unwrap();
         let mut dec =
             image_webp::WebPDecoder::new(std::io::Cursor::new(&webp_bytes)).expect("WebP parses");
-        let raw_exif = dec.exif_metadata().expect("EXIF chunk readable").expect("EXIF chunk present");
-        assert!(raw_exif.starts_with(b"Exif\0\0"), "WebP EXIF chunk carries the Exif\\0\\0 prefix");
+        let raw_exif = dec
+            .exif_metadata()
+            .expect("EXIF chunk readable")
+            .expect("EXIF chunk present");
+        assert!(
+            raw_exif.starts_with(b"Exif\0\0"),
+            "WebP EXIF chunk carries the Exif\\0\\0 prefix"
+        );
         let webp_exif = SourceExif::read(&webp);
         assert_eq!(webp_exif.orientation, Some(1));
         assert_eq!(webp_exif.make.as_deref(), Some("Canon"));
         assert_eq!(webp_exif.model.as_deref(), Some("Canon EOS R5"));
-        assert_eq!(webp_exif.lens_model.as_deref(), Some("RF24-70mm F2.8 L IS USM"));
+        assert_eq!(
+            webp_exif.lens_model.as_deref(),
+            Some("RF24-70mm F2.8 L IS USM")
+        );
         assert_eq!(webp_exif.exposure_time, Some((1, 250)));
         assert_eq!(webp_exif.f_number, Some((28, 10)));
         assert_eq!(webp_exif.iso, Some(400));
         assert_eq!(webp_exif.focal_length, Some((35, 1)));
-        assert_eq!(webp_exif.datetime_original.as_deref(), Some("2026:12:20 10:30:00"));
-        let webp_decoded = crate::decode::decode_image(&webp).expect("WebP with EXIF still decodes");
+        assert_eq!(
+            webp_exif.datetime_original.as_deref(),
+            Some("2026:12:20 10:30:00")
+        );
+        let webp_decoded =
+            crate::decode::decode_image(&webp).expect("WebP with EXIF still decodes");
         assert_eq!((webp_decoded.width, webp_decoded.height), (20, 10));
         let _ = std::fs::remove_file(&webp);
 
