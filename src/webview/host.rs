@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_YESNO, SW_SHOW,
 };
 
+use crate::app::compare::CompareMode;
 use crate::app::config::{
     BgPlate, ThemeMode, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
 };
@@ -164,6 +165,22 @@ pub enum UiAction {
     ToggleSlideshowPause,
     /// P3-2: leave the slideshow (layered `Esc`, context menu).
     StopSlideshow,
+    /// P3-3: 与下一张对比 — start (or re-target) the dual-image compare against the next
+    /// picture of the folder in the given layout (split-wipe / side-by-side).
+    CompareNext(CompareMode),
+    /// P3-3: 选择图片对比… — pick the second picture with the native open dialog, then
+    /// compare in the given layout.
+    ComparePick(CompareMode),
+    /// P3-3: switch the layout of the active compare (卷帘 / 并排 in the compare bar).
+    SetCompareMode(CompareMode),
+    /// P3-3: swap picture A and picture B.
+    SwapCompare,
+    /// P3-3: leave the compare view back to normal single-picture viewing.
+    ExitCompare,
+    /// P3-3: `V` — toggle compare-with-next (enters in split-wipe, leaves when comparing).
+    ToggleCompare,
+    /// P3-3: `Ctrl+P` / context menu 打印 — native print dialog + GDI print of the composite.
+    Print,
 }
 
 pub struct WebViewHost {
@@ -763,6 +780,20 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
         "toggle_slideshow" => Some(UiAction::ToggleSlideshow),
         "toggle_slideshow_pause" => Some(UiAction::ToggleSlideshowPause),
         "stop_slideshow" => Some(UiAction::StopSlideshow),
+        // P3-3: dual-image compare + native print.
+        "compare_next" => Some(UiAction::CompareNext(CompareMode::from_str(
+            &extract_json_str(raw, "mode").unwrap_or_default(),
+        ))),
+        "compare_pick" => Some(UiAction::ComparePick(CompareMode::from_str(
+            &extract_json_str(raw, "mode").unwrap_or_default(),
+        ))),
+        "set_compare_mode" => Some(UiAction::SetCompareMode(CompareMode::from_str(
+            &extract_json_str(raw, "mode").unwrap_or_default(),
+        ))),
+        "swap_compare" => Some(UiAction::SwapCompare),
+        "exit_compare" => Some(UiAction::ExitCompare),
+        "toggle_compare" => Some(UiAction::ToggleCompare),
+        "print" => Some(UiAction::Print),
         _ => None,
     }
 }
@@ -1277,5 +1308,47 @@ mod tests {
             Some(UiAction::StopSlideshow)
         ));
         assert!(parse_ui_action(r#"{"type":"toggle_fullscreen_x"}"#).is_none());
+    }
+    #[test]
+    fn p3_3_messages_parse() {
+        use crate::app::compare::CompareMode;
+        // Compare-with-next / pick: layout defaults to split-wipe, "side" selects side-by-side.
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"compare_next","mode":"split"}"#),
+            Some(UiAction::CompareNext(CompareMode::Split))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"compare_next","mode":"side"}"#),
+            Some(UiAction::CompareNext(CompareMode::SideBySide))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"compare_next"}"#),
+            Some(UiAction::CompareNext(CompareMode::Split))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"compare_pick","mode":"side"}"#),
+            Some(UiAction::ComparePick(CompareMode::SideBySide))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_compare_mode","mode":"split"}"#),
+            Some(UiAction::SetCompareMode(CompareMode::Split))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"swap_compare"}"#),
+            Some(UiAction::SwapCompare)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"exit_compare"}"#),
+            Some(UiAction::ExitCompare)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"toggle_compare"}"#),
+            Some(UiAction::ToggleCompare)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"print"}"#),
+            Some(UiAction::Print)
+        ));
+        assert!(parse_ui_action(r#"{"type":"print_preview"}"#).is_none());
     }
 }

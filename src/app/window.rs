@@ -59,7 +59,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
     GWL_STYLE,
-    IDC_ARROW, IDC_CROSS, MSG, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXFRAME, SM_CYFRAME, SWP_FRAMECHANGED,
+    IDC_ARROW, IDC_CROSS, IDC_SIZEWE, MSG, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXFRAME, SM_CYFRAME, SWP_FRAMECHANGED,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SIZE_MAXIMIZED, SIZE_RESTORED, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
@@ -68,6 +68,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
+use crate::app::compare::{self, CompareMode, CompareSpec};
 use crate::app::config::{
     snap_slideshow_interval, AppConfig, BgPlate, ThemeMode, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
     SLIDESHOW_INTERVAL_DEFAULT,
@@ -85,6 +86,7 @@ use crate::editor::document::{
 };
 use crate::io::clipboard::{self, ClipboardError, ClipboardImage, CLIPBOARD_IMAGE_NAME};
 use crate::io::export;
+use crate::io::print::{self, PrintOutcome};
 use crate::io::recycle;
 use crate::render::annotations::text_pad;
 use crate::render::device::{DeviceLossKind, Renderer, ViewTransform};
@@ -107,6 +109,8 @@ const WM_APP_DRAG_OVER: u32 = WM_APP + 9;
 const WM_APP_DROP_PATH: u32 = WM_APP + 10;
 /// P2-1: a filmstrip thumbnail finished decoding on a worker thread (see `thumb_rx`).
 const WM_APP_THUMBS_DONE: u32 = WM_APP + 11;
+/// P3-3: picture B of the dual-image compare finished decoding on a worker thread.
+const WM_APP_COMPARE_DONE: u32 = WM_APP + 12;
 
 const ANIM_TIMER_ID: usize = 1001;
 const SVG_DEBOUNCE_TIMER_ID: usize = 1002;
@@ -377,6 +381,8 @@ enum CanvasDrag {
     CropMove { last: PointF },
     CropResize { corner: u8 },
     CropNew { start: PointF },
+    /// P3-3: dragging the split-wipe divider handle (View mode compare).
+    CompareSplit,
 }
 
 #[derive(Clone)]
@@ -537,6 +543,30 @@ impl Slideshow {
     }
 }
 
+/// P3-3: state of the dual-image compare (View mode). Picture A is the normal current
+/// image (`current_asset`); picture B is a second decoded picture compared against it.
+#[derive(Clone)]
+struct CompareState {
+    /// Path of picture B when it came from disk (`None` = a clipboard image swapped in).
+    path_b: Option<PathBuf>,
+    /// Display name of B for the top-right corner tag.
+    name_b: String,
+    /// Decoded B picture (its primary frame lives in the renderer's second slot).
+    asset_b: DecodedAsset,
+    mode: CompareMode,
+    /// Divider fraction (split-wipe only), kept inside `compare::SPLIT_MIN..=SPLIT_MAX`.
+    split: f32,
+}
+
+/// P3-3: worker → UI message carrying the decoded picture B (or its failure).
+struct CompareResultMsg {
+    seq: u64,
+    path: Option<PathBuf>,
+    name: String,
+    mode: CompareMode,
+    result: Result<DecodedAsset, String>,
+}
+
 enum UpdateEvent {
     CheckDone {
         silent: bool,
@@ -662,6 +692,12 @@ struct AppState {
     /// the static-rasterization dialog so choosing 仍继续 / 另存为副本 there still closes or
     /// switches once the save really succeeded; a cancelled/failed save drops it.
     after_save_nav: Option<PendingNav>,
+    /// P3-3: dual-image compare state (None = normal single-picture viewing).
+    compare: Option<CompareState>,
+    /// P3-3: sequence of the latest picture-B decode request (stale results are dropped).
+    compare_seq: u64,
+    compare_tx: Sender<CompareResultMsg>,
+    compare_rx: Receiver<CompareResultMsg>,
 }
 
 impl AppState {
@@ -787,6 +823,14 @@ impl AppState {
             if let Err(err) = renderer.upload_frame(&frame) {
                 eprintln!("[GlassView] re-uploading the current image failed: {err}");
             }
+        }
+        // P3-3: a compare session survives a device-loss rebuild — picture B and the layout
+        // are restored onto the fresh device just like picture A.
+        if let Some(c) = self.compare.clone() {
+            if let Err(err) = renderer.upload_compare_frame(c.asset_b.primary_frame()) {
+                eprintln!("[GlassView] re-uploading compare picture B failed: {err}");
+            }
+            renderer.set_compare(Some(CompareSpec { mode: c.mode, split: c.split }));
         }
         let backend = renderer.backend();
         let visual = renderer.webview_visual.clone();
@@ -1109,6 +1153,8 @@ impl AppState {
 
     fn request_open_path(&mut self, path: PathBuf, scan_folder: bool) {
         self.codec_missing = None;
+        // P3-3: opening another picture leaves the dual-image compare (and drops picture B).
+        self.clear_compare_state();
         // P2-3: a new picture supersedes any pending static-rasterization dialog.
         self.pending_static_save = None;
         // P3-1: opening another picture leaves the colour eyedropper.
@@ -1262,6 +1308,10 @@ impl AppState {
     fn enter_eyedropper(&mut self) {
         if !can_enter_eyedropper(self.mode, self.current_asset.is_some()) || self.eyedropper {
             return;
+        }
+        // P3-3: the eyedropper samples the single-picture canvas — leave compare first.
+        if self.compare.is_some() {
+            self.exit_compare(false);
         }
         // P3-2: the picker samples pixels of the current picture — a slideshow pauses.
         self.auto_pause_slideshow();
@@ -1596,6 +1646,7 @@ impl AppState {
             modal_open: self.pending_nav.is_some()
                 || self.pending_recycle.is_some()
                 || self.pending_static_save.is_some(),
+            compare_active: self.compare.is_some(),
         })
     }
 
@@ -1619,6 +1670,10 @@ impl AppState {
         if self.doc.dirty {
             self.push_ui_state(Some("请先保存或放弃未保存的标注，再开始幻灯片"));
             return;
+        }
+        // P3-3: a slideshow pages through pictures — the fixed A/B compare gives way.
+        if self.compare.is_some() {
+            self.exit_compare(false);
         }
         self.slideshow.start(self.config.slideshow_interval_ms);
         self.arm_slideshow_timer();
@@ -1878,6 +1933,358 @@ impl AppState {
         self.push_ui_state(Some(&format!("已按{}（{dir}）排列", mode.label())));
     }
 
+    // -----------------------------------------------------------------------------------
+    // P3-3: dual-image compare (View mode: split-wipe / side-by-side) + native print
+    // -----------------------------------------------------------------------------------
+
+    /// Client-area size in physical pixels (the D2D viewport and the mouse coordinates).
+    fn canvas_size(&self) -> (f32, f32) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        (((rc.right - rc.left).max(1)) as f32, ((rc.bottom - rc.top).max(1)) as f32)
+    }
+
+    fn compare_active(&self) -> bool {
+        self.compare.is_some()
+    }
+
+    /// Drops the compare state and the renderer's second picture without rendering or
+    /// announcing (used when another picture is opened, an editing mode is entered, the
+    /// welcome screen returns…). Bumps `compare_seq` so a still-running B decode is dropped.
+    fn clear_compare_state(&mut self) {
+        self.compare_seq = self.compare_seq.wrapping_add(1);
+        if self.compare.take().is_some() {
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.clear_compare();
+            }
+        }
+    }
+
+    /// Pushes the compare layout + divider onto the renderer.
+    fn apply_compare_to_renderer(&mut self) {
+        let spec = self
+            .compare
+            .as_ref()
+            .map(|c| CompareSpec { mode: c.mode, split: c.split });
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_compare(spec);
+        }
+    }
+
+    /// Leaves the compare view back to the normal single-picture canvas.
+    fn exit_compare(&mut self, announce: bool) {
+        if self.compare.is_none() {
+            return;
+        }
+        self.clear_compare_state();
+        self.view.fit_mode = true;
+        self.render_now();
+        if announce {
+            self.push_ui_state(Some("已退出双图对比"));
+        } else {
+            self.push_ui_state(None);
+        }
+    }
+
+    /// `V`: compare with the next picture (split-wipe) — or leave the compare if active.
+    fn toggle_compare(&mut self) {
+        if self.compare_active() {
+            self.exit_compare(true);
+        } else {
+            self.compare_with_next(CompareMode::Split);
+        }
+    }
+
+    /// 与下一张对比: compares the current picture with the next file of the folder list
+    /// (wrapping around at the end). Refuses clipboard images / single-picture folders.
+    fn compare_with_next(&mut self, mode: CompareMode) {
+        if self.mode != EditorMode::View || self.current_asset.is_none() {
+            return;
+        }
+        let len = self.folder_nav.files.len();
+        let cur = match self.current_path.as_deref() {
+            Some(p) => folder_nav::index_of(&self.folder_nav.files, p),
+            None => None,
+        };
+        let next = cur.and_then(|i| compare::next_compare_index(i, len));
+        let Some(next) = next else {
+            self.push_ui_state(Some("当前文件夹没有可对比的下一张图片"));
+            return;
+        };
+        let Some(path) = self.folder_nav.files.get(next).cloned() else {
+            return;
+        };
+        if Some(&path) == self.current_path.as_ref() {
+            return;
+        }
+        self.request_compare_b(path, mode);
+    }
+
+    /// 选择图片对比…: picks picture B with the native open dialog.
+    fn compare_pick(&mut self, mode: CompareMode) {
+        if self.mode != EditorMode::View || self.current_asset.is_none() {
+            return;
+        }
+        let Some(path) = open_file_dialog(self.hwnd) else {
+            return;
+        };
+        if Some(&path) == self.current_path.as_ref() {
+            self.push_ui_state(Some("请选择另一张图片进行对比"));
+            return;
+        }
+        self.request_compare_b(path, mode);
+    }
+
+    /// Loads picture B: pre-decode cache hit → instant; otherwise a worker decode whose
+    /// result arrives through `WM_APP_COMPARE_DONE` (stale sequences are dropped).
+    fn request_compare_b(&mut self, path: PathBuf, mode: CompareMode) {
+        if self.mode != EditorMode::View || self.current_asset.is_none() {
+            return;
+        }
+        // Compare is a View-mode surface: a slideshow / eyedropper gives way to it.
+        self.stop_slideshow(false);
+        self.exit_eyedropper(None);
+        let seq = self.compare_seq.wrapping_add(1);
+        self.compare_seq = seq;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if let Some(asset) = self.preload.get(&path) {
+            eprintln!("[GlassView] compare B from preload cache: {name}");
+            self.apply_compare_result(CompareResultMsg {
+                seq,
+                path: Some(path),
+                name,
+                mode,
+                result: Ok(asset),
+            });
+            return;
+        }
+        let tx = self.compare_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        let path_for_thread = path.clone();
+        let name_for_thread = name.clone();
+        std::thread::spawn(move || {
+            let result = decode::decode_image(&path_for_thread).map_err(|e| e.to_string());
+            let _ = tx.send(CompareResultMsg {
+                seq,
+                path: Some(path_for_thread),
+                name: name_for_thread,
+                mode,
+                result,
+            });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_COMPARE_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    /// Picture B arrived (cache hit or worker decode): upload it to the renderer's second
+    /// slot, enter / re-target the compare and fit both pictures on screen.
+    fn apply_compare_result(&mut self, msg: CompareResultMsg) {
+        if msg.seq != self.compare_seq {
+            return;
+        }
+        if self.mode != EditorMode::View || self.current_asset.is_none() {
+            return;
+        }
+        let asset = match msg.result {
+            Ok(asset) => asset,
+            Err(err) => {
+                self.push_ui_state(Some(&format!("无法打开对比图片: {err}")));
+                return;
+            }
+        };
+        let frame = asset.primary_frame().clone();
+        let uploaded = match self.renderer.as_mut() {
+            Some(renderer) => renderer.upload_compare_frame(&frame),
+            None => Err("renderer unavailable".to_string()),
+        };
+        if let Err(err) = uploaded {
+            // A dead device noticed during the upload: rebuild once and retry, like A.
+            let loss = self
+                .renderer
+                .as_mut()
+                .and_then(|renderer| renderer.take_pending_device_loss());
+            match loss {
+                Some(kind) if self.rebuild_renderer(kind) => {
+                    if let Some(renderer) = self.renderer.as_mut() {
+                        let _ = renderer.upload_compare_frame(&frame);
+                    }
+                }
+                _ => {
+                    self.push_ui_state(Some(&format!("无法进入对比: {err}")));
+                    return;
+                }
+            }
+        }
+        // Freeze picture A's animation while comparing so the comparison stays stable.
+        self.stop_anim_timer();
+        self.anim_playing = false;
+        let split = self
+            .compare
+            .as_ref()
+            .map(|c| c.split)
+            .unwrap_or(compare::SPLIT_DEFAULT);
+        let mode = msg.mode;
+        self.compare = Some(CompareState {
+            path_b: msg.path,
+            name_b: msg.name,
+            asset_b: asset,
+            mode,
+            split,
+        });
+        self.apply_compare_to_renderer();
+        self.view.fit_mode = true;
+        self.render_now();
+        eprintln!(
+            "[GlassView] compare on: {} ({}) a={} b={}",
+            mode.label(),
+            mode.as_str(),
+            self.current_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            self.compare
+                .as_ref()
+                .map(|c| c.name_b.clone())
+                .unwrap_or_default()
+        );
+        let hint = match mode {
+            CompareMode::Split => "已进入卷帘对比 · 拖动分割线手柄 · Esc 退出",
+            CompareMode::SideBySide => "已进入并排对比 · 同步缩放拖拽 · Esc 退出",
+        };
+        self.push_ui_state(Some(hint));
+    }
+
+    /// 卷帘 / 并排 switch (compare bar, context-menu flyout, host). Without an active
+    /// compare it behaves like 与下一张对比 in that layout.
+    fn set_compare_mode(&mut self, mode: CompareMode) {
+        let Some(c) = self.compare.as_mut() else {
+            self.compare_with_next(mode);
+            return;
+        };
+        if c.mode == mode {
+            return;
+        }
+        c.mode = mode;
+        self.apply_compare_to_renderer();
+        self.view.fit_mode = true;
+        self.render_now();
+        eprintln!("[GlassView] compare mode: {}", mode.as_str());
+        self.push_ui_state(Some(match mode {
+            CompareMode::Split => "已切换为卷帘对比",
+            CompareMode::SideBySide => "已切换为并排对比（同步缩放 / 拖拽）",
+        }));
+    }
+
+    /// 交换 A/B: picture B becomes the current picture and the old A becomes B. Refused
+    /// while the current picture has unsaved annotation edits (they belong to A's document).
+    fn swap_compare(&mut self) {
+        let Some(c) = self.compare.clone() else {
+            return;
+        };
+        if self.doc.dirty {
+            self.push_ui_state(Some("当前图片有未保存的标注，请先保存后再交换 A/B"));
+            return;
+        }
+        let Some(old_asset) = self.current_asset.clone() else {
+            return;
+        };
+        let old_path = self.current_path.clone();
+        let old_name = old_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| CLIPBOARD_IMAGE_NAME.to_string());
+        let frame_a = c.asset_b.primary_frame().clone();
+        if self.upload_frame_recovering(&frame_a).is_err() {
+            self.push_ui_state(Some("交换失败: 无法将图片上传到画布"));
+            return;
+        }
+        self.stop_anim_timer();
+        self.anim_playing = false;
+        self.current_path = c.path_b.clone();
+        self.current_asset = Some(c.asset_b);
+        self.current_frame_idx = 0;
+        self.doc.reset();
+        // The folder cursor follows the new A when it lives in the open folder.
+        if let Some(idx) =
+            compare::index_after_swap(&self.folder_nav.files, self.current_path.as_deref())
+        {
+            self.folder_nav.index = idx;
+        }
+        if let Some(p) = old_path.clone() {
+            self.insert_cache(p, old_asset.clone());
+        }
+        self.compare = Some(CompareState {
+            path_b: old_path,
+            name_b: old_name,
+            asset_b: old_asset.clone(),
+            mode: c.mode,
+            split: c.split,
+        });
+        // P3-3: the old A now lives in the renderer's second slot (B) — upload it there
+        // before the next frame, otherwise the right-hand side would keep the old B pixels.
+        if let Some(renderer) = self.renderer.as_mut() {
+            let _ = renderer.upload_compare_frame(old_asset.primary_frame());
+        }
+        self.apply_compare_to_renderer();
+        self.view.fit_mode = true;
+        self.render_now();
+        eprintln!("[GlassView] compare swap A/B");
+        self.push_ui_state(Some("已交换 A/B"));
+        self.trigger_adjacent_preload();
+    }
+
+    /// P3-3: Ctrl+P / context-menu 打印 — composites the current document (crop, rotation,
+    /// annotations) and prints it through the native Windows print dialog. With no picture
+    /// on the canvas it returns silently (no dialog); cancelling the dialog is silent too.
+    fn print_current(&mut self) {
+        let Some(frame) = self.current_frame().cloned() else {
+            return;
+        };
+        let composite = match export::composite_document(&frame, &self.doc) {
+            Ok(c) => c,
+            Err(err) => {
+                self.push_ui_state(Some(&format!("打印失败: {err}")));
+                return;
+            }
+        };
+        let doc_name = match self.current_path.as_ref() {
+            Some(p) => p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("GlassView")
+                .to_string(),
+            None => CLIPBOARD_IMAGE_NAME.to_string(),
+        };
+        eprintln!(
+            "[GlassView] print: {}x{} composite -> PrintDlgW",
+            composite.width, composite.height
+        );
+        match print::print_frame(self.hwnd, &composite, &doc_name) {
+            Ok(PrintOutcome::Cancelled) => {
+                eprintln!("[GlassView] print cancelled");
+            }
+            Ok(PrintOutcome::Printed) => {
+                self.push_ui_state(Some("已发送到打印机"));
+            }
+            Err(err) => {
+                eprintln!("[GlassView] print failed: {err}");
+                self.push_ui_state(Some(&format!("打印失败: {err}")));
+            }
+        }
+    }
     // -----------------------------------------------------------------------------------
     // P2-1: filmstrip thumbnails, info overlay, Recycle Bin & canvas context menu
     // -----------------------------------------------------------------------------------
@@ -2194,6 +2601,8 @@ impl AppState {
         // P3-1: nothing is decoding any more, and the picker has no picture to sample.
         self.cancel_load_hint();
         self.exit_eyedropper(None);
+        // P3-3: the welcome screen never shows a compare scene.
+        self.clear_compare_state();
         // P3-2: no folder is open any more — the neighbour cache and any slideshow end here.
         self.preload.clear();
         self.stop_slideshow(false);
@@ -2396,6 +2805,8 @@ impl AppState {
         // P3-1: the pasted picture is here — no decode is pending, and the picker leaves.
         self.cancel_load_hint();
         self.exit_eyedropper(None);
+        // P3-3: a pasted picture replaces the compare canvas.
+        self.clear_compare_state();
         // P3-2: a pasted picture has no folder behind it — drop the neighbour cache and
         // stop any slideshow (there is no folder to advance through any more).
         self.preload.clear();
@@ -2594,7 +3005,7 @@ impl AppState {
         let folder_index = self.folder_index_1based();
         let file_size = self.current_file_size();
         let script = format!(
-            "if(window.__glassview_update){{window.__glassview_update({{has_image:{},file_name:\"{}\",format_label:\"{}\",width:{},height:{},decode_ms:{},zoom:{:.4},folder_count:{},folder_index:{},file_size:{},is_clipboard:{},maximized:{},is_maximized:{},light_theme:{},theme_mode:\"{}\",bg_plate:\"{}\",window_opacity:{:.3},pill_opacity:{:.3},blur_radius:{},auto_hide_chrome:{},single_instance:{},auto_check_updates:{},app_version:\"{}\",update_url:\"{}\",pinned:{},is_animated:{},anim_playing:{},mode:\"{}\",tool:\"{}\",color_rgb:{},stroke_width:{:.1},box_shape:\"{}\",mosaic_mode:\"{}\",stroke_variant:\"{}\",text_bg_rgb:{},font_size:{:.1},callout_radius:{:.1},selected_kind:\"{}\",crop_aspect:\"{}\",dirty:{},can_undo:{},can_redo:{},has_selection:{},codec_missing_msg:{},codec_missing_uri:{},filmstrip_visible:{},folder_token:\"{}\",recycle_confirm:{},jpeg_quality:{},static_save_confirm:{},static_save_kind:\"{}\",static_save_frames:{},static_save_overwrites:{},pixel_grid:{},eyedropper:{},fullscreen:{},slideshow:{},slideshow_paused:{},slideshow_interval_ms:{},sort_mode:\"{}\",sort_ascending:{},toast:{}}});}}",
+            "if(window.__glassview_update){{window.__glassview_update({{has_image:{},file_name:\"{}\",format_label:\"{}\",width:{},height:{},decode_ms:{},zoom:{:.4},folder_count:{},folder_index:{},file_size:{},is_clipboard:{},maximized:{},is_maximized:{},light_theme:{},theme_mode:\"{}\",bg_plate:\"{}\",window_opacity:{:.3},pill_opacity:{:.3},blur_radius:{},auto_hide_chrome:{},single_instance:{},auto_check_updates:{},app_version:\"{}\",update_url:\"{}\",pinned:{},is_animated:{},anim_playing:{},mode:\"{}\",tool:\"{}\",color_rgb:{},stroke_width:{:.1},box_shape:\"{}\",mosaic_mode:\"{}\",stroke_variant:\"{}\",text_bg_rgb:{},font_size:{:.1},callout_radius:{:.1},selected_kind:\"{}\",crop_aspect:\"{}\",dirty:{},can_undo:{},can_redo:{},has_selection:{},codec_missing_msg:{},codec_missing_uri:{},filmstrip_visible:{},folder_token:\"{}\",recycle_confirm:{},jpeg_quality:{},static_save_confirm:{},static_save_kind:\"{}\",static_save_frames:{},static_save_overwrites:{},pixel_grid:{},eyedropper:{},fullscreen:{},slideshow:{},slideshow_paused:{},slideshow_interval_ms:{},sort_mode:\"{}\",sort_ascending:{},compare_active:{},compare_mode:\"{}\",compare_b:\"{}\",toast:{}}});}}",
             has_image,
             escape_js_string(file_name),
             escape_js_string(fmt_label),
@@ -2659,6 +3070,9 @@ impl AppState {
             self.config.slideshow_interval_ms,
             self.config.sort_mode.as_str(),
             self.config.sort_ascending,
+            self.compare.is_some(),
+            self.compare.as_ref().map(|c| c.mode.as_str()).unwrap_or(""),
+            escape_js_string(self.compare.as_ref().map(|c| c.name_b.as_str()).unwrap_or("")),
             toast_js
         );
         self.webview.borrow_mut().exec_script(&script);
@@ -2715,6 +3129,15 @@ impl AppState {
         self.render_now();
     }
 
+    /// P3-3: screen point the zoom is anchored around: viewport centre normally and in
+    /// split-wipe compare, the centre of the pane under the cursor in side-by-side compare.
+    fn zoom_anchor_center(&self, w: f32, h: f32, pointer_x: f32) -> (f32, f32) {
+        match self.compare.as_ref() {
+            Some(c) => compare::zoom_center(w, h, c.mode, pointer_x),
+            None => (w * 0.5, h * 0.5),
+        }
+    }
+
     fn zoom_by(&mut self, factor: f32, anchor: Option<(f32, f32)>) {
         if self.current_asset.is_none() {
             return;
@@ -2728,8 +3151,9 @@ impl AppState {
             unsafe {
                 let _ = GetClientRect(self.hwnd, &mut rc);
             }
-            let cx = (rc.right - rc.left) as f32 * 0.5;
-            let cy = (rc.bottom - rc.top) as f32 * 0.5;
+            // P3-3: in side-by-side compare the zoom anchors on the pane under the cursor
+            // (split-wipe and the normal view anchor on the viewport centre).
+            let (cx, cy) = self.zoom_anchor_center((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32, ax);
             let ratio = new_zoom / old_zoom;
             self.view.pan_x = (ax - cx) - ((ax - cx) - self.view.pan_x) * ratio;
             self.view.pan_y = (ay - cy) - ((ay - cy) - self.view.pan_y) * ratio;
@@ -2766,6 +3190,8 @@ impl AppState {
         // disarms it (and takes its HUD down in the same state push).
         if next != EditorMode::View {
             self.exit_eyedropper(None);
+            // P3-3: compare is a View-mode surface — entering Annotate / Crop leaves it.
+            self.clear_compare_state();
             // P3-2: leaving View pauses a running slideshow (it never advances through an
             // editing mode); Space or F5 resumes / restarts it.
             self.auto_pause_slideshow();
@@ -3242,6 +3668,10 @@ impl AppState {
             UiAction::ZoomFit => self.toggle_fit_actual(),
             UiAction::RotateCw => {
                 if self.current_asset.is_some() {
+                    // P3-3: rotation is a single-picture view transform — leave compare first.
+                    if self.compare.is_some() {
+                        self.exit_compare(false);
+                    }
                     // Unified rule for rotation & flip: View mode = non-destructive viewing
                     // adjustment (no undo entry, never dirties); Annotate/Crop = undoable edit.
                     if self.mode == EditorMode::View {
@@ -3256,6 +3686,9 @@ impl AppState {
             }
             UiAction::FlipH => {
                 if self.current_asset.is_some() {
+                    if self.compare.is_some() {
+                        self.exit_compare(false);
+                    }
                     if self.mode == EditorMode::View {
                         self.doc.flip_view_h();
                     } else {
@@ -3581,6 +4014,14 @@ impl AppState {
             UiAction::ToggleSlideshow => self.toggle_slideshow(),
             UiAction::ToggleSlideshowPause => self.toggle_slideshow_pause(),
             UiAction::StopSlideshow => self.stop_slideshow(true),
+            // P3-3: dual-image compare + native print.
+            UiAction::CompareNext(mode) => self.compare_with_next(mode),
+            UiAction::ComparePick(mode) => self.compare_pick(mode),
+            UiAction::SetCompareMode(mode) => self.set_compare_mode(mode),
+            UiAction::SwapCompare => self.swap_compare(),
+            UiAction::ExitCompare => self.exit_compare(true),
+            UiAction::ToggleCompare => self.toggle_compare(),
+            UiAction::Print => self.print_current(),
             UiAction::RevealInExplorer => {
                 let Some(path) = self.current_path.clone() else {
                     return;
@@ -3615,6 +4056,20 @@ impl AppState {
 
         match self.mode {
             EditorMode::View => {
+                // P3-3: the split-wipe divider handle grabs the drag first — pressing within
+                // the handle radius drags the divider instead of panning / moving the window.
+                if let Some(c) = self.compare.as_ref() {
+                    if c.mode == CompareMode::Split {
+                        let (vw, _) = self.canvas_size();
+                        if compare::split_hit(x as f32, vw, c.split, compare::SPLIT_HANDLE_HIT_RADIUS) {
+                            self.canvas_drag = CanvasDrag::CompareSplit;
+                            unsafe {
+                                SetCapture(self.hwnd);
+                            }
+                            return;
+                        }
+                    }
+                }
                 if !self.view.fit_mode {
                     self.canvas_drag = CanvasDrag::Pan;
                     self.last_mouse = POINT { x, y };
@@ -3913,11 +4368,28 @@ impl AppState {
                     self.render_now();
                 }
             }
+            CanvasDrag::CompareSplit => {
+                // P3-3: drag the split-wipe divider — the fraction follows the pointer x,
+                // clamped so both sides keep a sliver; the renderer repaints the same frame.
+                let (vw, _) = self.canvas_size();
+                let split = compare::split_from_pointer_x(x as f32, vw);
+                if let Some(c) = self.compare.as_mut() {
+                    if (c.split - split).abs() > 1e-4 {
+                        c.split = split;
+                        let spec = CompareSpec { mode: c.mode, split };
+                        if let Some(renderer) = self.renderer.as_mut() {
+                            renderer.set_compare(Some(spec));
+                        }
+                        self.render_now();
+                    }
+                }
+            }
             CanvasDrag::None => {}
         }
     }
 
     fn handle_canvas_mouseup(&mut self) {
+
         let drag = std::mem::replace(&mut self.canvas_drag, CanvasDrag::None);
         if matches!(drag, CanvasDrag::None) {
             return;
@@ -4055,6 +4527,7 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
     let (external_tx, external_rx) = mpsc::channel::<Option<PathBuf>>();
     let (update_tx, update_rx) = mpsc::channel::<UpdateEvent>();
     let (thumb_tx, thumb_rx) = mpsc::channel::<ThumbResultMsg>();
+    let (compare_tx, compare_rx) = mpsc::channel::<CompareResultMsg>();
     // P3-1: the startup decode is stamped with the first load sequence number.
     let load_seq = LoadSeq::default();
 
@@ -4217,6 +4690,10 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         pending_recycle: None,
         pending_static_save: None,
         after_save_nav: None,
+        compare: None,
+        compare_seq: 0,
+        compare_tx,
+        compare_rx,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -4624,6 +5101,8 @@ enum EscapeTarget {
     CloseContextMenu,
     /// Ask the WebView to dismiss its top-most popover; the window stays open.
     DismissPopover,
+    /// P3-3: leave the dual-image compare (back to normal single-picture viewing).
+    ExitCompare,
     /// P3-2: stop the running slideshow (the window / fullscreen stays as it is).
     StopSlideshow,
     /// P3-2: leave borderless fullscreen and restore the window geometry.
@@ -4646,6 +5125,9 @@ struct SlideshowStage {
     eyedropper: bool,
     dirty: bool,
     modal_open: bool,
+    /// P3-3: the fixed A/B compare never advances to another picture — a slideshow
+    /// pauses instead of paging out from under the comparison.
+    compare_active: bool,
 }
 
 fn slideshow_stage_clear(stage: SlideshowStage) -> bool {
@@ -4658,16 +5140,18 @@ fn slideshow_stage_clear(stage: SlideshowStage) -> bool {
         && !stage.eyedropper
         && !stage.dirty
         && !stage.modal_open
+        && !stage.compare_active
 }
 
-/// P3-2: layered native Esc. The modal dialogs are handled before this. Layer order:
-/// colour eyedropper (P3-1) → canvas context menu → any dismissible popover → slideshow →
-/// fullscreen → mode shortcut (cancel crop / leave annotate / close the window). Only when
-/// every flag is clear can Esc ever reach the window-close shortcut.
+/// P3-2 + P3-3: layered native Esc. The modal dialogs are handled before this. Layer order:
+/// colour eyedropper (P3-1) → canvas context menu → any dismissible popover → dual-image
+/// compare (P3-3) → slideshow → fullscreen → mode shortcut (cancel crop / leave annotate /
+/// close the window). Only when every flag is clear can Esc reach the window-close shortcut.
 fn escape_target(
     context_menu_open: bool,
     popover_open: bool,
     eyedropper_active: bool,
+    compare_active: bool,
     slideshow_active: bool,
     fullscreen: bool,
 ) -> EscapeTarget {
@@ -4677,6 +5161,8 @@ fn escape_target(
         EscapeTarget::CloseContextMenu
     } else if popover_open {
         EscapeTarget::DismissPopover
+    } else if compare_active {
+        EscapeTarget::ExitCompare
     } else if slideshow_active {
         EscapeTarget::StopSlideshow
     } else if fullscreen {
@@ -4916,6 +5402,13 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_APP_THUMBS_DONE => {
             state.drain_thumb_results();
+            LRESULT(0)
+        }
+        WM_APP_COMPARE_DONE => {
+            // P3-3: picture B of the compare finished decoding (stale sequences dropped).
+            while let Ok(msg) = state.compare_rx.try_recv() {
+                state.apply_compare_result(msg);
+            }
             LRESULT(0)
         }
         WM_APP_EXTERNAL_OPEN => {
@@ -5300,6 +5793,7 @@ unsafe extern "system" fn wnd_proc(
                     state.context_menu_open,
                     state.popover_open,
                     state.eyedropper,
+                    state.compare_active(),
                     state.slideshow.active,
                     state.fullscreen.is_some(),
                 ) {
@@ -5318,6 +5812,10 @@ unsafe extern "system" fn wnd_proc(
                         state.webview.borrow_mut().exec_script(
                             "if(window.__glassview_escape_popover)window.__glassview_escape_popover();",
                         );
+                        return LRESULT(0);
+                    }
+                    EscapeTarget::ExitCompare => {
+                        state.exit_compare(true);
                         return LRESULT(0);
                     }
                     EscapeTarget::StopSlideshow => {
@@ -5355,6 +5853,9 @@ unsafe extern "system" fn wnd_proc(
                 state.handle_ui_action(UiAction::CopyImage);
             } else if ctrl && vk == b'V' as u16 {
                 state.paste_from_clipboard();
+            } else if ctrl && vk == b'P' as u16 {
+                // P3-3: Ctrl+P prints the current composite through the native print dialog.
+                state.handle_ui_action(UiAction::Print);
             } else if ctrl && vk == b'O' as u16 {
                 state.handle_ui_action(UiAction::OpenFile);
             } else if ctrl && vk == VK_OEM_COMMA.0 {
@@ -5404,6 +5905,12 @@ unsafe extern "system" fn wnd_proc(
             } else if !ctrl && vk == b'K' as u16 && state.mode == EditorMode::View {
                 // P3-1: `K` arms / disarms the canvas colour eyedropper (View mode only).
                 state.handle_ui_action(UiAction::ToggleEyedropper);
+            } else if !ctrl && vk == b'V' as u16 && state.mode == EditorMode::View {
+                // P3-3: `V` toggles the dual-image compare with the next picture (split-wipe).
+                state.handle_ui_action(UiAction::ToggleCompare);
+            } else if !ctrl && vk == b'X' as u16 && state.mode == EditorMode::View {
+                // P3-3: `X` swaps picture A and picture B while comparing.
+                state.handle_ui_action(UiAction::SwapCompare);
             } else if !ctrl && vk == b'G' as u16 && state.mode == EditorMode::View {
                 // P3-1: `G` toggles the high-zoom pixel grid (visible at ≥800%).
                 let on = !state.config.pixel_grid;
@@ -5427,6 +5934,24 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_SETCURSOR => {
+            // P3-3: over the split-wipe divider handle the cursor becomes ↔ so the handle
+            // reads as draggable (UI chrome keeps the normal arrow / WebView cursor).
+            if let Some(c) = state.compare.as_ref() {
+                if c.mode == CompareMode::Split {
+                    let mut pt = POINT::default();
+                    if GetCursorPos(&mut pt).is_ok() {
+                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                        if !state.webview.borrow().is_point_in_ui(pt.x, pt.y) {
+                            let (vw, _) = state.canvas_size();
+                            if compare::split_hit(pt.x as f32, vw, c.split, compare::SPLIT_HANDLE_HIT_RADIUS) {
+                                let cur = LoadCursorW(None, IDC_SIZEWE).unwrap_or_default();
+                                SetCursor(cur);
+                                return LRESULT(1);
+                            }
+                        }
+                    }
+                }
+            }
             // P3-1: with the eyedropper armed the canvas shows a crosshair cursor; over the
             // UI chrome (hit regions) the normal arrow / WebView cursor is left alone.
             if state.eyedropper {
@@ -5712,46 +6237,57 @@ mod tests {
         assert!(!can_recycle_current(EditorMode::View, true, false, true));
     }
 
-    /// P2-5: native Esc layering. A popover on screen (EXIF info via `I`, settings via
-    /// `Ctrl+,`, update card, custom color picker) must consume Esc before it can ever be
-    /// treated as the View-mode "close the window" shortcut; the context menu comes first;
-    /// only when nothing is open does Esc reach the mode shortcut.
+    /// P2-5 + P3-1 + P3-2 + P3-3: native Esc layering. A popover on screen (EXIF info via
+    /// `I`, settings via `Ctrl+,`, update card, custom color picker) must consume Esc before
+    /// it can ever be treated as the View-mode "close the window" shortcut; the context menu
+    /// comes first, the dual-image compare (P3-3) right after the popovers, then slideshow /
+    /// fullscreen; only when nothing is open does Esc reach the mode shortcut.
     #[test]
     fn esc_closes_popovers_before_the_window_shortcut() {
         use EscapeTarget::*;
+        // escape_target(menu, popover, eyedropper, compare, slideshow, fullscreen)
         // Nothing open → the mode shortcut (View closes the window, as before).
-        assert_eq!(escape_target(false, false, false, false, false), ModeShortcut);
+        assert_eq!(escape_target(false, false, false, false, false, false), ModeShortcut);
         // EXIF info / settings / update card / color picker open → dismiss the popover only.
-        assert_eq!(escape_target(false, true, false, false, false), DismissPopover);
+        assert_eq!(escape_target(false, true, false, false, false, false), DismissPopover);
         // Canvas context menu open → close the menu (it also reports popover_open, and the
         // context-menu branch still wins).
-        assert_eq!(escape_target(true, true, false, false, false), CloseContextMenu);
-        assert_eq!(escape_target(true, false, false, false, false), CloseContextMenu);
+        assert_eq!(escape_target(true, true, false, false, false, false), CloseContextMenu);
+        assert_eq!(escape_target(true, false, false, false, false, false), CloseContextMenu);
         // P3-1: the colour eyedropper is the first layer — Esc disarms it before the context
-        // menu, any popover, the slideshow / fullscreen layers or the window-close shortcut.
-        assert_eq!(escape_target(false, false, true, false, false), ExitEyedropper);
-        assert_eq!(escape_target(false, true, true, false, false), ExitEyedropper);
-        assert_eq!(escape_target(true, false, true, false, false), ExitEyedropper);
-        assert_eq!(escape_target(true, true, true, true, true), ExitEyedropper);
+        // menu, any popover, the compare, the slideshow / fullscreen layers or the close shortcut.
+        assert_eq!(escape_target(false, false, true, false, false, false), ExitEyedropper);
+        assert_eq!(escape_target(false, true, true, false, false, false), ExitEyedropper);
+        assert_eq!(escape_target(true, false, true, false, false, false), ExitEyedropper);
+        assert_eq!(escape_target(true, true, true, true, true, true), ExitEyedropper);
+        // P3-3: the dual-image compare is left before slideshow / fullscreen / the window
+        // close shortcut, but after the context menu and any popover.
+        assert_eq!(escape_target(false, false, false, true, false, false), ExitCompare);
+        assert_eq!(escape_target(false, false, false, true, true, true), ExitCompare);
+        assert_eq!(escape_target(false, true, false, true, false, false), DismissPopover);
+        assert_eq!(escape_target(true, false, false, true, false, false), CloseContextMenu);
         // P3-2: a running slideshow stops before fullscreen is left and before the window
         // could ever close; a popover on top still closes first.
-        assert_eq!(escape_target(false, false, false, true, false), StopSlideshow);
-        assert_eq!(escape_target(false, false, false, true, true), StopSlideshow);
-        assert_eq!(escape_target(false, true, false, true, false), DismissPopover);
+        assert_eq!(escape_target(false, false, false, false, true, false), StopSlideshow);
+        assert_eq!(escape_target(false, false, false, false, true, true), StopSlideshow);
+        assert_eq!(escape_target(false, true, false, false, true, false), DismissPopover);
         // P3-2: fullscreen alone → leave fullscreen, never close the window.
-        assert_eq!(escape_target(false, false, false, false, true), ExitFullscreen);
+        assert_eq!(escape_target(false, false, false, false, false, true), ExitFullscreen);
         // Exhaustive: the only way to reach the mode shortcut is every flag false, i.e. the
-        // eyedropper / a menu / a popover / slideshow / fullscreen can never fall through to Close.
+        // eyedropper / a menu / a popover / compare / slideshow / fullscreen can never fall
+        // through to Close.
         for menu in [false, true] {
             for pop in [false, true] {
                 for dropper in [false, true] {
-                    for slides in [false, true] {
-                        for full in [false, true] {
-                            if menu || pop || dropper || slides || full {
-                                assert_ne!(
-                                    escape_target(menu, pop, dropper, slides, full),
-                                    ModeShortcut
-                                );
+                    for cmp in [false, true] {
+                        for slides in [false, true] {
+                            for full in [false, true] {
+                                if menu || pop || dropper || cmp || slides || full {
+                                    assert_ne!(
+                                        escape_target(menu, pop, dropper, cmp, slides, full),
+                                        ModeShortcut
+                                    );
+                                }
                             }
                         }
                     }
@@ -5759,7 +6295,6 @@ mod tests {
             }
         }
     }
-
     /// P3-2: the fullscreen snapshot. Leaving fullscreen either maximizes again (it was
     /// maximized) or returns to the exact rectangle captured on entry; corners are square
     /// in fullscreen / maximized and rounded only on a restored window.
@@ -5851,6 +6386,7 @@ mod tests {
             eyedropper: false,
             dirty: false,
             modal_open: false,
+            compare_active: false,
         };
         assert!(slideshow_stage_clear(clear));
         assert!(!slideshow_stage_clear(SlideshowStage { view_mode: false, ..clear }), "annotate / crop");
@@ -5863,6 +6399,8 @@ mod tests {
         assert!(!slideshow_stage_clear(SlideshowStage { eyedropper: true, ..clear }), "eyedropper");
         assert!(!slideshow_stage_clear(SlideshowStage { dirty: true, ..clear }), "unsaved edits");
         assert!(!slideshow_stage_clear(SlideshowStage { modal_open: true, ..clear }), "modal dialog");
+        // P3-3: a fixed A/B compare never pages to another picture — the slideshow pauses.
+        assert!(!slideshow_stage_clear(SlideshowStage { compare_active: true, ..clear }), "compare active");
     }
 
     #[test]

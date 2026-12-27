@@ -1,3 +1,4 @@
+pub mod compare;
 pub mod config;
 pub mod eyedropper;
 pub mod folder_nav;

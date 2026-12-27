@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_EXTEND_MODE_WRAP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ELLIPSE,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
@@ -38,6 +38,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
+use crate::app::compare::{self, CompareMode, CompareSpec};
 use crate::app::config::BgPlate;
 use crate::render::glass::{GlassCompositor, GlassRect};
 use crate::decode::DecodedFrame;
@@ -956,6 +957,13 @@ pub struct Renderer {
     image_size: (u32, u32),
     /// True when the currently uploaded frame contains at least one non-opaque pixel.
     image_has_alpha: bool,
+    /// P3-3: second picture (B) of the dual-image compare — same upload shape as the main
+    /// frame (single bitmap / tile grid / mip). Empty when not comparing.
+    image_b: ImageUpload,
+    image_b_size: (u32, u32),
+    image_b_has_alpha: bool,
+    /// P3-3: compare layout (split-wipe / side-by-side); `None` = normal single picture.
+    compare: Option<CompareSpec>,
     /// Cached 2×2-cell checkerboard tile: `(light_theme, bitmap)`.
     checker_tile: Option<(bool, ID2D1Bitmap1)>,
     viewport: (u32, u32),
@@ -1180,6 +1188,10 @@ impl Renderer {
                 max_bitmap_size,
                 image_size: (0, 0),
                 image_has_alpha: false,
+                image_b: ImageUpload::default(),
+                image_b_size: (0, 0),
+                image_b_has_alpha: false,
+                compare: None,
                 checker_tile: None,
                 viewport: (width, height),
                 light_theme,
@@ -1351,9 +1363,106 @@ impl Renderer {
         self.image_has_alpha = false;
     }
 
+    /// P3-3: uploads the second picture (B) of the dual-image compare view. Same tiling /
+    /// mip path as `upload_frame`; a dead device noticed during the upload is recorded in
+    /// `pending_device_loss` exactly like the main frame.
+    pub fn upload_compare_frame(&mut self, img: &DecodedFrame) -> Result<(), String> {
+        unsafe {
+            let upload = match create_image_upload(
+                &self.d2d_ctx,
+                img.width,
+                img.height,
+                &img.pixels_pbgra,
+                self.max_bitmap_size,
+                TILE_OVERLAP,
+            ) {
+                Ok(upload) => upload,
+                Err((err, loss)) => {
+                    if let Some(kind) = loss {
+                        self.pending_device_loss = Some(kind);
+                    }
+                    return Err(err);
+                }
+            };
+            self.image_b = upload;
+            self.image_b_size = (img.width, img.height);
+            self.image_b_has_alpha = frame_has_transparency(&img.pixels_pbgra);
+            Ok(())
+        }
+    }
+
+    /// P3-3: drops the compare picture B and leaves the compare layout (back to the normal
+    /// single-picture canvas on the next render).
+    pub fn clear_compare(&mut self) {
+        self.image_b = ImageUpload::default();
+        self.image_b_size = (0, 0);
+        self.image_b_has_alpha = false;
+        self.compare = None;
+    }
+
+    /// P3-3: sets / clears the compare layout. Only takes effect while picture B is
+    /// uploaded (`has_compare`), so a layout alone never blanks the canvas.
+    pub fn set_compare(&mut self, spec: Option<CompareSpec>) {
+        self.compare = spec;
+    }
+
+    /// P3-3: true when a compare scene can be drawn: layout set and both pictures uploaded.
+    fn has_compare(&self) -> bool {
+        self.compare.is_some() && self.has_image() && !self.image_b.is_empty()
+    }
+
     /// True when an image is currently uploaded, as one bitmap or as a tile grid.
     fn has_image(&self) -> bool {
         !self.image.is_empty()
+    }
+
+    /// P3-3: paints the dual-image compare scene onto the (already cleared) target.
+    /// `fit_mode` resolves the layout's own fit zoom (split: union bounds fit the
+    /// viewport; side-by-side: both pictures fit their half-width pane at one scale) and
+    /// resets the pan, exactly like the normal scene's fit.
+    fn draw_compare_scene(&mut self, view: &mut ViewTransform) {
+        let Some(spec) = self.compare else {
+            return;
+        };
+        let vw = self.viewport.0 as f32;
+        let vh = self.viewport.1 as f32;
+        if view.fit_mode {
+            view.zoom = compare::compare_fit_zoom(spec.mode, vw, vh, self.image_size, self.image_b_size);
+            view.pan_x = 0.0;
+            view.pan_y = 0.0;
+        }
+        let checker =
+            if (self.image_has_alpha || self.image_b_has_alpha) && self.bg_plate == BgPlate::Checker {
+                self.ensure_checker_tile(self.light_theme)
+            } else {
+                None
+            };
+        let a = ComparePicture {
+            upload: &self.image,
+            size: self.image_size,
+            has_alpha: self.image_has_alpha,
+        };
+        let b = ComparePicture {
+            upload: &self.image_b,
+            size: self.image_b_size,
+            has_alpha: self.image_b_has_alpha,
+        };
+        unsafe {
+            draw_compare_pictures(
+                &self.d2d_ctx,
+                &a,
+                &b,
+                spec,
+                view.zoom,
+                view.pan_x,
+                view.pan_y,
+                vw,
+                vh,
+                self.light_theme,
+                self.bg_plate,
+                checker.as_ref(),
+            );
+        }
     }
 
     /// Lazily builds (and caches) a 2×2-cell checkerboard tile bitmap for the given theme.
@@ -1627,8 +1736,16 @@ impl Renderer {
             self.d2d_ctx.Clear(Some(&clear));
 
             if self.has_image() {
+                // P3-3: dual-image compare (split-wipe / side-by-side) replaces the normal
+                // single-picture scene. View-only: both pictures are drawn from their raw
+                // frames, the document (crop / rotation / annotations) is not overlaid.
+                if self.has_compare() {
+                    self.draw_compare_scene(view);
+                    return;
+                }
                 if view.fit_mode {
                     view.zoom = self.compute_fit_zoom(doc, mode);
+
                     view.pan_x = 0.0;
                     view.pan_y = 0.0;
                 }
@@ -1650,102 +1767,27 @@ impl Renderer {
                     );
                 }
 
-                // Transparency plate: an 8px device-pixel checkerboard (or a solid dark/light plate)
-                // drawn strictly inside the image bounds, only when the frame actually carries alpha.
-                // 1/zoom converts image-space lengths to device pixels; zoom ∈ [0.05, 16] keeps this
-                // in [1/16, 20], so checker cells stay exactly 8 device px even at 1600%.
+                // Transparency plate + hairline frame + the picture itself (single bitmap /
+                // tile grid / prefiltered mip) — shared with the compare panes (P3-3).
                 let inv_zoom = (1.0 / view.zoom.max(0.05)).clamp(1.0 / 16.0, 20.0);
-                let img_rect = D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: self.image_size.0 as f32,
-                    bottom: self.image_size.1 as f32,
-                };
-                if self.image_has_alpha {
-                    let tile = if self.bg_plate == BgPlate::Checker {
-                        self.ensure_checker_tile(self.light_theme)
-                    } else {
-                        None
-                    };
-                    self.d2d_ctx.PushAxisAlignedClip(
-                        &img_rect,
-                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    );
-                    if let Ok(rt) = self.d2d_ctx.cast::<ID2D1RenderTarget>() {
-                        match self.bg_plate {
-                            BgPlate::Checker => {
-                                if let Some(tile) = &tile {
-                                    let brush_props = D2D1_BITMAP_BRUSH_PROPERTIES {
-                                        extendModeX: D2D1_EXTEND_MODE_WRAP,
-                                        extendModeY: D2D1_EXTEND_MODE_WRAP,
-                                        interpolationMode:
-                                            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                                    };
-                                    if let Ok(brush) = rt.CreateBitmapBrush(
-                                        tile,
-                                        Some(&brush_props as *const _),
-                                        None,
-                                    ) {
-                                        // Scale the 16px tile by 1/zoom so each cube stays 8 device px
-                                        let t = Matrix3x2 {
-                                            M11: inv_zoom,
-                                            M22: inv_zoom,
-                                            ..Matrix3x2::identity()
-                                        };
-                                        brush.SetTransform(&t);
-                                        rt.FillRectangle(&img_rect, &brush);
-                                    }
-                                }
-                            }
-                            BgPlate::Dark => {
-                                let col = rgb_to_d2d(0x1e2430, 1.0);
-                                if let Ok(plate_brush) = rt.CreateSolidColorBrush(&col, None) {
-                                    rt.FillRectangle(&img_rect, &plate_brush);
-                                }
-                            }
-                            BgPlate::Light => {
-                                let col = rgb_to_d2d(0xf1f5f9, 1.0);
-                                if let Ok(plate_brush) = rt.CreateSolidColorBrush(&col, None) {
-                                    rt.FillRectangle(&img_rect, &plate_brush);
-                                }
-                            }
-                        }
-                    }
-                    self.d2d_ctx.PopAxisAlignedClip();
-                }
-                if let Ok(rt) = self.d2d_ctx.cast::<ID2D1RenderTarget>() {
-                    // Delicate 1px hairline border framing the image so white screenshots separate cleanly from the backdrop
-                    let edge_col = if self.light_theme {
-                        D2D1_COLOR_F {
-                            r: 0.08,
-                            g: 0.12,
-                            b: 0.20,
-                            a: 0.14,
-                        }
-                    } else {
-                        D2D1_COLOR_F {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 0.14,
-                        }
-                    };
-                    if let Ok(edge_brush) = rt.CreateSolidColorBrush(&edge_col, None) {
-                        rt.DrawRectangle(&img_rect, &edge_brush, 1.0 * inv_zoom, None);
-                    }
-                }
-
-                // Pixel-crisp zoom: nearest-neighbour at ≥300%, cubic when shrinking, linear in between
                 let interp = interpolation_mode_for_zoom(view.zoom);
-                // P1-3: an oversized image at < 100% is drawn from its prefiltered mip —
-                // one bitmap, so the high-quality cubic downscale resamples the picture as
-                // a whole — and at 100% and above from the full-resolution tile grid (the
-                // single full-frame bitmap otherwise). Everything stays in image space.
-                if let Some(mip) = self.image.mip_for_zoom(view.zoom) {
-                    draw_image_mip(&self.d2d_ctx, mip, self.image_size, &mat, interp);
+                let checker = if self.image_has_alpha && self.bg_plate == BgPlate::Checker {
+                    self.ensure_checker_tile(self.light_theme)
                 } else {
-                    draw_image_upload(&self.d2d_ctx, &self.image, self.image_size, interp);
-                }
+                    None
+                };
+                draw_image_content(
+                    &self.d2d_ctx,
+                    &self.image,
+                    self.image_size,
+                    self.image_has_alpha,
+                    checker.as_ref(),
+                    self.bg_plate,
+                    self.light_theme,
+                    &mat,
+                    view.zoom,
+                    interp,
+                );
 
                 // P3-1: high-zoom pixel grid (≥800%). Drawn in image space right on top of
                 // the pixels and below every annotation / crop overlay, limited to the
@@ -1833,6 +1875,346 @@ impl Renderer {
     }
 }
 
+// ---------------------------------------------------------------------------
+// P3-3: dual-image compare drawing (split-wipe / side-by-side)
+// ---------------------------------------------------------------------------
+
+/// P3-3: one picture of a compare scene: its uploaded textures, pixel size and whether it
+/// carries transparency (checker / plate decision).
+struct ComparePicture<'a> {
+    upload: &'a ImageUpload,
+    size: (u32, u32),
+    has_alpha: bool,
+}
+
+/// P3-3: draws one uploaded picture under the current image→screen transform — the
+/// transparency plate (checker / solid), the hairline frame and the picture itself (single
+/// bitmap / tile grid / prefiltered mip). Extracted from `draw_scene` so the compare panes
+/// render with the exact same plate / frame / interpolation rules as the normal canvas.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_image_content(
+    ctx: &ID2D1DeviceContext,
+    upload: &ImageUpload,
+    size: (u32, u32),
+    has_alpha: bool,
+    checker: Option<&ID2D1Bitmap1>,
+    bg_plate: BgPlate,
+    light_theme: bool,
+    mat: &Matrix3x2,
+    zoom: f32,
+    interp: D2D1_INTERPOLATION_MODE,
+) {
+    let inv_zoom = (1.0 / zoom.max(0.05)).clamp(1.0 / 16.0, 20.0);
+    let img_rect = D2D_RECT_F {
+        left: 0.0,
+        top: 0.0,
+        right: size.0 as f32,
+        bottom: size.1 as f32,
+    };
+    if has_alpha {
+        ctx.PushAxisAlignedClip(&img_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() {
+            match bg_plate {
+                BgPlate::Checker => {
+                    if let Some(tile) = checker {
+                        let brush_props = D2D1_BITMAP_BRUSH_PROPERTIES {
+                            extendModeX: D2D1_EXTEND_MODE_WRAP,
+                            extendModeY: D2D1_EXTEND_MODE_WRAP,
+                            interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                        };
+                        if let Ok(brush) =
+                            rt.CreateBitmapBrush(tile, Some(&brush_props as *const _), None)
+                        {
+                            // Scale the 16px tile by 1/zoom so each cube stays 8 device px
+                            let t = Matrix3x2 {
+                                M11: inv_zoom,
+                                M22: inv_zoom,
+                                ..Matrix3x2::identity()
+                            };
+                            brush.SetTransform(&t);
+                            rt.FillRectangle(&img_rect, &brush);
+                        }
+                    }
+                }
+                BgPlate::Dark => {
+                    let col = rgb_to_d2d(0x1e2430, 1.0);
+                    if let Ok(plate_brush) = rt.CreateSolidColorBrush(&col, None) {
+                        rt.FillRectangle(&img_rect, &plate_brush);
+                    }
+                }
+                BgPlate::Light => {
+                    let col = rgb_to_d2d(0xf1f5f9, 1.0);
+                    if let Ok(plate_brush) = rt.CreateSolidColorBrush(&col, None) {
+                        rt.FillRectangle(&img_rect, &plate_brush);
+                    }
+                }
+            }
+        }
+        ctx.PopAxisAlignedClip();
+    }
+    if let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() {
+        // Delicate 1px hairline border framing the image so white screenshots separate cleanly from the backdrop
+        let edge_col = if light_theme {
+            D2D1_COLOR_F {
+                r: 0.08,
+                g: 0.12,
+                b: 0.20,
+                a: 0.14,
+            }
+        } else {
+            D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.14,
+            }
+        };
+        if let Ok(edge_brush) = rt.CreateSolidColorBrush(&edge_col, None) {
+            rt.DrawRectangle(&img_rect, &edge_brush, 1.0 * inv_zoom, None);
+        }
+    }
+    // Pixel-crisp zoom: nearest-neighbour at ≥300%, cubic when shrinking, linear in between
+    // P1-3: an oversized image at < 100% is drawn from its prefiltered mip — one bitmap,
+    // so the high-quality cubic downscale resamples the picture as a whole — and at 100%
+    // and above from the full-resolution tile grid (the single full-frame bitmap otherwise).
+    // Everything stays in image space.
+    if let Some(mip) = upload.mip_for_zoom(zoom) {
+        draw_image_mip(ctx, mip, size, mat, interp);
+    } else {
+        draw_image_upload(ctx, upload, size, interp);
+    }
+}
+
+/// P3-3: draws picture `pic` into the device-pixel rectangle `rect` (hard ALIASED clip):
+/// split-wipe sides and side-by-side panes both go through here, so an oversized picture
+/// can never bleed out of its pane and the clip boundary is a crisp pixel edge.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_compare_picture(
+    ctx: &ID2D1DeviceContext,
+    pic: &ComparePicture,
+    rect: &RectF,
+    mat: &Matrix3x2,
+    zoom: f32,
+    interp: D2D1_INTERPOLATION_MODE,
+    light_theme: bool,
+    bg_plate: BgPlate,
+    checker: Option<&ID2D1Bitmap1>,
+) {
+    if pic.size.0 == 0 || pic.size.1 == 0 || rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    ctx.SetTransform(&Matrix3x2::identity());
+    ctx.PushAxisAlignedClip(
+        &D2D_RECT_F {
+            left: rect.x,
+            top: rect.y,
+            right: rect.right(),
+            bottom: rect.bottom(),
+        },
+        D2D1_ANTIALIAS_MODE_ALIASED,
+    );
+    ctx.SetTransform(mat);
+    draw_image_content(
+        ctx,
+        pic.upload,
+        pic.size,
+        pic.has_alpha,
+        checker,
+        bg_plate,
+        light_theme,
+        mat,
+        zoom,
+        interp,
+    );
+    ctx.PopAxisAlignedClip();
+    ctx.SetTransform(&Matrix3x2::identity());
+}
+
+/// P3-3: the split-wipe divider: a 2 device-px white line on the pixel boundary (with a
+/// soft dark under-stroke so it reads on light pictures too) plus the round drag handle at
+/// the vertical centre — white disc, accent ring, ‹ › chevrons.
+unsafe fn draw_split_divider(ctx: &ID2D1DeviceContext, viewport_w: f32, viewport_h: f32, split: f32) {
+    let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() else {
+        return;
+    };
+    let dx = compare::split_divider_x(viewport_w, split);
+    let shadow = D2D1_COLOR_F {
+        r: 0.02,
+        g: 0.03,
+        b: 0.06,
+        a: 0.42,
+    };
+    if let Ok(brush) = rt.CreateSolidColorBrush(&shadow, None) {
+        rt.FillRectangle(
+            &D2D_RECT_F {
+                left: dx - 2.0,
+                top: 0.0,
+                right: dx + 2.0,
+                bottom: viewport_h,
+            },
+            &brush,
+        );
+    }
+    let line = D2D1_COLOR_F {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 0.96,
+    };
+    if let Ok(brush) = rt.CreateSolidColorBrush(&line, None) {
+        rt.FillRectangle(
+            &D2D_RECT_F {
+                left: dx - 1.0,
+                top: 0.0,
+                right: dx + 1.0,
+                bottom: viewport_h,
+            },
+            &brush,
+        );
+    }
+    let cx = dx;
+    let cy = (viewport_h * 0.5).round();
+    let r = compare::SPLIT_HANDLE_DRAW_RADIUS;
+    let halo_col = D2D1_COLOR_F {
+        r: 0.02,
+        g: 0.03,
+        b: 0.06,
+        a: 0.36,
+    };
+    if let Ok(halo) = rt.CreateSolidColorBrush(&halo_col, None) {
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: r + 2.5,
+                radiusY: r + 2.5,
+            },
+            &halo,
+        );
+    }
+    let disc_col = D2D1_COLOR_F {
+        r: 0.976,
+        g: 0.98,
+        b: 0.992,
+        a: 0.97,
+    };
+    if let Ok(disc) = rt.CreateSolidColorBrush(&disc_col, None) {
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: r,
+                radiusY: r,
+            },
+            &disc,
+        );
+    }
+    if let Ok(ring) = rt.CreateSolidColorBrush(&rgb_to_d2d(0x0ea5e9, 1.0), None) {
+        rt.DrawEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: r - 1.0,
+                radiusY: r - 1.0,
+            },
+            &ring,
+            2.0,
+            None,
+        );
+    }
+    if let Ok(chev) = rt.CreateSolidColorBrush(&rgb_to_d2d(0x0f172a, 1.0), None) {
+        for dir in [-1.0f32, 1.0f32] {
+            let tip = cx + dir * 7.5;
+            let base = cx + dir * 3.0;
+            rt.DrawLine(
+                D2D_POINT_2F { x: base, y: cy - 5.0 },
+                D2D_POINT_2F { x: tip, y: cy },
+                &chev,
+                2.0,
+                None,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F { x: tip, y: cy },
+                D2D_POINT_2F { x: base, y: cy + 5.0 },
+                &chev,
+                2.0,
+                None,
+            );
+        }
+    }
+}
+
+/// P3-3: hairline in the middle of the side-by-side gutter so the two panes read as
+/// separate surfaces (same subtle tone as the picture frame).
+unsafe fn draw_side_gutter(ctx: &ID2D1DeviceContext, viewport_w: f32, viewport_h: f32, light_theme: bool) {
+    let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() else {
+        return;
+    };
+    let mid = (viewport_w * 0.5).round();
+    let col = if light_theme {
+        D2D1_COLOR_F {
+            r: 0.06,
+            g: 0.09,
+            b: 0.16,
+            a: 0.16,
+        }
+    } else {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.16,
+        }
+    };
+    if let Ok(brush) = rt.CreateSolidColorBrush(&col, None) {
+        rt.FillRectangle(
+            &D2D_RECT_F {
+                left: mid - 0.5,
+                top: 0.0,
+                right: mid + 0.5,
+                bottom: viewport_h,
+            },
+            &brush,
+        );
+    }
+}
+
+/// P3-3: paints the whole compare scene: split-wipe (shared matrix, A clipped left / B
+/// clipped right, divider + handle on top) or side-by-side (A in the left pane, B in the
+/// right pane, same zoom and the same pan delta in both).
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_compare_pictures(
+    ctx: &ID2D1DeviceContext,
+    a: &ComparePicture,
+    b: &ComparePicture,
+    spec: CompareSpec,
+    zoom: f32,
+    pan_x: f32,
+    pan_y: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    light_theme: bool,
+    bg_plate: BgPlate,
+    checker: Option<&ID2D1Bitmap1>,
+) {
+    let interp = interpolation_mode_for_zoom(zoom);
+    match spec.mode {
+        CompareMode::Split => {
+            let (left, right) = compare::split_clip_rects(viewport_w, viewport_h, spec.split);
+            let mat = compare::split_matrix(viewport_w, viewport_h, zoom, pan_x, pan_y, a.size, b.size);
+            draw_compare_picture(ctx, a, &left, &mat, zoom, interp, light_theme, bg_plate, checker);
+            draw_compare_picture(ctx, b, &right, &mat, zoom, interp, light_theme, bg_plate, checker);
+            draw_split_divider(ctx, viewport_w, viewport_h, spec.split);
+        }
+        CompareMode::SideBySide => {
+            let (left, right) =
+                compare::side_by_side_panes(viewport_w, viewport_h, compare::SIDE_BY_SIDE_GUTTER);
+            let mat_a = compare::pane_matrix(&left, a.size, zoom, pan_x, pan_y);
+            let mat_b = compare::pane_matrix(&right, b.size, zoom, pan_x, pan_y);
+            draw_compare_picture(ctx, a, &left, &mat_a, zoom, interp, light_theme, bg_plate, checker);
+            draw_compare_picture(ctx, b, &right, &mat_b, zoom, interp, light_theme, bg_plate, checker);
+            draw_side_gutter(ctx, viewport_w, viewport_h, light_theme);
+        }
+    }
+    ctx.SetTransform(&Matrix3x2::identity());
+}
 /// Cheap alpha probe over premultiplied BGRA pixels: returns true as soon as one pixel is not
 /// fully opaque, so the checkerboard plate is only drawn behind images that really need it.
 fn frame_has_transparency(pixels_pbgra: &[u8]) -> bool {
@@ -3316,6 +3698,94 @@ mod tests {
             // 4) Empty clip rect (viewport off the image): nothing drawn.
             let buf = render(RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, 8.0);
             assert!(buf.chunks_exact(4).all(|px| px[0] == 128));
+        }
+    }
+    /// P3-3 at the WARP device level: the compare scene draws picture A left of the
+    /// divider and picture B right of it through one shared coordinate system (split-wipe),
+    /// clips both panes of the side-by-side layout, paints the 2px divider line + round
+    /// handle, and shifts both panes by the same pan delta.
+    #[test]
+    fn compare_scene_draws_split_wipe_and_side_by_side_with_warp() {
+        let Some(rig) = TileRig::new() else {
+            eprintln!("skip compare_scene_draws_split_wipe_and_side_by_side_with_warp: no WARP D2D");
+            return;
+        };
+        unsafe {
+            let (vw, vh) = (128u32, 120u32);
+            let (iw, ih) = (32u32, 20u32);
+            let max = rig.ctx.GetMaximumBitmapSize();
+            // A: opaque red; B: opaque blue — both 32x20.
+            let red = DecodedFrame { width: iw, height: ih, pixels_pbgra: vec![0, 0, 255, 255].repeat((iw * ih) as usize), delay_ms: 0 };
+            let blue = DecodedFrame { width: iw, height: ih, pixels_pbgra: vec![255, 0, 0, 255].repeat((iw * ih) as usize), delay_ms: 0 };
+            let up_a = create_image_upload(&rig.ctx, iw, ih, &red.pixels_pbgra, max, TILE_OVERLAP).expect("upload A");
+            let up_b = create_image_upload(&rig.ctx, iw, ih, &blue.pixels_pbgra, max, TILE_OVERLAP).expect("upload B");
+            let pa = ComparePicture { upload: &up_a, size: (iw, ih), has_alpha: false };
+            let pb = ComparePicture { upload: &up_b, size: (iw, ih), has_alpha: false };
+            let target = rig.target(vw, vh);
+            let render = |spec: CompareSpec, zoom: f32, pan_x: f32| -> Vec<u8> {
+                rig.ctx.SetTarget(&target.bitmap);
+                rig.ctx.BeginDraw();
+                rig.ctx.SetTransform(&Matrix3x2::identity());
+                rig.ctx.Clear(Some(&D2D1_COLOR_F { r: 0.2, g: 0.2, b: 0.2, a: 1.0 }));
+                draw_compare_pictures(&rig.ctx, &pa, &pb, spec, zoom, pan_x, 0.0, vw as f32, vh as f32, false, BgPlate::Dark, None);
+                rig.ctx.EndDraw(None, None).expect("compare test EndDraw");
+                rig.read(&target, vw, vh)
+            };
+            let px = |buf: &[u8], x: u32, y: u32| -> [i32; 3] {
+                let o = ((y * vw + x) * 4) as usize;
+                [buf[o + 2] as i32, buf[o + 1] as i32, buf[o] as i32] // R, G, B
+            };
+            let is_red = |c: [i32; 3]| c[0] >= 235 && c[1] <= 20 && c[2] <= 20;
+            let is_blue = |c: [i32; 3]| c[2] >= 235 && c[0] <= 20 && c[1] <= 20;
+            let is_white = |c: [i32; 3]| c[0] >= 235 && c[1] >= 235 && c[2] >= 235;
+            let is_grey = |c: [i32; 3]| (c[0] - 51).abs() <= 4 && (c[1] - 51).abs() <= 4 && (c[2] - 51).abs() <= 4;
+
+            // 1) Split-wipe at 400%: the 32x20 pair spans x 0..128, y 20..100 (centred in
+            //    the 128x120 viewport), divider at x = 64, handle at (64, 60).
+            let split = CompareSpec { mode: CompareMode::Split, split: 0.5 };
+            let buf = render(split, 4.0, 0.0);
+            assert!(is_red(px(&buf, 40, 30)), "left of the divider shows A: {:?}", px(&buf, 40, 30));
+            assert!(is_blue(px(&buf, 90, 30)), "right of the divider shows B: {:?}", px(&buf, 90, 30));
+            assert!(is_grey(px(&buf, 10, 10)), "outside the shared bounds is the substrate: {:?}", px(&buf, 10, 10));
+            // Divider at x = 64: 2px white line on columns 63..64, soft under-stroke beside it.
+            assert!(is_white(px(&buf, 63, 30)), "divider column 63: {:?}", px(&buf, 63, 30));
+            assert!(is_white(px(&buf, 64, 30)), "divider column 64: {:?}", px(&buf, 64, 30));
+            assert!(is_red(px(&buf, 61, 30)), "column 61 is still picture A: {:?}", px(&buf, 61, 30));
+            assert!(is_blue(px(&buf, 67, 30)), "column 67 is still picture B: {:?}", px(&buf, 67, 30));
+            let c62 = px(&buf, 62, 30);
+            assert!(c62[0] > 110 && c62[0] < 210 && c62[1] < 40 && c62[2] < 40, "column 62 is picture A under the soft under-stroke: {c62:?}");
+            let c65 = px(&buf, 65, 30);
+            assert!(c65[2] > 110 && c65[2] < 210 && c65[0] < 40, "column 65 is picture B under the soft under-stroke: {c65:?}");
+            assert!(is_blue(px(&buf, 66, 30)), "column 66 is still picture B: {:?}", px(&buf, 66, 30));
+            // The round handle sits at the vertical centre (64, 60): white disc there.
+            assert!(is_white(px(&buf, 64, 60)), "handle centre is the white disc: {:?}", px(&buf, 64, 60));
+            assert!(is_white(px(&buf, 74, 60)), "handle disc at +10px: {:?}", px(&buf, 74, 60));
+            // Far from the handle the line is still white (over the substrate below the picture).
+            assert!(is_white(px(&buf, 63, 118)), "divider near the bottom edge: {:?}", px(&buf, 63, 118));
+
+            // 2) Drag the divider to 25% (x = 32): A now owns columns < 32, B the rest.
+            let dragged = CompareSpec { mode: CompareMode::Split, split: 0.25 };
+            let buf = render(dragged, 4.0, 0.0);
+            assert!(is_red(px(&buf, 14, 30)), "after drag, column 14 shows A: {:?}", px(&buf, 14, 30));
+            assert!(is_blue(px(&buf, 56, 30)), "after drag, column 56 shows B: {:?}", px(&buf, 56, 30));
+            assert!(is_white(px(&buf, 31, 30)) && is_white(px(&buf, 32, 30)), "divider moved to x=32");
+
+            // 3) Side-by-side at 100%: panes 0..56 and 72..128, 16px gutter with the hairline.
+            let side = CompareSpec { mode: CompareMode::SideBySide, split: 0.5 };
+            let buf = render(side, 1.0, 0.0);
+            assert!(is_red(px(&buf, 20, 60)), "left pane shows A: {:?}", px(&buf, 20, 60));
+            assert!(is_blue(px(&buf, 100, 60)), "right pane shows B: {:?}", px(&buf, 100, 60));
+            assert!(is_grey(px(&buf, 60, 60)), "gutter between the panes is the substrate: {:?}", px(&buf, 60, 60));
+            assert!(is_grey(px(&buf, 76, 60)), "inside the right pane before the picture starts: {:?}", px(&buf, 76, 60));
+            let mid = px(&buf, 64, 60);
+            assert!(mid[0] > 51 && mid[0] < 120, "gutter hairline is a subtle lift, not a picture: {mid:?}");
+            // Pan +10px: BOTH panes shift right by 10 — the pictures start at 22 and 94.
+            let buf = render(side, 1.0, 10.0);
+            assert!(is_grey(px(&buf, 16, 60)), "left pane panned: column 16 is substrate: {:?}", px(&buf, 16, 60));
+            assert!(is_red(px(&buf, 30, 60)), "left pane panned: column 30 shows A: {:?}", px(&buf, 30, 60));
+            assert!(is_grey(px(&buf, 88, 60)), "right pane panned by the same 10px: column 88 is substrate: {:?}", px(&buf, 88, 60));
+            assert!(is_blue(px(&buf, 100, 60)), "right pane panned: column 100 shows B: {:?}", px(&buf, 100, 60));
+            assert!(is_red(px(&buf, 40, 60)), "no split divider in side-by-side: {:?}", px(&buf, 40, 60));
         }
     }
 }

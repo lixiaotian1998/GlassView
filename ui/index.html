@@ -1334,13 +1334,75 @@
      stack on top of each other at 400x600 (settings panel reaches the pill's column). */
   body.popover-open .slideshow-hud { display: none; }
 
-  /* P3-2: compact context-menu rows on short windows. 16 entries (sort flyout +
-     slideshow + fullscreen added in P3-2) at 23px rows + 2px separators still fit
-     the 400x600 canvas safe band above the filmstrip (413px <= 424px) without
+  /* =========================================================================
+     P3-3 DUAL-IMAGE COMPARE — top control pill (卷帘 | 并排 | 交换 A/B | 退出) and
+     the A / B corner name tags. .glass-regular surfaces blurred by the host; only
+     the pill is a hit-region, neither is .chrome so they stay on screen while the
+     chrome auto-hides. Hidden while a popover is open (same rule as the slideshow
+     pill) so two glass surfaces never stack on top of each other at 400x600.
+     ========================================================================= */
+  .compare-bar {
+    position: fixed;
+    top: 96px; left: 50%;
+    transform: translateX(-50%);
+    display: flex; align-items: center; gap: 1px;
+    height: 34px;
+    max-width: calc(100vw - 16px);
+    padding: 0 5px;
+    border-radius: 999px;
+    white-space: nowrap;
+    pointer-events: auto;
+    z-index: 39;
+  }
+  .compare-btn {
+    border: none; background: transparent; color: inherit;
+    font-family: var(--font-ui);
+    height: 26px; padding: 0 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 500; white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .compare-btn:hover { background: rgba(255, 255, 255, 0.14); }
+  body.light .compare-btn:hover { background: rgba(15, 23, 42, 0.08); }
+  .compare-btn.active { background: rgba(14, 165, 233, 0.28); color: #7dd3fc; }
+  body.light .compare-btn.active { background: rgba(14, 165, 233, 0.15); color: #0284c7; }
+  .compare-btn.exit { opacity: 0.84; }
+  .compare-sep { width: 1px; height: 14px; background: currentColor; opacity: 0.16; margin: 0 2px; flex: 0 0 auto; }
+  .compare-tag {
+    position: fixed;
+    top: 96px;
+    height: 26px;
+    display: inline-flex; align-items: center; gap: 5px;
+    max-width: calc(50vw - 136px);
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 11px; font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 38;
+  }
+  .compare-tag-a { left: 12px; }
+  .compare-tag-b { right: 12px; }
+  .compare-tag-badge { flex: 0 0 auto; font-weight: 700; font-size: 10.5px; color: #7dd3fc; }
+  body.light .compare-tag-badge { color: #0284c7; }
+  .compare-tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.popover-open .compare-bar,
+  body.popover-open .compare-tag { display: none; }
+  /* 400px window: the control pill owns the 96px row; the A/B tags drop to the next row
+     so a long file name can never collide with the buttons (single-line, ellipsised). */
+  @media (max-width: 680px) {
+    .compare-tag { top: 134px; max-width: calc(50vw - 20px); }
+  }
+
+  /* P3-2 + P3-3: compact context-menu rows on short windows. 18 entries (sort flyout +
+     compare flyout + print added in P3-3) at 21px rows + 1px separators + 5px padding
+     still fit the 400x600 canvas safe band above the filmstrip (417px <= 424px) without
      scrolling or overlapping the chrome. */
   @media (max-height: 760px) {
-    .ctx-item { height: 23px; }
-    .ctx-sep { margin: 2px 6px; }
+    .context-menu { padding: 5px; }
+    .ctx-item { height: 21px; }
+    .ctx-sep { margin: 1px 6px; }
   }
   .seg-control.seg-control-2 { grid-template-columns: repeat(2, 1fr); }
   /* P3-2: sort flyout — narrower than the main menu when it opens beside it; when the
@@ -1859,6 +1921,8 @@
     <symbol id="ctx-ic-sort" viewBox="0 0 20 20"><path d="M4 5.5h12M4 10h8M4 14.5h5"/></symbol>
     <symbol id="ctx-ic-slideshow" viewBox="0 0 20 20"><rect x="2.8" y="4.5" width="14.4" height="10" rx="2"/><path d="M8.6 7.8l3.6 2.2-3.6 2.2z"/></symbol>
     <symbol id="ctx-ic-fullscreen" viewBox="0 0 20 20"><path d="M7 3.5H3.5V7M13 3.5h3.5V7M7 16.5H3.5V13M13 16.5h3.5V13"/></symbol>
+    <symbol id="ctx-ic-compare" viewBox="0 0 20 20"><rect x="3" y="4.5" width="14" height="11" rx="2"/><line x1="10" y1="4.5" x2="10" y2="15.5"/><path d="M6.6 8.2l-1.8 1.8 1.8 1.8M13.4 8.2l1.8 1.8-1.8 1.8"/></symbol>
+    <symbol id="ctx-ic-print" viewBox="0 0 20 20"><path d="M6 7.5V4h8v3.5"/><rect x="3.5" y="7.5" width="13" height="6.5" rx="1.6"/><path d="M6 12h8v4H6z"/></symbol>
   </svg>
 
   <!-- P2-1: Canvas Context Menu (View mode right-click) -->
@@ -1873,6 +1937,7 @@
     <button class="ctx-item" role="menuitem" id="ctx-eyedropper" onclick="ctxSend({type:'toggle_eyedropper'})"><svg class="ic ctx-ic"><use href="#ctx-ic-eyedrop"/></svg><span class="ctx-label">取色吸管</span><span class="ctx-key">K</span></button>
     <button class="ctx-item" role="menuitem" id="ctx-pixel-grid" onclick="ctxSend({type:'set_pixel_grid', value: !pixelGrid})"><svg class="ic ctx-ic"><use href="#ctx-ic-grid"/></svg><span class="ctx-label">像素网格</span><span class="ctx-on hidden" id="ctx-pixel-grid-state">已开启</span><span class="ctx-key">G</span></button>
     <button class="ctx-item" role="menuitem" id="ctx-sort" onclick="openSortSubmenu()" aria-haspopup="menu"><svg class="ic ctx-ic"><use href="#ctx-ic-sort"/></svg><span class="ctx-label">排序方式</span><span class="ctx-on" id="ctx-sort-state">名称 ↑</span><span class="ctx-key">▸</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-compare" onclick="openCompareSubmenu()" aria-haspopup="menu"><svg class="ic ctx-ic"><use href="#ctx-ic-compare"/></svg><span class="ctx-label">双图对比</span><span class="ctx-on hidden" id="ctx-compare-state">卷帘</span><span class="ctx-key">▸</span></button>
     <span class="ctx-sep"></span>
     <button class="ctx-item" role="menuitem" onclick="ctxPick('request_info')"><svg class="ic ctx-ic"><use href="#ctx-ic-info"/></svg><span class="ctx-label">图片信息</span><span class="ctx-key">I</span></button>
     <button class="ctx-item" role="menuitem" id="ctx-filmstrip" onclick="ctxSend({type:'toggle_filmstrip'})"><svg class="ic ctx-ic"><use href="#ctx-ic-film"/></svg><span class="ctx-label">缩略图胶片条</span><span class="ctx-on hidden" id="ctx-filmstrip-state">已开启</span><span class="ctx-key">T</span></button>
@@ -1881,6 +1946,7 @@
     <button class="ctx-item" role="menuitem" id="ctx-reveal" onclick="ctxPick('reveal_in_explorer')"><svg class="ic ctx-ic"><use href="#ctx-ic-folder"/></svg><span class="ctx-label">在资源管理器中显示</span></button>
     <span class="ctx-sep"></span>
     <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'save_as'})"><svg class="ic ctx-ic"><use href="#ctx-ic-saveas"/></svg><span class="ctx-label">另存为…</span><span class="ctx-key">Ctrl+Shift+S</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-print" onclick="ctxSend({type:'print'})"><svg class="ic ctx-ic"><use href="#ctx-ic-print"/></svg><span class="ctx-label">打印</span><span class="ctx-key">Ctrl+P</span></button>
     <button class="ctx-item danger" role="menuitem" id="ctx-recycle" onclick="ctxPick('recycle_current')"><svg class="ic ctx-ic"><use href="#ctx-ic-trash"/></svg><span class="ctx-label">移入回收站</span><span class="ctx-key">Del</span></button>
   </div>
 
@@ -1895,6 +1961,19 @@
     <span class="ctx-sep"></span>
     <button class="ctx-item" role="menuitem" id="ctx-sort-asc" onclick="ctxSend({type:'set_sort_ascending',value:true})"><span class="ctx-label">升序 ↑</span><span class="ctx-on hidden" data-check>✓</span></button>
     <button class="ctx-item" role="menuitem" id="ctx-sort-desc" onclick="ctxSend({type:'set_sort_ascending',value:false})"><span class="ctx-label">降序 ↓</span><span class="ctx-on hidden" data-check>✓</span></button>
+  </div>
+
+  <!-- P3-3: compare flyout of the context menu (opened by the 双图对比 row). Same sibling /
+       in-place fallback pattern as the sort flyout. -->
+  <div id="ctx-compare-menu" class="glass-regular lensing context-menu sort-menu hit-region hidden" role="menu" aria-label="双图对比">
+    <button class="ctx-item sort-back" role="menuitem" onclick="backToContextMenu()"><span class="ctx-label">‹ 双图对比</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-compare-next-split" onclick="ctxSend({type:'compare_next',mode:'split'})"><span class="ctx-label">卷帘对比下一张</span><span class="ctx-key">V</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-compare-next-side" onclick="ctxSend({type:'compare_next',mode:'side'})"><span class="ctx-label">并排对比下一张</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-compare-pick-split" onclick="ctxSend({type:'compare_pick',mode:'split'})"><span class="ctx-label">选择图片卷帘对比…</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-compare-pick-side" onclick="ctxSend({type:'compare_pick',mode:'side'})"><span class="ctx-label">选择图片并排对比…</span></button>
+    <span class="ctx-sep" id="ctx-compare-sep"></span>
+    <button class="ctx-item" role="menuitem" id="ctx-compare-swap" onclick="ctxSend({type:'swap_compare'})"><span class="ctx-label">交换 A/B</span><span class="ctx-key">X</span></button>
+    <button class="ctx-item" role="menuitem" id="ctx-compare-exit" onclick="ctxSend({type:'exit_compare'})"><span class="ctx-label">退出对比</span><span class="ctx-key">Esc</span></button>
   </div>
 
   <!-- P2-2: Custom color picker popover (opened by the rainbow-ring swatch) -->
@@ -2011,6 +2090,23 @@
     <span id="slideshow-text">幻灯片 · 3s</span>
     <span id="slideshow-hint" class="slideshow-hint">Space 暂停</span>
   </div>
+  <!-- P3-3: dual-image compare control pill (卷帘 | 并排 | 交换 A/B | 退出) + the A / B
+       corner name tags. .glass-regular surfaces blurred by the host; only the pill is a
+       hit-region and neither is .chrome, so they stay while the chrome auto-hides. -->
+  <div id="compare-bar" class="glass-regular lensing compare-bar hit-region hidden" role="toolbar" aria-label="双图对比">
+    <button class="compare-btn" id="cmp-split" onclick="send({type:'set_compare_mode',mode:'split'})">卷帘</button>
+    <button class="compare-btn" id="cmp-side" onclick="send({type:'set_compare_mode',mode:'side'})">并排</button>
+    <span class="compare-sep" aria-hidden="true"></span>
+    <button class="compare-btn" id="cmp-swap" onclick="send({type:'swap_compare'})">交换 A/B</button>
+    <span class="compare-sep" aria-hidden="true"></span>
+    <button class="compare-btn exit" id="cmp-exit" onclick="send({type:'exit_compare'})">退出</button>
+  </div>
+  <div id="compare-tag-a" class="glass-regular lensing compare-tag compare-tag-a hidden" aria-hidden="true">
+    <span class="compare-tag-badge">A</span><span class="compare-tag-name" id="compare-name-a"></span>
+  </div>
+  <div id="compare-tag-b" class="glass-regular lensing compare-tag compare-tag-b hidden" aria-hidden="true">
+    <span class="compare-tag-badge">B</span><span class="compare-tag-name" id="compare-name-b"></span>
+  </div>
 
   <div id="toast" class="glass-regular toast"></div>
   <div id="glass-tooltip" class="glass-tooltip"></div>
@@ -2050,6 +2146,11 @@
   let slideshowPaused = false;
   let slideshowIntervalMs = 3000;
   let fullscreenActive = false;
+  // P3-3: dual-image compare state (mirrors the host).
+  let compareActive = false;
+  let compareMode = 'split';
+  let compareNameA = '';
+  let compareNameB = '';
   let filmstripVisible = false;
   let filmstripRaf = 0;
   let autoHideEnabled = true;
@@ -2458,6 +2559,22 @@
     }
     const fsState = document.getElementById('ctx-fullscreen-state');
     if (fsState) fsState.classList.toggle('hidden', !fullscreenActive);
+    // P3-3: the compare row echoes the active layout; a clipboard image has no folder, so
+    // the 与下一张 entries are hidden (选择图片对比… still works); 交换 / 退出 only exist
+    // while a compare is active.
+    const cmpState = document.getElementById('ctx-compare-state');
+    if (cmpState) {
+      cmpState.textContent = compareMode === 'side' ? '并排' : '卷帘';
+      cmpState.classList.toggle('hidden', !compareActive);
+    }
+    ['ctx-compare-next-split', 'ctx-compare-next-side'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('hidden', isClipboardImage);
+    });
+    ['ctx-compare-swap', 'ctx-compare-exit', 'ctx-compare-sep'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('hidden', !compareActive);
+    });
     closeSortSubmenu();
     menu.classList.remove('hidden');
     contextMenuOpen = true;
@@ -2485,7 +2602,7 @@
   // main menu — the 400px-wide window case). Vertically it aligns with the 排序方式 row
   // and is clamped to the 8px viewport margin. Pure, so the geometry is checked in the
   // headless UI checks.
-  function sortSubmenuPosition(itemTop, menuLeft, menuWidth, subW, subH, innerW, innerH) {
+  function sortSubmenuPosition(itemTop, menuLeft, menuWidth, subW, subH, innerW, innerH, safeBottom) {
     const gap = 4;
     const margin = 8;
     let left = null;
@@ -2495,35 +2612,34 @@
       left = menuLeft - gap - subW;
     }
     if (left === null) return null;
-    const top = Math.max(margin, Math.min(innerH - subH - margin, Math.round(itemTop)));
+    // P3-3: when a safe bottom is passed (the top of the filmstrip / bottom dock) the
+    // flyout stops above the bottom chrome instead of running down to the viewport edge —
+    // the 双图对比 row sits low enough that its taller flyout would otherwise cover the dock.
+    let maxTop = innerH - subH - margin;
+    if (typeof safeBottom === 'number' && isFinite(safeBottom)) {
+      maxTop = Math.min(maxTop, safeBottom - subH);
+    }
+    const top = Math.max(margin, Math.min(maxTop, Math.round(itemTop)));
     return { left: Math.round(left), top };
   }
 
-  function openSortSubmenu() {
+  // Opens one of the context menu's flyout panels (sort / compare) beside the main menu.
+  // When neither side has room (400px window) the flyout replaces the menu in place with
+  // a back row on top (`inline`).
+  function openSubmenu(subId, rowId) {
     const menu = document.getElementById('context-menu');
-    const sub = document.getElementById('ctx-sort-menu');
-    const row = document.getElementById('ctx-sort');
+    const sub = document.getElementById(subId);
+    const row = document.getElementById(rowId);
     if (!menu || !sub || !row || menu.classList.contains('hidden')) return;
-    // Check marks echo the persisted order.
-    const checks = {
-      'ctx-sort-name': sortMode === 'name',
-      'ctx-sort-modified': sortMode === 'modified',
-      'ctx-sort-size': sortMode === 'size',
-      'ctx-sort-asc': sortAscending,
-      'ctx-sort-desc': !sortAscending,
-    };
-    Object.keys(checks).forEach(id => {
-      const el = document.querySelector('#' + id + ' [data-check]');
-      if (el) el.classList.toggle('hidden', !checks[id]);
-    });
+    closeSubmenus();
     const menuRect = menu.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
-    // Measure the flyout layout first (min-width 150px), then fall back to inline.
     sub.classList.remove('inline');
     sub.classList.remove('hidden');
+    const safeBottom = window.innerHeight - (document.body.classList.contains('filmstrip-shown') ? 122 : 66);
     let pos = sortSubmenuPosition(
       rowRect.top, menuRect.left, menuRect.width,
-      sub.offsetWidth, sub.offsetHeight, window.innerWidth, window.innerHeight
+      sub.offsetWidth, sub.offsetHeight, window.innerWidth, window.innerHeight, safeBottom
     );
     if (!pos) {
       // Narrow window: replace the main menu in place with the same width + a back row.
@@ -2536,19 +2652,48 @@
     requestAnimationFrame(reportHitRegions);
   }
 
+  function openSortSubmenu() {
+    const menu = document.getElementById('context-menu');
+    const row = document.getElementById('ctx-sort');
+    if (!menu || !row || menu.classList.contains('hidden')) return;
+    // Check marks echo the persisted order.
+    const checks = {
+      'ctx-sort-name': sortMode === 'name',
+      'ctx-sort-modified': sortMode === 'modified',
+      'ctx-sort-size': sortMode === 'size',
+      'ctx-sort-asc': sortAscending,
+      'ctx-sort-desc': !sortAscending,
+    };
+    Object.keys(checks).forEach(id => {
+      const el = document.querySelector('#' + id + ' [data-check]');
+      if (el) el.classList.toggle('hidden', !checks[id]);
+    });
+    openSubmenu('ctx-sort-menu', 'ctx-sort');
+  }
+
+  // P3-3: the 双图对比 flyout (卷帘 / 并排 对比下一张, 选择图片对比…, 交换 A/B, 退出对比).
+  function openCompareSubmenu() {
+    openSubmenu('ctx-compare-menu', 'ctx-compare');
+  }
+
   function backToContextMenu() {
     const menu = document.getElementById('context-menu');
-    const sub = document.getElementById('ctx-sort-menu');
-    if (sub) { sub.classList.add('hidden'); sub.classList.remove('inline'); }
+    closeSubmenus();
     if (menu && contextMenuOpen) menu.classList.remove('hidden');
     requestAnimationFrame(reportHitRegions);
   }
 
-  function closeSortSubmenu() {
-    const sub = document.getElementById('ctx-sort-menu');
-    if (sub) { sub.classList.add('hidden'); sub.classList.remove('inline'); }
+  function closeSubmenus() {
+    ['ctx-sort-menu', 'ctx-compare-menu'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) { el.classList.add('hidden'); el.classList.remove('inline'); }
+    });
   }
 
+  // Kept as the name the P2-1/P3-2 code paths call: closes every flyout.
+  function closeSortSubmenu() {
+    closeSubmenus();
+  }
   function ctxPick(type) {
     hideContextMenu();
     // 查看信息 always opens the panel, even when it was already showing.
@@ -2651,6 +2796,25 @@
       const el = document.getElementById('ss-' + ms);
       if (el) el.classList.toggle('active', ms === (Number(slideshowIntervalMs) || 3000));
     });
+  }
+
+  // P3-3: dual-image compare chrome — the control pill (卷帘 | 并排 | 交换 A/B | 退出) and
+  // the A / B corner name tags. State-driven from __glassview_update; shown only in View
+  // mode on a real picture while a compare is active.
+  function syncCompareUi() {
+    const show = !!(hasImage && editorMode === 'view' && compareActive);
+    ['compare-bar', 'compare-tag-a', 'compare-tag-b'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('hidden', !show);
+    });
+    const split = document.getElementById('cmp-split');
+    const side = document.getElementById('cmp-side');
+    if (split) split.classList.toggle('active', compareMode !== 'side');
+    if (side) side.classList.toggle('active', compareMode === 'side');
+    const nameA = document.getElementById('compare-name-a');
+    const nameB = document.getElementById('compare-name-b');
+    if (nameA) nameA.textContent = compareNameA || '';
+    if (nameB) nameB.textContent = compareNameB || '';
   }
 
   // P3-2: borderless fullscreen entered — drop the floating chrome right away so the
@@ -2829,7 +2993,9 @@
     if (!contextMenuOpen) return;
     const menu = document.getElementById('context-menu');
     const sub = document.getElementById('ctx-sort-menu');
-    const inside = e.target && ((menu && menu.contains(e.target)) || (sub && sub.contains(e.target)));
+    const sub2 = document.getElementById('ctx-compare-menu');
+    const inside = e.target && ((menu && menu.contains(e.target)) || (sub && sub.contains(e.target))
+      || (sub2 && sub2.contains(e.target)));
     if (inside) return;
     hideContextMenu();
     requestAnimationFrame(reportHitRegions);
@@ -3481,6 +3647,7 @@
       else if (lower === 'z') { e.preventDefault(); send({ type: 'undo' }); }
       else if (lower === 'y') { e.preventDefault(); send({ type: 'redo' }); }
       else if (lower === 'o') { e.preventDefault(); send({ type: 'open_file' }); }
+      else if (lower === 'p') { e.preventDefault(); send({ type: 'print' }); }
       return;
     }
     if (e.altKey || e.metaKey) return;
@@ -3496,6 +3663,8 @@
       // P2-5: settings / update card join the layering here — before this, Esc with the
       // settings panel focused fell through to `close` and shut the whole window.
       if (dismissTopPopover()) return;
+      // P3-3: then the dual-image compare is left — before slideshow / fullscreen / close.
+      if (compareActive) { send({ type: 'exit_compare' }); return; }
       // P3-2: then the slideshow stops, then fullscreen is left — the window never closes
       // while either is still on (same order as the native handler's escape_target).
       if (slideshowActive) { send({ type: 'stop_slideshow' }); return; }
@@ -3529,6 +3698,9 @@
       // P3-1: K arms/disarms the canvas colour eyedropper, G toggles the pixel grid.
       else if (lower === 'k') { e.preventDefault(); send({ type: 'toggle_eyedropper' }); }
       else if (lower === 'g') { e.preventDefault(); send({ type: 'set_pixel_grid', value: !pixelGrid }); }
+      // P3-3: V toggles the dual-image compare with the next picture, X swaps A/B.
+      else if (lower === 'v') { e.preventDefault(); send({ type: 'toggle_compare' }); }
+      else if (lower === 'x') { e.preventDefault(); send({ type: 'swap_compare' }); }
       else if (k === 'Delete') { e.preventDefault(); send({ type: 'recycle_current' }); }
       return;
     }
@@ -3582,6 +3754,12 @@
     sortMode = (state.sort_mode === 'modified' || state.sort_mode === 'size') ? state.sort_mode : 'name';
     sortAscending = state.sort_ascending !== false;
     syncSortUi();
+    // P3-3: dual-image compare state (pill + A/B tags; host clears it outside View mode).
+    compareActive = !!state.compare_active;
+    compareMode = state.compare_mode === 'side' ? 'side' : 'split';
+    compareNameA = state.file_name || '';
+    compareNameB = state.compare_b || '';
+    syncCompareUi();
     slideshowActive = !!state.slideshow;
     slideshowPaused = !!state.slideshow_paused;
     slideshowIntervalMs = Math.max(1000, Number(state.slideshow_interval_ms) || 3000);
