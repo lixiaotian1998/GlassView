@@ -17,8 +17,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GlobalFree, HWND};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, GetDeviceCaps, SetBrushOrgEx,
-    SetStretchBltMode, StretchDIBits, HALFTONE, HDC, HORZRES, PHYSICALOFFSETX, PHYSICALOFFSETY,
-    SRCCOPY, VERTRES,
+    SetStretchBltMode, StretchDIBits, HALFTONE, HDC, HORZRES, SRCCOPY, VERTRES,
 };
 use windows::Win32::Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
 use windows::Win32::UI::Controls::Dialogs::{
@@ -60,17 +59,30 @@ pub enum PrintOutcome {
     Cancelled,
 }
 
-/// The printable area of a page in device pixels from `GetDeviceCaps`: `HORZRES`/`VERTRES`
-/// is the printable size and `PHYSICALOFFSETX`/`PHYSICALOFFSETY` the offset of that area
-/// from the physical page's top-left corner (the unprintable hardware margin). Negative
-/// or zero driver values are clamped so a broken driver can never yield a negative rect.
-pub fn printable_area(horz_res: i32, vert_res: i32, offset_x: i32, offset_y: i32) -> PrintRect {
+/// The printable area of a page in GDI device pixels from `GetDeviceCaps(HORZRES/VERTRES)`.
+///
+/// P3-4 fix: the device origin `(0, 0)` of a printer DC *is* the top-left corner of the
+/// printable area, so the printable rectangle is `[0, HORZRES) × [0, VERTRES)`.
+/// `PHYSICALOFFSETX/Y` is only the hardware margin between that origin and the physical
+/// paper edge — adding it to the DC drawing origin shifted the picture right/down and made
+/// `offset + size > HORZRES`, clipping the right/bottom edge on every printer that reports
+/// a real unprintable margin. Negative driver values clamp to zero so a broken driver can
+/// never yield a negative rect.
+pub fn printable_area(horz_res: i32, vert_res: i32) -> PrintRect {
     PrintRect {
-        x: offset_x.max(0) as f64,
-        y: offset_y.max(0) as f64,
+        x: 0.0,
+        y: 0.0,
         w: horz_res.max(0) as f64,
         h: vert_res.max(0) as f64,
     }
+}
+
+/// True when `dest` (device pixels: x, y, w, h) lies completely inside the printer DC's
+/// printable rectangle `[0, horz_res) × [0, vert_res)` — the boundary invariant a print
+/// destination must always satisfy so nothing is hardware-clipped.
+pub fn dest_within_printable(dest: (i32, i32, i32, i32), horz_res: i32, vert_res: i32) -> bool {
+    let (x, y, w, h) = dest;
+    w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= horz_res && y + h <= vert_res
 }
 
 /// Aspect-preserving, centred fit of an `img_w × img_h` picture inside `area`: one scale
@@ -170,15 +182,24 @@ pub fn blit_frame_to_dc(hdc: HDC, frame: &DecodedFrame, dest: (i32, i32, i32, i3
 /// EndDoc (AbortDoc on failure so a half-written job never reaches the spooler).
 pub fn print_on_dc(hdc: HDC, frame: &DecodedFrame, doc_name: &str) -> Result<(), String> {
     unsafe {
-        let area = printable_area(
-            GetDeviceCaps(hdc, HORZRES),
-            GetDeviceCaps(hdc, VERTRES),
-            GetDeviceCaps(hdc, PHYSICALOFFSETX),
-            GetDeviceCaps(hdc, PHYSICALOFFSETY),
-        );
-        let dest = fit_to_printable(frame.width, frame.height, area).to_i32();
+        // P3-4 fix: the printable rectangle starts at the DC origin (0, 0) — never add
+        // PHYSICALOFFSETX/Y here (see `printable_area`).
+        let horz_res = GetDeviceCaps(hdc, HORZRES);
+        let vert_res = GetDeviceCaps(hdc, VERTRES);
+        let area = printable_area(horz_res, vert_res);
+        let mut dest = fit_to_printable(frame.width, frame.height, area).to_i32();
+        // Rounding guard: keep the rounded destination strictly inside the printable rect.
+        if dest.0 >= 0 && dest.0 + dest.2 > horz_res {
+            dest.2 = (horz_res - dest.0).max(0);
+        }
+        if dest.1 >= 0 && dest.1 + dest.3 > vert_res {
+            dest.3 = (vert_res - dest.1).max(0);
+        }
         if dest.2 <= 0 || dest.3 <= 0 {
             return Err("打印机可打印区域无效".to_string());
+        }
+        if !dest_within_printable(dest, horz_res, vert_res) {
+            return Err("打印区域超出可打印范围".to_string());
         }
         let title: Vec<u16> = doc_name
             .encode_utf16()
@@ -296,44 +317,93 @@ mod tests {
         }
     }
 
+    /// P3-4 fix: the printable rectangle starts at the printer DC origin (0, 0) and spans
+    /// HORZRES × VERTRES — PHYSICALOFFSETX/Y is the hardware margin against the physical
+    /// paper edge and is NOT part of the DC drawing coordinates.
     #[test]
-    fn printable_area_reads_offsets_and_clamps_broken_drivers() {
-        // A typical 300-dpi A4 printer: 2480x3508 printable with a 100px hardware margin.
-        let area = printable_area(2480, 3508, 100, 120);
-        assert_eq!(area, PrintRect { x: 100.0, y: 120.0, w: 2480.0, h: 3508.0 });
-        // Zero offsets (borderless / driver that reports none).
-        assert_eq!(printable_area(5100, 6600, 0, 0), PrintRect { x: 0.0, y: 0.0, w: 5100.0, h: 6600.0 });
+    fn printable_area_starts_at_the_dc_origin_and_clamps_broken_drivers() {
+        // Typical 300-dpi A4 printable area: [0, 2480) × [0, 3508).
+        let area = printable_area(2480, 3508);
+        assert_eq!(area, PrintRect { x: 0.0, y: 0.0, w: 2480.0, h: 3508.0 });
+        assert_eq!(printable_area(5100, 6600), PrintRect { x: 0.0, y: 0.0, w: 5100.0, h: 6600.0 });
         // Garbage from a broken driver is clamped to zero, never negative.
-        assert_eq!(printable_area(-1, 0, -50, -7), PrintRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+        assert_eq!(printable_area(-1, 0), PrintRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+        // A page-sized picture fills the whole printable rect exactly: origin stays (0, 0)
+        // and the far edge lands on HORZRES/VERTRES (never offset + HORZRES).
+        let dest = fit_to_printable(2480, 3508, area).to_i32();
+        assert_eq!(dest, (0, 0, 2480, 3508));
+        assert!(dest_within_printable(dest, 2480, 3508));
+    }
+
+    /// P3-4 fix: boundary invariant — whatever the picture size, the fitted destination
+    /// stays strictly inside the printer DC's printable rect [0, HORZRES) × [0, VERTRES).
+    /// Regression lock for the old PHYSICALOFFSETX/Y origin bug: a laser printer reporting
+    /// a 100/120 px hardware margin used to place the picture at (100, 120) with a full
+    /// 2480×3508 size → x+w = 2580 > 2480 → right/bottom edge hardware-clipped.
+    #[test]
+    fn fitted_destination_never_leaves_the_printable_rectangle() {
+        // (HORZRES, VERTRES, PHYSICALOFFSETX, PHYSICALOFFSETY) — offsets are informational.
+        let drivers = [
+            (2480, 3508, 100, 120),
+            (5100, 6600, 0, 0),
+            (2400, 3300, 60, 80),
+            (7016, 4960, 141, 141),
+        ];
+        let pictures = [
+            (1u32, 1u32),
+            (4000, 3000),
+            (3000, 4000),
+            (1920, 1080),
+            (1080, 1920),
+            (100, 7000),
+            (2480, 3508),
+            (7016, 4960),
+        ];
+        for (h, v, _ox, _oy) in drivers {
+            let area = printable_area(h, v);
+            assert_eq!((area.x, area.y), (0.0, 0.0), "DC origin is the printable corner");
+            for (iw, ih) in pictures {
+                let dest = fit_to_printable(iw, ih, area).to_i32();
+                assert!(dest_within_printable(dest, h, v), "{iw}x{ih} on {h}x{v}: dest={dest:?}");
+                assert!(dest.0 >= 0 && dest.1 >= 0, "{iw}x{ih}: negative origin {dest:?}");
+                assert!(dest.0 + dest.2 <= h && dest.1 + dest.3 <= v, "{iw}x{ih}: {dest:?} exceeds {h}x{v}");
+            }
+            // The old bug formula (offset + HORZRES) violates the invariant.
+            assert!(!dest_within_printable((100, 120, h, v), h, v));
+        }
+        // A zero-size or negative destination is never "within" the printable rect.
+        assert!(!dest_within_printable((0, 0, 0, 10), 100, 100));
+        assert!(!dest_within_printable((-1, 0, 10, 10), 100, 100));
+        assert!(!dest_within_printable((0, 0, 101, 10), 100, 100));
     }
 
     #[test]
     fn fit_to_printable_scales_uniformly_and_centres_on_the_page() {
-        let area = printable_area(2480, 3508, 100, 100);
+        let area = printable_area(2480, 3508);
         // Landscape 4000x3000 on a portrait page: width-limited, centred vertically.
         let fit = fit_to_printable(4000, 3000, area);
         assert!((fit.w - 2480.0).abs() < 1e-6);
         assert!((fit.h - 1860.0).abs() < 1e-6);
-        assert!((fit.x - 100.0).abs() < 1e-6);
-        assert!((fit.y - (100.0 + (3508.0 - 1860.0) / 2.0)).abs() < 1e-6);
+        assert!((fit.x - 0.0).abs() < 1e-6);
+        assert!((fit.y - ((3508.0 - 1860.0) / 2.0)).abs() < 1e-6);
         // Aspect ratio is preserved exactly (no stretch).
         assert!(((fit.w / fit.h) - (4000.0 / 3000.0)).abs() < 1e-9);
         // Portrait 600x2000 on the same page: height-limited, centred horizontally.
         let tall = fit_to_printable(600, 2000, area);
         assert!((tall.h - 3508.0).abs() < 1e-6);
         assert!((tall.w - 1052.4).abs() < 1e-6);
-        assert!((tall.x - (100.0 + (2480.0 - 1052.4) / 2.0)).abs() < 1e-6);
+        assert!((tall.x - ((2480.0 - 1052.4) / 2.0)).abs() < 1e-6);
         assert!(((tall.w / tall.h) - 0.3).abs() < 1e-9);
         // A picture with the page's exact aspect fills the printable area completely.
         let same = fit_to_printable(2480, 3508, area);
         assert_eq!(same, area);
         // Square picture in a landscape area: height-limited, centred horizontally.
-        let sq = fit_to_printable(500, 500, printable_area(5100, 3300, 0, 0));
+        let sq = fit_to_printable(500, 500, printable_area(5100, 3300));
         assert_eq!(sq, PrintRect { x: (5100.0 - 3300.0) / 2.0, y: 0.0, w: 3300.0, h: 3300.0 });
         // Sweep: the fitted rect always sits inside the area, keeps the aspect and fills
         // one dimension completely.
         for (iw, ih) in [(1u32, 1u32), (4000, 3000), (3000, 4000), (1920, 1080), (1080, 1920), (100, 7000)] {
-            let a = printable_area(2400, 3300, 60, 80);
+            let a = printable_area(2400, 3300);
             let f = fit_to_printable(iw, ih, a);
             assert!(f.x >= a.x - 1e-6 && f.y >= a.y - 1e-6);
             assert!(f.x + f.w <= a.x + a.w + 1e-6 && f.y + f.h <= a.y + a.h + 1e-6);
@@ -345,7 +415,7 @@ mod tests {
         }
         // Degenerate inputs give an empty rect instead of NaN / negative sizes.
         assert_eq!(fit_to_printable(0, 100, area).w, 0.0);
-        assert_eq!(fit_to_printable(100, 100, printable_area(0, 0, 0, 0)).h, 0.0);
+        assert_eq!(fit_to_printable(100, 100, printable_area(0, 0)).h, 0.0);
     }
 
     #[test]
@@ -415,7 +485,7 @@ mod tests {
             page.fill(0xFF);
 
             let frame = frame_solid(100, 50, 0, 0, 255, 255); // opaque red
-            let area = printable_area(page_w, page_h, 0, 0);
+            let area = printable_area(page_w, page_h);
             let dest = fit_to_printable(frame.width, frame.height, area).to_i32();
             // 100x50 in 400x300 → scale 4 → 400x200 centred: (0, 50, 400, 200).
             assert_eq!(dest, (0, 50, 400, 200));
@@ -441,8 +511,9 @@ mod tests {
         }
     }
 
-    /// GDI: a transparent frame prints as white paper (flattened), and an offset printable
-    /// area (hardware margins) shifts the fitted picture into that area.
+    /// GDI: a transparent frame prints as white paper (flattened), and the fitted picture
+    /// is centred inside the printable rectangle [0, HORZRES) × [0, VERTRES) whose origin
+    /// is the DC origin (P3-4 fix — no hardware-margin offset is ever added).
     #[test]
     fn blit_frame_to_dc_prints_transparency_as_paper_white_inside_the_printable_area() {
         unsafe {
@@ -478,20 +549,23 @@ mod tests {
             blit_frame_to_dc(hdc, &clear, (0, 0, 400, 300)).unwrap();
             assert_eq!(px(200, 150), [255, 255, 255], "transparent prints white");
 
-            // Printable area with a 40px left margin: the fitted square sits inside it.
-            let area = printable_area(300, 200, 40, 20);
+            // Printable rectangle = the whole 300x200 DC: the fitted square is centred on
+            // the DC origin — no PHYSICALOFFSETX/Y offset is added to the drawing origin.
+            let area = printable_area(300, 200);
+            assert_eq!(area, PrintRect { x: 0.0, y: 0.0, w: 300.0, h: 200.0 });
             let frame = frame_solid(10, 10, 255, 0, 0, 255); // opaque blue
             let dest = fit_to_printable(frame.width, frame.height, area).to_i32();
             // 10x10 square → 200x200 (height-limited) centred in the 300-wide printable area:
-            // x = 40 + (300 - 200) / 2 = 90.
-            assert_eq!(dest, (90, 20, 200, 200));
+            // x = (300 - 200) / 2 = 50, y = 0 — never pushed right/down by a hardware margin.
+            assert_eq!(dest, (50, 0, 200, 200));
+            assert!(dest_within_printable(dest, 300, 200));
             page.fill(0x00);
             blit_frame_to_dc(hdc, &frame, dest).unwrap();
-            assert_eq!(px(89, 100), [0, 0, 0], "left of the fitted square untouched");
-            assert_eq!(px(90, 20), [255, 0, 0], "fitted square top-left");
-            assert_eq!(px(289, 219), [255, 0, 0], "fitted square bottom-right");
-            assert_eq!(px(290, 100), [0, 0, 0], "right of the fitted square untouched");
-            assert_eq!(px(39, 100), [0, 0, 0], "left of the printable area untouched");
+            assert_eq!(px(49, 100), [0, 0, 0], "left of the fitted square untouched");
+            assert_eq!(px(50, 0), [255, 0, 0], "fitted square top-left at the DC origin row");
+            assert_eq!(px(249, 199), [255, 0, 0], "fitted square bottom-right");
+            assert_eq!(px(250, 100), [0, 0, 0], "right of the fitted square untouched");
+            assert_eq!(px(0, 100), [0, 0, 0], "DC origin column untouched");
 
             let _ = SelectObject(hdc, old);
             let _ = DeleteObject(hbmp);

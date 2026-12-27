@@ -1,6 +1,6 @@
 ; GlassView (琉璃看图) - Per-User Zero-UAC Overwrite Installer (Inno Setup 6)
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.2"
+  #define MyAppVersion "0.2.0"
 #endif
 
 #define MyAppName "琉璃看图"

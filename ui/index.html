@@ -492,7 +492,9 @@
     flex-shrink: 0;
   }
   body.light .switch { background: rgba(15, 23, 42, 0.16); }
-  .switch.on { background: #0ea5e9; }
+  /* P3-4 fix: the ON track stays accent blue in the light theme too — the `body.light .switch`
+     rule above has higher specificity, so the ON state has to be repeated with it. */
+  .switch.on, body.light .switch.on { background: #0ea5e9; }
   .switch::after {
     content: "";
     position: absolute;
@@ -1217,6 +1219,10 @@
     pointer-events: none;
     z-index: 64;
   }
+  /* P3-4 fix: a popover (settings / EXIF / update card / menu) and the eyedropper magnifier
+     are mutually exclusive — the host disarms the picker when a popover opens, and this
+     rule keeps the HUD off the panel even if a state push is still in flight. */
+  body.popover-open .eyedropper-hud { display: none; }
   .eh-mag {
     width: 70px; height: 70px;
     display: block;
@@ -1669,7 +1675,7 @@
       <div class="s-section-label">版本与更新</div>
       <div class="toggle-row"><span>启动静默检查更新</span><button id="sw-autoupdate" class="switch on" onclick="toggleAutoUpdate()"></button></div>
       <div class="setting-row">
-        <span id="app-ver-label" class="num" style="opacity:0.78">当前版本 v0.1.2</span>
+        <span id="app-ver-label" class="num" style="opacity:0.78">当前版本 v0.2.0</span>
         <button class="link-btn" onclick="send({type:'check_update'})">立即检查</button>
       </div>
       <details class="adv-update">
@@ -2210,6 +2216,17 @@
     t._tid = setTimeout(() => { t.classList.remove('show'); trackGlass(260); }, 1800);
   }
 
+  // P3-4 fix: opening a popover (settings / EXIF / update card / context menu) puts any
+  // toast that is still fading out to rest at once — otherwise its glass rect lingers as a
+  // faint ghost behind the new panel.
+  function hideToastNow() {
+    const t = document.getElementById('toast');
+    if (!t || !t.classList.contains('show')) return;
+    clearTimeout(t._tid);
+    t.classList.remove('show');
+    trackGlass(260);
+  }
+
   function updateSliderTrack(el) {
     const min = parseFloat(el.min) || 0;
     const max = parseFloat(el.max) || 100;
@@ -2255,7 +2272,7 @@
 
   function toggleSettings(force) {
     settingsOpen = typeof force === 'boolean' ? force : !settingsOpen;
-    if (settingsOpen) { updateCardOpen = false; infoOpen = false; hideInfoPanel(); }
+    if (settingsOpen) { updateCardOpen = false; infoOpen = false; hideInfoPanel(); hideToastNow(); }
     document.getElementById('update-popover').classList.toggle('hidden', !updateCardOpen);
     document.getElementById('settings-popover').classList.toggle('hidden', !settingsOpen);
     document.getElementById('btn-settings').classList.toggle('active', settingsOpen);
@@ -2267,7 +2284,7 @@
 
   function toggleUpdateCard(force) {
     updateCardOpen = typeof force === 'boolean' ? force : !updateCardOpen;
-    if (updateCardOpen) { settingsOpen = false; infoOpen = false; hideInfoPanel(); }
+    if (updateCardOpen) { settingsOpen = false; infoOpen = false; hideInfoPanel(); hideToastNow(); }
     document.getElementById('settings-popover').classList.toggle('hidden', !settingsOpen);
     document.getElementById('btn-settings').classList.toggle('active', settingsOpen);
     document.getElementById('update-popover').classList.toggle('hidden', !updateCardOpen);
@@ -2471,6 +2488,7 @@
     if (next) {
       if (settingsOpen) toggleSettings(false);
       if (updateCardOpen) toggleUpdateCard(false);
+      hideToastNow();
       if (data) {
         renderInfo(data);
         infoFor = (data.file_name || '') + '|' + (data.folder_token || '');
@@ -2536,6 +2554,7 @@
     if (settingsOpen) toggleSettings(false);
     if (updateCardOpen) toggleUpdateCard(false);
     if (infoOpen) toggleInfo(false);
+    hideToastNow();
     // A clipboard image has no file on disk: hide the file-system entries (and the folder
     // sort entry — there is no folder behind a pasted picture).
     ['ctx-reveal', 'ctx-recycle', 'ctx-sort'].forEach(id => {
@@ -2823,6 +2842,7 @@
     fullscreenActive = true;
     document.body.classList.add('fullscreen');
     document.body.classList.add('chrome-hidden');
+    clearTimeout(hideTimer);
     hideTooltip();
     reportHitRegions();
   };
@@ -3594,9 +3614,12 @@
     document.body.classList.remove('chrome-hidden');
     if (wasHidden) { requestAnimationFrame(reportHitRegions); trackGlass(300); }
     clearTimeout(hideTimer);
-    if (editorMode === 'view' && autoHideEnabled && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen) {
+    // P3-4 fix: in borderless fullscreen the floating chrome always auto-hides after the
+    // idle delay — even when the windowed 「纯享自动隐身」 switch is off — so the picture
+    // is never permanently covered in fullscreen.
+    if (editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen) {
       hideTimer = setTimeout(() => {
-        if (hasImage && editorMode === 'view' && autoHideEnabled && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen) {
+        if (hasImage && editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen) {
           document.body.classList.add('chrome-hidden');
           hideTooltip();
           reportHitRegions();
@@ -3949,10 +3972,15 @@
 
       document.getElementById('zoom-readout').textContent = `${Math.round(state.zoom * 100)}%`;
 
-      if (editorMode !== 'view' || !autoHideEnabled || infoOpen || recycleConfirmOpen || staticSaveOpen) {
+      // P3-4 fix: in borderless fullscreen a state push never re-shows an already hidden
+      // chrome — only pointer movement wakes it. That keeps F11 clean even when a state
+      // push lands after `__glassview_enter_fullscreen` (e.g. a deferred WM_SIZE push).
+      // Windowed auto-hide keeps waking the chrome on state updates as before.
+      const fsStayHidden = fullscreenActive && document.body.classList.contains('chrome-hidden');
+      if (editorMode !== 'view' || !(autoHideEnabled || fullscreenActive) || infoOpen || recycleConfirmOpen || staticSaveOpen) {
         document.body.classList.remove('chrome-hidden');
         clearTimeout(hideTimer);
-      } else {
+      } else if (!fsStayHidden) {
         wakeChrome();
       }
     } else {
@@ -4012,8 +4040,16 @@
     tipEl.classList.remove('show');
   }
 
+  // P3-4 fix: Chromium re-dispatches pointermove when the window is resized under a
+  // stationary cursor (F11 fullscreen) with the SAME screen coordinates. Only a real
+  // mouse movement (screen point changed) may wake the chrome, so entering fullscreen
+  // leaves the picture unobstructed until the user actually moves the mouse.
+  let lastPointerScreenX = -1, lastPointerScreenY = -1;
   document.addEventListener('pointermove', (e) => {
-    wakeChrome();
+    const reallyMoved = e.screenX !== lastPointerScreenX || e.screenY !== lastPointerScreenY;
+    lastPointerScreenX = e.screenX;
+    lastPointerScreenY = e.screenY;
+    if (reallyMoved) wakeChrome();
     hoveringUi = !!e.target.closest('.hit-region');
     const tipped = e.target.closest('[data-tip]');
     if (tipped !== tipTarget) {

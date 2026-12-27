@@ -682,6 +682,10 @@ struct AppState {
     /// or the canvas context menu. The native Esc handler closes that popover through the
     /// UI and returns, so `I` / `Ctrl+,` followed by Esc never closes the whole window.
     popover_open: bool,
+    /// P3-4 fix: true while a blocking native Win32 dialog (open / save / print) is on
+    /// screen. The dialog's own modal loop still dispatches WM_TIMER, so this flag keeps
+    /// `slideshow_stage_clear` false and the slideshow never pages behind the dialog.
+    native_modal_open: bool,
     /// P2-1: file waiting for the glass "移入回收站" confirmation dialog (None = no dialog).
     /// The path is pinned so the confirm always recycles exactly the file the dialog named.
     pending_recycle: Option<PathBuf>,
@@ -1550,12 +1554,13 @@ impl AppState {
                 saved.maximized
             );
         }
-        // P3-2: drop the floating chrome right away so the picture is unobstructed; the
-        // WebView mirrors the flag from the pushed state as well.
+        // P3-4 fix: push the state FIRST (the UI's `__glassview_update` re-shows the chrome
+        // through wakeChrome), THEN drop the floating chrome — fullscreen opens clean on
+        // the very first frame and the picture is unobstructed right away.
+        self.push_ui_state(Some("已进入全屏（F11 或 Esc 退出）"));
         self.webview.borrow_mut().exec_script(
             "if(window.__glassview_enter_fullscreen)window.__glassview_enter_fullscreen();",
         );
-        self.push_ui_state(Some("已进入全屏（F11 或 Esc 退出）"));
     }
 
     /// P3-2: leave fullscreen — restore the saved window style, then either maximize again
@@ -1645,7 +1650,8 @@ impl AppState {
             dirty: self.doc.dirty,
             modal_open: self.pending_nav.is_some()
                 || self.pending_recycle.is_some()
-                || self.pending_static_save.is_some(),
+                || self.pending_static_save.is_some()
+                || self.native_modal_open,
             compare_active: self.compare.is_some(),
         })
     }
@@ -1719,6 +1725,18 @@ impl AppState {
             eprintln!("[GlassView] slideshow resume (space)");
             self.push_ui_state(Some("幻灯片继续播放"));
         }
+    }
+
+    /// P3-4 fix: brackets a blocking native Win32 dialog (open / save / print). While it is
+    /// on screen the slideshow must not turn pages behind it: a running slideshow is
+    /// auto-paused first, and `native_modal_open` keeps `slideshow_stage_clear` false for
+    /// any WM_TIMER the dialog's own modal loop keeps dispatching.
+    fn with_native_modal<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        self.auto_pause_slideshow();
+        self.native_modal_open = true;
+        let out = f();
+        self.native_modal_open = false;
+        out
     }
 
     /// P3-2: auto-pause hook — opening a popover, entering Annotate / Crop, the eyedropper,
@@ -2027,7 +2045,10 @@ impl AppState {
         if self.mode != EditorMode::View || self.current_asset.is_none() {
             return;
         }
-        let Some(path) = open_file_dialog(self.hwnd) else {
+        // P3-4 fix: the native file dialog runs its own modal loop — pause the slideshow
+        // and flag the modal so no WM_TIMER pages pictures behind the dialog.
+        let hwnd = self.hwnd;
+        let Some(path) = self.with_native_modal(|| open_file_dialog(hwnd)) else {
             return;
         };
         if Some(&path) == self.current_path.as_ref() {
@@ -2272,7 +2293,11 @@ impl AppState {
             "[GlassView] print: {}x{} composite -> PrintDlgW",
             composite.width, composite.height
         );
-        match print::print_frame(self.hwnd, &composite, &doc_name) {
+        // P3-4 fix: PrintDlgW is a blocking native dialog — pause the slideshow and flag
+        // the modal first so it never pages behind the print dialog.
+        let hwnd = self.hwnd;
+        let outcome = self.with_native_modal(|| print::print_frame(hwnd, &composite, &doc_name));
+        match outcome {
             Ok(PrintOutcome::Cancelled) => {
                 eprintln!("[GlassView] print cancelled");
             }
@@ -3356,13 +3381,16 @@ impl AppState {
         let Some(frame) = self.current_frame().cloned() else {
             return false;
         };
-        let target_path = if !force_save_as {
-            match &self.current_path {
-                Some(p) if export::is_direct_writable_format(p) => Some(p.clone()),
-                _ => save_file_dialog(self.hwnd, self.current_path.as_deref()),
-            }
+        // P3-4 fix: the Save-As dialog is a blocking native dialog — pause a running
+        // slideshow and flag the modal so no WM_TIMER pages pictures behind it.
+        let hwnd = self.hwnd;
+        let current = self.current_path.clone();
+        let ask_save_as = force_save_as
+            || !matches!(current.as_deref(), Some(p) if export::is_direct_writable_format(p));
+        let target_path = if ask_save_as {
+            self.with_native_modal(|| save_file_dialog(hwnd, current.as_deref()))
         } else {
-            save_file_dialog(self.hwnd, self.current_path.as_deref())
+            current.clone()
         };
 
         let Some(dst) = target_path else {
@@ -3499,6 +3527,10 @@ impl AppState {
             // context menu, color picker) — it pauses itself and waits for Space.
             if *open {
                 self.auto_pause_slideshow();
+                // P3-4 fix: the eyedropper magnifier never shares the screen with a popover.
+                // Opening settings / EXIF / update card / menu disarms the picker first, so
+                // the HUD cannot cover the panel and Esc closes the popover that is on top.
+                self.exit_eyedropper(None);
             }
             return;
         }
@@ -3566,7 +3598,11 @@ impl AppState {
             }
             UiAction::DragWindow => {
                 self.ui_mouse_captured = false;
-                begin_native_window_drag(self.hwnd);
+                // P3-4 fix: never send WM_NCLBUTTONDOWN(HTCAPTION) to a borderless fullscreen
+                // window — the system would drag it off the monitor and expose the desktop.
+                if can_begin_native_window_drag(self.fullscreen.is_some()) {
+                    begin_native_window_drag(self.hwnd);
+                }
             }
             UiAction::SetOpacity {
                 window_opacity,
@@ -3699,7 +3735,9 @@ impl AppState {
                 }
             }
             UiAction::OpenFile => {
-                if let Some(path) = open_file_dialog(self.hwnd) {
+                // P3-4 fix: native Open dialog = blocking modal — pause + flag the slideshow.
+                let hwnd = self.hwnd;
+                if let Some(path) = self.with_native_modal(|| open_file_dialog(hwnd)) {
                     self.guard_dirty_or_run(PendingNav::OpenPath(path, true));
                 }
             }
@@ -4036,8 +4074,12 @@ impl AppState {
     fn handle_canvas_mousedown(&mut self, x: i32, y: i32) {
         let dpi = self.webview.borrow().dpi_scale();
         // Top 56px titlebar strip (excluding top-right buttons) or Welcome screen always drags the window natively!
+        // P3-4 fix: except in borderless fullscreen, where a caption drag would slide the
+        // fullscreen window off its monitor and expose the desktop.
         if (y as f32 / dpi) <= 56.0 || self.current_asset.is_none() {
-            begin_native_window_drag(self.hwnd);
+            if can_begin_native_window_drag(self.fullscreen.is_some()) {
+                begin_native_window_drag(self.hwnd);
+            }
             return;
         }
         let Some(asset) = &self.current_asset else {
@@ -4070,7 +4112,10 @@ impl AppState {
                         }
                     }
                 }
-                if !self.view.fit_mode {
+                if !self.view.fit_mode || !can_begin_native_window_drag(self.fullscreen.is_some()) {
+                    // P3-4 fix: in borderless fullscreen a canvas drag never becomes a
+                    // native caption drag — it pans the picture instead (the window stays
+                    // exactly on its monitor).
                     self.canvas_drag = CanvasDrag::Pan;
                     self.last_mouse = POINT { x, y };
                     unsafe {
@@ -4687,6 +4732,7 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         thumb_rx,
         context_menu_open: false,
         popover_open: false,
+        native_modal_open: false,
         pending_recycle: None,
         pending_static_save: None,
         after_save_nav: None,
@@ -5274,6 +5320,14 @@ fn open_external_uri(hwnd: HWND, uri: &str) {
             SW_SHOW,
         );
     }
+}
+
+/// P3-4 fix: whether a canvas / titlebar press may start the native caption drag
+/// (`WM_NCLBUTTONDOWN(HTCAPTION)`). A borderless fullscreen window is a `WS_POPUP` covering
+/// the whole monitor, so the system would drag it off-screen and expose the desktop —
+/// fullscreen never starts a native window drag.
+fn can_begin_native_window_drag(fullscreen: bool) -> bool {
+    !fullscreen
 }
 
 fn begin_native_window_drag(hwnd: HWND) {
@@ -6401,6 +6455,14 @@ mod tests {
         assert!(!slideshow_stage_clear(SlideshowStage { modal_open: true, ..clear }), "modal dialog");
         // P3-3: a fixed A/B compare never pages to another picture — the slideshow pauses.
         assert!(!slideshow_stage_clear(SlideshowStage { compare_active: true, ..clear }), "compare active");
+    }
+
+    /// P3-4 fix: a borderless fullscreen window must never enter the native caption drag
+    /// (it would be dragged off its monitor); a windowed window drags as before.
+    #[test]
+    fn fullscreen_never_starts_a_native_caption_drag() {
+        assert!(can_begin_native_window_drag(false), "windowed: drag moves the window");
+        assert!(!can_begin_native_window_drag(true), "fullscreen: never a native caption drag");
     }
 
     #[test]

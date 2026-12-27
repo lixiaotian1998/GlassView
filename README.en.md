@@ -9,25 +9,27 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.1.3-0284c7)
+![version](https://img.shields.io/badge/version-0.2.0-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.1.3%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassViewSetup-0.1.3-x64.exe)
-[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.1.3%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassView-0.1.3-win64-portable.zip)
+[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.2.0%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassViewSetup-0.2.0-x64.exe)
+[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.2.0%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassView-0.2.0-win64-portable.zip)
 
-Latest **v0.1.3** · installer ≈ 3.8 MB · portable ≈ 1.2 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
+Latest **v0.2.0** · installer ≈ 3.8 MB · portable ≈ 1.3 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 
 ## Highlights
 
-1. **Open and go** — flip through the images in a folder with `←` / `→`, zoom, rotate, fit to window, play GIF and animated WebP frame by frame; `T` opens the thumbnail filmstrip, `I` shows dimensions, file size, format, color space, decode time, and EXIF details such as camera, lens, aperture, shutter, ISO, focal length and capture time.
+1. **Open and go** — flip through the images in a folder with `←` / `→`, with neighbours pre-decoded in the background so switching is near-instant; zoom, rotate, fit to window, play GIF and animated WebP frame by frame; `T` opens the thumbnail filmstrip, `I` shows dimensions, file size, format, color space, decode time, and EXIF details such as camera, lens, aperture, shutter, ISO, focal length and capture time. The context menu's "Sort by" orders the folder by natural name (`img2` before `img10`), modified time or file size, ascending or descending. From 800% zoom a 1px pixel grid appears automatically (`G` toggles it, also in Settings); `K` arms the canvas color eyedropper — cursor-following image coordinates, `#RRGGBB` / `RGBA` and a 7×7 pixel magnifier, left click copies the color; decodes longer than 120 ms show a "Decoding…" shimmer pill in the middle of the canvas.
 2. **Annotate in place** — pen / highlighter, arrow, rectangle, text (Chinese IME supported), mosaic, numbered step badges and visual crop. Annotations are non-destructive, hidden while you browse, and fully undoable with `Ctrl+Z` / `Ctrl+Y`.
 3. **Screenshot loop** — `Ctrl+V` pastes a clipboard screenshot straight into the editor, `Ctrl+C` copies the finished image (transparency preserved), `Ctrl+Shift+S` saves as PNG / JPEG (quality slider) / WebP with EXIF kept.
-4. **Broad format support** — built-in decoders for PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI and more; HEIC / AVIF / RAW through system WIC extensions; ICC color management and tiled loading for huge images.
-5. **Liquid glass UI** — real-time frosted-glass compositing inside the Direct2D canvas, dark / light themes, adjustable window opacity; the top bar, toolbar, popovers and context menu share the same translucent look.
-6. **Small and dependable** — the installer is about 3.8 MB and installs per-user with no admin rights; Windows 10 acrylic fallback, D3D11 WARP software-rendering fallback, and silent auto-update built in.
+4. **Compare & print** — `V` compares the current image with the next one as a split wipe (drag the divider, `X` swaps A/B); the context menu's "Compare images" switches to side-by-side with synchronised zoom and pan; `Ctrl+P` opens the native Windows print dialog and prints the finished image (crop, rotation and annotations included) fitted proportionally and centred in the printable area.
+5. **Immersive viewing** — `F11` borderless fullscreen (controls fade out when the mouse rests; exiting restores the exact window rect and maximized state); `F5` slideshow (2 / 3 / 5 s intervals, `Space` pauses and resumes, auto-pauses on dialogs, editing or compare).
+6. **Broad format support** — built-in decoders for PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI and more; HEIC / AVIF / RAW through system WIC extensions; ICC color management and tiled loading for huge images.
+7. **Liquid glass UI** — real-time frosted-glass compositing inside the Direct2D canvas, dark / light themes, adjustable window opacity; the top bar, toolbar, popovers and context menu share the same translucent look.
+8. **Small and dependable** — the installer is about 3.8 MB and installs per-user with no admin rights; Windows 10 acrylic fallback, D3D11 WARP software-rendering fallback, and silent auto-update built in.
 
 ## Screenshots
 
@@ -36,6 +38,10 @@ Latest **v0.1.3** · installer ≈ 3.8 MB · portable ≈ 1.2 MB · [all release
 | <img src="docs/screenshots/01-filmstrip-light.png" width="360" alt="Filmstrip"> | <img src="docs/screenshots/02-exif-dark.png" width="360" alt="EXIF overlay"> |
 | **Annotation editor & custom color picker** | **Canvas context menu** |
 | <img src="docs/screenshots/03-annotate-light.png" width="360" alt="Annotation and color picker"> | <img src="docs/screenshots/04-context-menu-dark.png" width="360" alt="Context menu"> |
+| **Split-wipe compare (v0.2)** | **Side-by-side compare (v0.2)** |
+| <img src="docs/screenshots/05-compare-split-dark.png" width="360" alt="Split-wipe compare"> | <img src="docs/screenshots/06-compare-side-dark.png" width="360" alt="Side-by-side compare"> |
+| **Canvas eyedropper with 7×7 magnifier (v0.2)** | **Settings: pixel grid / folder sort / slideshow (v0.2)** |
+| <img src="docs/screenshots/07-eyedropper-dark.png" width="360" alt="Canvas eyedropper"> | <img src="docs/screenshots/08-settings-p3-dark.png" width="360" alt="Settings v0.2 cards"> |
 
 ## Install
 
@@ -59,7 +65,8 @@ Click **Download Portable** to get `GlassView-<version>-win64-portable.zip`, ext
 
 - Double-click an image file, drag images into the window, or run `glassview.exe <image path>`;
 - On the welcome screen, click "`Ctrl+V` Paste image" to turn a clipboard screenshot into an image ready for annotation;
-- Canvas context menu: Open, Paste, Copy image, Annotate, Rotate, Fit to window, Image info, Thumbnail filmstrip, Show in Explorer, Save as, Move to Recycle Bin.
+- Canvas context menu: Open, Paste, Copy image, Annotate, Rotate 90° right, Fit to window / Actual size, Color eyedropper, Pixel grid, Sort by, Compare images, Image info, Thumbnail filmstrip, Slideshow, Fullscreen, Show in Explorer, Save as, Print, Move to Recycle Bin.
+- In view mode `V` compares the current image with the next one as a split wipe (press again to leave) and `X` swaps A/B; `F5` runs the slideshow and `F11` toggles borderless fullscreen; `Ctrl+P` prints.
 
 ### Keyboard shortcuts
 
@@ -70,18 +77,25 @@ Click **Download Portable** to get `GlassView-<version>-win64-portable.zip`, ext
 | `Ctrl+C` | Copy the finished image (transparency preserved) |
 | `Ctrl+S` | Save (overwrite the original; clipboard images fall back to Save As) |
 | `Ctrl+Shift+S` | Save as (PNG / JPEG / WebP) |
+| `Ctrl+P` | Print the finished image (native Windows print dialog) |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
 | `Ctrl+,` | Open settings |
 | `E` | Enter / exit annotation mode |
 | `T` | Show / hide the thumbnail filmstrip (view mode) |
 | `I` | Show / hide the file info (EXIF) overlay (view mode) |
+| `K` | Toggle the canvas color eyedropper (view mode): hover for coordinates and color, left click copies `#RRGGBB` |
+| `G` | Toggle the high-zoom pixel grid (1px pixel boundaries from 800%) |
+| `V` | Start a split-wipe compare with the next image (press again to exit; view mode) |
+| `X` | Swap A / B in the compare (compare mode) |
+| `F5` | Start / stop the slideshow (view mode) |
+| `F11` | Enter / exit borderless fullscreen (any mode) |
 | `C` | Crop mode |
 | `R` | Rotate 90° clockwise |
 | `←` / `→` | Previous / next image (view mode) |
-| `Space` | Play / pause animated images (view mode) |
+| `Space` | Play / pause animated images (view mode); pause / resume during a slideshow |
 | `+` / `-` / `0` | Zoom in / zoom out / fit to window (100%) |
 | `Del` | Annotation mode: delete the selected annotation; view mode: move the current image to the Recycle Bin (with confirmation; returns to the welcome screen when empty) |
-| `Esc` | Close overlays / menus layer by layer, or exit the current mode |
+| `Esc` | Close layer by layer: color eyedropper → overlays / menus → dual-image compare → slideshow → fullscreen → exit the current mode |
 
 Annotation tool keys: `V` select, `P` pen, `A` arrow, `R` rectangle, `M` mosaic, `T` text, `B` numbered badge.
 
@@ -174,11 +188,32 @@ Gaussian blur + film grain + edge highlights are all composited in real time ins
 - Export to PNG / JPEG (with quality slider) / WebP, overwriting the original or saving as a new file; **EXIF is preserved** (the orientation tag is normalized to 1 on write-back to avoid double rotation);
 - Before saving animated images (GIF / animated WebP) or SVG as another file, a **static-image warning** is shown so you don't accidentally flatten an animation.
 
+### Viewing upgrades (v0.2)
+
+- **Pixel grid**: 1px lines only inside the visible viewport, following the image pixel boundaries, picking a light or dark tone from the underlying luminance (semi-transparent, never hiding the picture); appears automatically at `zoom ≥ 800%`.
+- **Eyedropper**: reads the decoded original frame (translucent pixels are un-premultiplied to straight alpha); the magnifier tag follows the cursor and flips to avoid the edges, dock and filmstrip.
+- **Async decoding & pre-decode**: decoding runs on a worker thread; the shimmer pill only appears after 120 ms and stale results are dropped by sequence number. Neighbouring images are pre-decoded into a bounded LRU (5 images / 160 MB, 80 MB single-image cap) that is invalidated on save, delete and re-sort.
+- **Dual-image compare**: both pictures are drawn inside the Direct2D canvas — split-wipe centres each picture on the viewport centre and hard-clips left/right halves, with a 2px divider and a draggable round handle; side-by-side gives each picture its own pane sharing zoom and pan. Mutually exclusive with annotate / crop / eyedropper / slideshow.
+- **Native print**: `PrintDlgW` hands back the printer DC; the composite is fitted proportionally and centred inside the `HORZRES × VERTRES` printable area (never stretched), transparent pixels print as paper white.
+
 ### Auto-update
 
 At startup the app reads `https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest.json`; when a new version is found it downloads the installer, verifies SHA-256 and size, and completes a silent per-user overlay update without UAC. The update source can be changed in "Settings → Advanced → Update source".
 
 ## Changelog
+
+### 0.2.0
+
+- Pixel grid: 1px pixel boundaries appear automatically from 800% zoom, adapting to the underlying brightness (`G` / context menu / settings switch)
+- Canvas color eyedropper (`K` / context menu): 7×7 pixel magnifier + image coordinates + `#RRGGBB` / `RGBA`, left click copies the color
+- Async decoding of large images with a "Decoding…" shimmer pill (only after 120 ms, so small images never flash)
+- Background pre-decoding of neighbouring images (bounded LRU) — `←` `→` switches almost instantly
+- Folder sorting: natural name / modified time / file size, ascending or descending, from the context menu or Settings
+- `F11` borderless fullscreen and `F5` slideshow (2 / 3 / 5 s intervals, `Space` pauses and resumes, auto-pauses on dialogs, editing or compare)
+- Dual-image compare: `V` split-wipe against the next image (draggable divider, `X` swaps A/B), side-by-side mode with synchronised zoom and pan
+- `Ctrl+P` prints the finished image through the native Windows print dialog
+- Finer `Esc` layering: eyedropper → overlays / menus → compare → slideshow → fullscreen → exit the current mode
+- Stability fixes: dragging in fullscreen no longer moves the window off screen, a slideshow no longer pages behind native dialogs, the eyedropper yields to popovers, split-wipe shows pictures of different sizes on both sides, printing no longer adds the hardware margin offset, and fullscreen hides the controls immediately
 
 ### 0.1.3
 

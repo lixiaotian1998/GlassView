@@ -1,6 +1,6 @@
 ﻿param(
     [string]$BaseDownloadUrl = "https://github.com/lixiaotian1998/GlassView/releases/latest/download",
-    [string]$ReleaseNotesZh = "• 液态玻璃质感沉浸看图与全格式支持（PNG/JPG/SVG/GIF/WebP/PSD/TGA/QOI/HEIC）\n• 矢量化非破坏性标注、中文 IME 文字、实时马赛克与可视化裁剪\n• 支持无 UAC 静默覆盖更新与透明度实时调节"
+    [string]$ReleaseNotesZh = "• 像素网格：800% 及以上自动显示 1px 像素边界细线，随底图明暗自适应`n• 画布取色吸管（K）：7×7 像素放大镜 + 坐标 + #RRGGBB/RGBA，左键复制色值`n• 大图异步解码与「正在解码…」流光加载胶囊；相邻图片后台预解码，切图几乎秒开`n• 文件夹多维排序（名称自然序 / 修改时间 / 文件大小 + 升降序）`n• F11 无边框全屏与 F5 幻灯片放映（Space 暂停，遇弹窗 / 编辑 / 对比自动暂停）`n• 双图对比：V 卷帘对比下一张（可拖分割线，X 交换 A/B）、并排同步缩放与平移`n• Ctrl+P 调用 Windows 原生打印，等比居中输出当前成品`n• 稳定性修复：全屏拖拽、幻灯片对话框暂停、吸管与弹层互斥、异尺寸卷帘对比、打印边距偏移等"
 )
 
 $ErrorActionPreference = 'Stop'

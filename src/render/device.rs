@@ -2176,9 +2176,11 @@ unsafe fn draw_side_gutter(ctx: &ID2D1DeviceContext, viewport_w: f32, viewport_h
     }
 }
 
-/// P3-3: paints the whole compare scene: split-wipe (shared matrix, A clipped left / B
-/// clipped right, divider + handle on top) or side-by-side (A in the left pane, B in the
-/// right pane, same zoom and the same pan delta in both).
+/// P3-3: paints the whole compare scene: split-wipe (A clipped left / B clipped right,
+/// each picture centred on the shared viewport centre at the same zoom and pan — one
+/// shared matrix for equal-size pairs, see `split_matrix_for`; divider + handle on top)
+/// or side-by-side (A in the left pane, B in the right pane, same zoom and the same pan
+/// delta in both).
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_compare_pictures(
     ctx: &ID2D1DeviceContext,
@@ -2198,9 +2200,13 @@ unsafe fn draw_compare_pictures(
     match spec.mode {
         CompareMode::Split => {
             let (left, right) = compare::split_clip_rects(viewport_w, viewport_h, spec.split);
-            let mat = compare::split_matrix(viewport_w, viewport_h, zoom, pan_x, pan_y, a.size, b.size);
-            draw_compare_picture(ctx, a, &left, &mat, zoom, interp, light_theme, bg_plate, checker);
-            draw_compare_picture(ctx, b, &right, &mat, zoom, interp, light_theme, bg_plate, checker);
+            // P3-4 fix: each picture is centred on the shared viewport centre (same zoom and
+            // pan). Equal-size pairs get identical matrices (a true pixel-aligned wipe);
+            // different-size pairs keep a small picture B visible right of the divider.
+            let mat_a = compare::split_matrix_for(viewport_w, viewport_h, zoom, pan_x, pan_y, a.size);
+            let mat_b = compare::split_matrix_for(viewport_w, viewport_h, zoom, pan_x, pan_y, b.size);
+            draw_compare_picture(ctx, a, &left, &mat_a, zoom, interp, light_theme, bg_plate, checker);
+            draw_compare_picture(ctx, b, &right, &mat_b, zoom, interp, light_theme, bg_plate, checker);
             draw_split_divider(ctx, viewport_w, viewport_h, spec.split);
         }
         CompareMode::SideBySide => {

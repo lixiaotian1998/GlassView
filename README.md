@@ -9,25 +9,27 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.1.3-0284c7)
+![version](https://img.shields.io/badge/version-0.2.0-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.1.3%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassViewSetup-0.1.3-x64.exe)
-[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.1.3%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassView-0.1.3-win64-portable.zip)
+[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.2.0%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassViewSetup-0.2.0-x64.exe)
+[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.2.0%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassView-0.2.0-win64-portable.zip)
 
-最新版 **v0.1.3** · 安装包约 3.8 MB · 便携版约 1.2 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
+最新版 **v0.2.0** · 安装包约 3.8 MB · 便携版约 1.3 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 
 ## 核心功能
 
-1. **打开就看**：同文件夹上下张切换（`←` `→`）、缩放 / 旋转 / 适应窗口、GIF 与动态 WebP 逐帧播放；`T` 唤出缩略图胶片条，`I` 查看尺寸、体积、格式、色彩空间、解码耗时以及相机、镜头、光圈、快门、ISO、焦距、拍摄时间等 EXIF 信息。放大到 800% 及以上自动显示 1px 像素网格（`G` 开关，设置面板可调）；`K` 开启画布取色吸管，跟随光标显示图像坐标、`#RRGGBB` / `RGBA` 与 7×7 像素放大镜，左键复制色值；大图解码超过 120 ms 时画布中央显示「正在解码…」流光胶囊。
+1. **打开就看**：同文件夹上下张切换（`←` `→`），相邻图片后台预解码，切图几乎秒开；缩放 / 旋转 / 适应窗口、GIF 与动态 WebP 逐帧播放；`T` 唤出缩略图胶片条，`I` 查看尺寸、体积、格式、色彩空间、解码耗时以及相机、镜头、光圈、快门、ISO、焦距、拍摄时间等 EXIF 信息；右键「排序方式」可按名称自然序（`img2` 排在 `img10` 前）/ 修改时间 / 文件大小升降序整理文件夹。放大到 800% 及以上自动显示 1px 像素网格（`G` 开关，设置面板可调）；`K` 开启画布取色吸管，跟随光标显示图像坐标、`#RRGGBB` / `RGBA` 与 7×7 像素放大镜，左键复制色值；大图解码超过 120 ms 时画布中央显示「正在解码…」流光胶囊。
 2. **顺手标注**：画笔 / 荧光笔、箭头、矩形、文字（支持中文 IME）、马赛克、序号气泡、可视化裁剪，标注是非破坏性的，浏览时自动隐藏，`Ctrl+Z` / `Ctrl+Y` 随时撤销重做。
 3. **截图闭环**：`Ctrl+V` 直接把剪贴板里的截图粘贴进来标注，`Ctrl+C` 复制成品图（保留透明通道），`Ctrl+Shift+S` 另存为 PNG / JPEG（质量滑块）/ WebP，写回时保留 EXIF。
-4. **格式够全**：PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI 等内置解码，HEIC / AVIF / RAW 借助系统 WIC 扩展；ICC 色彩管理与超大图分块加载。
-5. **液态玻璃界面**：Direct2D 画布内实时毛玻璃合成，深色 / 浅色双主题，窗口透明度可调，顶栏、工具栏、浮层与右键菜单统一通透质感。
-6. **轻巧省心**：安装包约 3.8 MB，按用户安装、不需要管理员权限；Win10 亚克力回退、D3D11 WARP 软渲染兜底，内置静默自动更新。
+4. **双图对比与打印**：`V` 与下一张图片卷帘对比（可拖动分割线，`X` 交换 A/B），右键「双图对比」可切到并排模式，左右两图同步缩放与平移；`Ctrl+P` 直接调用 Windows 原生打印，按可打印区域等比居中输出当前成品（含裁剪、旋转与标注）。
+5. **沉浸放映**：`F11` 无边框全屏（鼠标静置自动隐藏控件，退出精确还原窗口位置与最大化状态）；`F5` 幻灯片放映（2 / 3 / 5 秒间隔，`Space` 暂停继续，遇到弹窗、编辑或对比自动暂停）。
+6. **格式够全**：PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI 等内置解码，HEIC / AVIF / RAW 借助系统 WIC 扩展；ICC 色彩管理与超大图分块加载。
+7. **液态玻璃界面**：Direct2D 画布内实时毛玻璃合成，深色 / 浅色双主题，窗口透明度可调，顶栏、工具栏、浮层与右键菜单统一通透质感。
+8. **轻巧省心**：安装包约 3.8 MB，按用户安装、不需要管理员权限；Win10 亚克力回退、D3D11 WARP 软渲染兜底，内置静默自动更新。
 
 ## 截图
 
@@ -36,6 +38,10 @@
 | <img src="docs/screenshots/01-filmstrip-light.png" width="360" alt="胶片条"> | <img src="docs/screenshots/02-exif-dark.png" width="360" alt="EXIF 浮层"> |
 | **标注编辑与自定义取色器** | **画布右键菜单** |
 | <img src="docs/screenshots/03-annotate-light.png" width="360" alt="标注与取色器"> | <img src="docs/screenshots/04-context-menu-dark.png" width="360" alt="右键菜单"> |
+| **双图卷帘对比（v0.2）** | **并排同步对比（v0.2）** |
+| <img src="docs/screenshots/05-compare-split-dark.png" width="360" alt="双图卷帘对比"> | <img src="docs/screenshots/06-compare-side-dark.png" width="360" alt="并排同步对比"> |
+| **画布取色吸管与 7×7 像素放大镜（v0.2）** | **设置面板：像素网格 / 文件夹排序 / 幻灯片（v0.2）** |
+| <img src="docs/screenshots/07-eyedropper-dark.png" width="360" alt="画布取色吸管"> | <img src="docs/screenshots/08-settings-p3-dark.png" width="360" alt="设置面板 v0.2 卡片"> |
 
 ## 安装
 
@@ -59,7 +65,8 @@
 
 - 双击图片文件，或把图片拖进窗口，或运行 `glassview.exe <图片路径>` 直接打开；
 - 欢迎页可直接点「`Ctrl+V` 粘贴图片」把剪贴板里的截图变成一张待标注的图；
-- 画布右键菜单：打开、粘贴、复制图片、标注编辑、旋转、适应窗口、取色吸管、像素网格、图片信息、缩略图胶片条、在资源管理器中显示、另存为、移入回收站。
+- 画布右键菜单：打开、粘贴、复制图片、标注编辑、向右旋转 90°、适应窗口 / 实际大小、取色吸管、像素网格、排序方式、双图对比、图片信息、缩略图胶片条、幻灯片播放、全屏、在资源管理器中显示、另存为、打印、移入回收站。
+- 看图模式下 `V` 与下一张图片卷帘对比（再按退出）、`X` 交换 A/B；`F5` 幻灯片放映、`F11` 无边框全屏；`Ctrl+P` 打印。
 
 ### 快捷键
 
@@ -70,6 +77,7 @@
 | `Ctrl+C` | 复制成品图（保留透明通道） |
 | `Ctrl+S` | 保存（覆盖原文件；剪贴板图片会转为另存为） |
 | `Ctrl+Shift+S` | 另存为（PNG / JPEG / WebP） |
+| `Ctrl+P` | 打印当前成品（Windows 原生打印对话框） |
 | `Ctrl+Z` / `Ctrl+Y` | 撤销 / 重做 |
 | `Ctrl+,` | 打开设置 |
 | `E` | 进入 / 退出标注编辑 |
@@ -77,13 +85,17 @@
 | `I` | 显示 / 隐藏文件信息（EXIF）浮层（看图模式） |
 | `K` | 开启 / 关闭画布取色吸管（看图模式）：悬停看坐标与色值，左键复制 `#RRGGBB` |
 | `G` | 开启 / 关闭高倍像素网格（≥800% 时显示 1px 像素边界细线） |
+| `V` | 与下一张图片进入双图卷帘对比（再按退出；看图模式） |
+| `X` | 交换对比中的 A / B 图（对比模式） |
+| `F5` | 开始 / 退出幻灯片放映（看图模式） |
+| `F11` | 进入 / 退出无边框全屏（任意模式） |
 | `C` | 裁剪模式 |
 | `R` | 顺时针旋转 90° |
 | `←` / `→` | 上一张 / 下一张（看图模式） |
-| `Space` | 播放 / 暂停动图（看图模式） |
+| `Space` | 播放 / 暂停动图（看图模式）；幻灯片放映中暂停 / 继续 |
 | `+` / `-` / `0` | 放大 / 缩小 / 适应窗口（100%） |
 | `Del` | 标注模式：删除选中的标注；看图模式：把当前图片移入回收站（带确认弹窗，删空后回到欢迎页） |
-| `Esc` | 逐层关闭：取色吸管 → 浮层 / 菜单 → 退出当前模式（绝不误关窗口） |
+| `Esc` | 逐层关闭：取色吸管 → 浮层 / 菜单 → 双图对比 → 幻灯片 → 全屏 → 退出当前模式（绝不误关窗口） |
 
 标注模式下的工具键：`V` 选择、`P` 画笔、`A` 箭头、`R` 矩形、`M` 马赛克、`T` 文字、`B` 序号气泡。
 
@@ -176,11 +188,32 @@ docs/         README 用截图
 - 导出 PNG / JPEG（质量滑块）/ WebP，可覆盖原文件或另存；**保留 EXIF**（写回时自动把方向纠正为 1，避免二次旋转）；
 - 对动图（GIF / 动态 WebP）和 SVG 另存前给出**静态化提示**，避免误把动图存成静帧。
 
+### 看图增强（v0.2）
+
+- **像素网格**：只在当前可见视口内按图像像素边界画 1px 细线，按底图亮度自适应取浅线 / 深线（半透明不遮图）；`zoom ≥ 800%` 自动出现。
+- **取色吸管**：直接读取解码后的原始帧像素（半透明像素按直通 Alpha 反预乘），浮签跟随光标并在四边、底栏、胶片条之间自动翻转避让。
+- **异步解码与预解码**：解码在工作线程完成，加载超过 120 ms 才显示流光胶囊，过期结果按序号丢弃；相邻图片提前预解码进有界 LRU（最多 5 张 / 160 MB，单图 80 MB 上限），保存、删除、重排后自动失效。
+- **双图对比**：Direct2D 画布内绘制两张图——卷帘模式两图按视口中心对齐、硬裁剪出左右两半，2px 分割线配可拖圆形手柄；并排模式左右各一个 pane，共享缩放与平移。与标注 / 裁剪 / 吸管 / 幻灯片互斥，进入即自动退出其它模式。
+- **原生打印**：`PrintDlgW` 取打印机 DC，按 `HORZRES × VERTRES` 可打印区域等比居中（不拉伸），透明像素印白，输出与导出相同的合成图。
+
 ### 自动更新
 
 应用启动后会读取 `https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest.json`，发现新版本时下载安装包、校验 SHA-256 与大小，并以无 UAC 静默覆盖方式完成更新；更新源可在「设置 → 高级更新源」里自定义。
 
 ## 更新日志
+
+### 0.2.0
+
+- 像素网格：放大到 800% 及以上自动显示 1px 像素边界细线，随底图明暗自适应（`G` / 右键 / 设置开关）
+- 画布取色吸管（`K` / 右键）：7×7 像素放大镜 + 图像坐标 + `#RRGGBB` / `RGBA`，左键复制色值
+- 大图异步解码与「正在解码…」流光加载胶囊（超过 120 ms 才出现，不闪小图）
+- 相邻图片后台预解码（有界 LRU），`←` `→` 切图几乎秒开
+- 文件夹多维排序：名称自然序 / 修改时间 / 文件大小 + 升降序，右键「排序方式」与设置面板均可切换
+- `F11` 无边框全屏与 `F5` 幻灯片放映（2 / 3 / 5 秒间隔，`Space` 暂停继续，遇弹窗 / 编辑 / 对比自动暂停）
+- 双图对比：`V` 卷帘对比下一张（可拖动分割线，`X` 交换 A/B）、并排模式同步缩放与平移
+- `Ctrl+P` 调用 Windows 原生打印，等比居中输出当前成品
+- `Esc` 分层更细：取色吸管 → 浮层 / 菜单 → 双图对比 → 幻灯片 → 全屏 → 退出当前模式
+- 稳定性修复：全屏下拖拽不再拖跑窗口、幻灯片在原生对话框后不再偷偷切图、吸管与弹层互斥、不同尺寸图片卷帘对比两侧均可见、打印不再叠加硬件边距偏移、全屏控件立即隐身等
 
 ### 0.1.3
 

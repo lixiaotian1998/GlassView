@@ -168,22 +168,27 @@ pub fn compare_fit_zoom(
     raw.min(1.0).clamp(COMPARE_ZOOM_MIN, COMPARE_ZOOM_MAX)
 }
 
-/// The shared image→screen matrix of the split-wipe: image pixel `(x, y)` of *either*
-/// picture maps to the same screen point — the union bounds centred in the viewport and
-/// shifted by the pan. That is what makes the divider a true wipe: the pixel under the
-/// handle on the left of A is the same pixel coordinate under it on the right of B.
-pub fn split_matrix(
+/// Image→screen matrix of one picture in the split-wipe: the picture's own centre lands on
+/// the shared viewport centre `(viewport_w/2 + pan_x, viewport_h/2 + pan_y)` at the shared
+/// zoom. Both pictures get the same zoom and the same pan, so for two pictures of equal
+/// size the matrices are identical — image pixel `(x, y)` of A and of B map to the very
+/// same screen point and the divider is a true wipe (the pixel under the handle on the
+/// left of A is the same pixel coordinate under it on the right of B).
+///
+/// P3-4 fix: for pictures of different sizes each picture is centred on its own, instead
+/// of both sharing a union-bounds origin. A small picture B then stays visible right of
+/// the 50% divider (it used to sit entirely in the left half and be clipped away), while
+/// equal-size pairs stay mathematically identical to the old shared matrix.
+pub fn split_matrix_for(
     viewport_w: f32,
     viewport_h: f32,
     zoom: f32,
     pan_x: f32,
     pan_y: f32,
-    size_a: (u32, u32),
-    size_b: (u32, u32),
+    size: (u32, u32),
 ) -> Matrix3x2 {
-    let (bw, bh) = compare_bounds(size_a, size_b);
-    let cx = bw * 0.5;
-    let cy = bh * 0.5;
+    let cx = size.0.max(1) as f32 * 0.5;
+    let cy = size.1.max(1) as f32 * 0.5;
     Matrix3x2 {
         M11: zoom,
         M12: 0.0,
@@ -385,32 +390,65 @@ mod tests {
     }
 
     #[test]
-    fn split_matrix_maps_both_pictures_through_one_shared_coordinate_system() {
-        // 400x600 viewport, two 800x600 pictures, zoom 0.5: union bounds 800x600.
-        let m = split_matrix(400.0, 600.0, 0.5, 0.0, 0.0, (800, 600), (800, 600));
-        assert_eq!((m.M11, m.M22, m.M12, m.M21), (0.5, 0.5, 0.0, 0.0));
+    fn split_matrix_for_centres_each_picture_on_the_shared_viewport_centre() {
+        // 400x600 viewport, two 800x600 pictures, zoom 0.5: equal sizes → identical matrices.
+        let a = split_matrix_for(400.0, 600.0, 0.5, 0.0, 0.0, (800, 600));
+        let b = split_matrix_for(400.0, 600.0, 0.5, 0.0, 0.0, (800, 600));
+        assert_eq!(a, b, "same-size pair shares one coordinate system");
+        assert_eq!((a.M11, a.M22, a.M12, a.M21), (0.5, 0.5, 0.0, 0.0));
         // Image centre (400, 300) → viewport centre (200, 300).
-        let sx = 400.0 * m.M11 + 300.0 * m.M21 + m.M31;
-        let sy = 400.0 * m.M12 + 300.0 * m.M22 + m.M32;
+        let sx = 400.0 * a.M11 + 300.0 * a.M21 + a.M31;
+        let sy = 400.0 * a.M12 + 300.0 * a.M22 + a.M32;
         assert!(close(sx, 200.0) && close(sy, 300.0));
         // Image origin → (200 - 400*0.5, 300 - 300*0.5) = (0, 150).
-        assert!(close(m.M31, 0.0) && close(m.M32, 150.0));
+        assert!(close(a.M31, 0.0) && close(a.M32, 150.0));
         // Same matrix for A and B: screen x of image column 199.5 vs 200.5 differs by exactly
         // one image pixel × zoom, so the wipe is continuous across the divider at x = 200.
-        let screen = |ix: f32| ix * m.M11 + m.M31;
+        let screen = |ix: f32| ix * a.M11 + a.M31;
         assert!(close(screen(200.0) - screen(199.0), 0.5));
         let dx = split_divider_x(400.0, 0.5);
         assert!(close(dx, 200.0));
         // Left of the divider is image x < 400, right of it image x > 400 (both pictures).
-        let inv = |sx: f32| (sx - m.M31) / m.M11;
+        let inv = |sx: f32| (sx - a.M31) / a.M11;
         assert!(close(inv(dx - 0.5), 399.0));
         assert!(close(inv(dx + 0.5), 401.0));
         // Pan shifts the shared system by exactly the pan delta.
-        let p = split_matrix(400.0, 600.0, 0.5, 30.0, -20.0, (800, 600), (800, 600));
-        assert!(close(p.M31 - m.M31, 30.0) && close(p.M32 - m.M32, -20.0));
-        // Unequal sizes: the union bounds (1200x600) centre → origin x = 200 - 600*0.5 = -100.
-        let u = split_matrix(400.0, 600.0, 0.5, 0.0, 0.0, (400, 300), (1200, 600));
-        assert!(close(u.M31, -100.0) && close(u.M32, 150.0));
+        let p = split_matrix_for(400.0, 600.0, 0.5, 30.0, -20.0, (800, 600));
+        assert!(close(p.M31 - a.M31, 30.0) && close(p.M32 - a.M32, -20.0));
+    }
+
+    /// P3-4 fix: a split-wipe between pictures of different sizes centres each picture on
+    /// the viewport centre, so a picture B narrower than half of A is still visible to the
+    /// right of the default 50% divider (before the fix it was clipped away completely).
+    #[test]
+    fn split_matrix_for_keeps_a_small_picture_b_visible_right_of_the_divider() {
+        // 400x600 viewport, A 640x480, B 240x180, fit zoom from the union bounds (640x480):
+        // zoom = min(400/640, 600/480) = 0.625.
+        let (vw, vh) = (400.0f32, 600.0f32);
+        let size_a = (640u32, 480u32);
+        let size_b = (240u32, 180u32);
+        let zoom = compare_fit_zoom(CompareMode::Split, vw, vh, size_a, size_b);
+        assert!(close(zoom, 0.625), "zoom={zoom}");
+        let ma = split_matrix_for(vw, vh, zoom, 0.0, 0.0, size_a);
+        let mb = split_matrix_for(vw, vh, zoom, 0.0, 0.0, size_b);
+        // Both picture centres land on the viewport centre (200, 300).
+        assert!(close(320.0 * ma.M11 + ma.M31, 200.0) && close(240.0 * ma.M22 + ma.M32, 300.0));
+        assert!(close(120.0 * mb.M11 + mb.M31, 200.0) && close(90.0 * mb.M22 + mb.M32, 300.0));
+        // B spans screen x = 200 ± 120*0.625 = [125, 275] → pixels just right of the
+        // divider (x = 200) belong to B: inverse maps them into B's own image columns.
+        let (_, right) = split_clip_rects(vw, vh, 0.5);
+        assert!(close(right.x, 200.0));
+        let inv_b = |sx: f32| (sx - mb.M31) / mb.M11;
+        let bx = inv_b(right.x + 0.5);
+        assert!(bx > 0.0 && bx < size_b.0 as f32, "right of the divider shows B, got B x={bx}");
+        // …and B is not clipped at the viewport's right edge either: 275 < 400.
+        let b_right = size_b.0 as f32 * mb.M11 + mb.M31;
+        assert!(b_right > right.x && b_right <= vw, "B visible width right of divider = {b_right}");
+        // A still spans the whole viewport width: 640*0.625 = 400 → [0, 400].
+        assert!(close(ma.M31, 0.0) && close(size_a.0 as f32 * ma.M11 + ma.M31, 400.0));
+        // Pan moves both by the same screen delta.
+        let mb_pan = split_matrix_for(vw, vh, zoom, 25.0, -40.0, size_b);
+        assert!(close(mb_pan.M31 - mb.M31, 25.0) && close(mb_pan.M32 - mb.M32, -40.0));
     }
 
     #[test]
