@@ -28,7 +28,7 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
-use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP};
+use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
 use crate::decode::{self, DecodedAsset, DecodedFrame};
@@ -572,6 +572,27 @@ pub fn copy_frame_to_clipboard(hwnd: HWND, img: &DecodedFrame) -> Result<(), Str
             set_clipboard_global(CF_DIBV5.0 as u32, h_v5)?;
             let h_dib = alloc_global_bytes(&dib_bytes)?;
             set_clipboard_global(CF_DIB.0 as u32, h_dib)?;
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        res
+    }
+}
+
+/// P3-1: copies plain text as `CF_UNICODETEXT` (UTF-16, NUL-terminated) onto the
+/// clipboard. The canvas colour eyedropper uses it to put the picked `#RRGGBB` on the
+/// clipboard; the whole clipboard is replaced, exactly like copying an image does.
+pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> Result<(), String> {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, byte_len) };
+    unsafe {
+        open_clipboard_with_retry(hwnd)?;
+        let res = (|| -> Result<(), String> {
+            EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
+            let hmem = alloc_global_bytes(bytes)?;
+            set_clipboard_global(CF_UNICODETEXT.0 as u32, hmem)?;
             Ok(())
         })();
         let _ = CloseClipboard();

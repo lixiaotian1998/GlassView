@@ -50,6 +50,10 @@ use crate::render::annotations::{
 /// Checkerboard cell size in device pixels (kept screen-sized by scaling with `1 / zoom`).
 const CHECKER_CELL_PX: u32 = 8;
 
+/// P3-1: the pixel grid only appears at ≥ 800% zoom (8 image pixels per screen pixel and
+/// above). Below this the grid is hidden outright — no lines are generated or drawn.
+pub const PIXEL_GRID_MIN_ZOOM: f32 = 8.0;
+
 /// Checkerboard cell colors as `(even_cell, odd_cell)` RGB triples, keyed by theme:
 /// dark `#1e2430` / `#262e3d`, light `#f1f5f9` / `#e2e8f0`.
 pub(crate) fn checker_colors(light_theme: bool) -> (u32, u32) {
@@ -94,6 +98,294 @@ pub(crate) fn interpolation_mode_for_zoom(zoom: f32) -> windows::Win32::Graphics
         D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
     } else {
         D2D1_INTERPOLATION_MODE_LINEAR
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P3-1: high-zoom pixel grid (≥ 800%)
+// ---------------------------------------------------------------------------
+
+/// P3-1: the integer pixel boundaries that fall inside the visible image-space rectangle
+/// `[left, right) × [top, bottom)` — the only boundaries the grid is allowed to draw.
+///
+/// * returns `(xs, ys)` = vertical boundary columns `x = k` and horizontal boundary rows
+///   `y = k`; the image's own outer edges (`0` and `width`/`height`) are the hairline
+///   frame, not grid lines, so only `1..=width-1` / `1..=height-1` are ever returned;
+/// * nothing at all below `PIXEL_GRID_MIN_ZOOM` (800%) or for an empty / non-positive
+///   visible rectangle;
+/// * the result is bounded by the visible rectangle, never by the image: on a 100000 ×
+///   100000 picture at 800% in a 400 × 600 viewport this yields at most ~50 + ~75 lines,
+///   so the renderer never walks the whole image to draw the grid.
+pub fn visible_pixel_grid_lines(
+    vis_left: f32,
+    vis_top: f32,
+    vis_right: f32,
+    vis_bottom: f32,
+    img_w: u32,
+    img_h: u32,
+    zoom: f32,
+) -> (Vec<u32>, Vec<u32>) {
+    if !(zoom >= PIXEL_GRID_MIN_ZOOM) || img_w == 0 || img_h == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    if !vis_left.is_finite() || !vis_top.is_finite() || !vis_right.is_finite() || !vis_bottom.is_finite() {
+        return (Vec::new(), Vec::new());
+    }
+    // Clamp the visible span to the image bounds first.
+    let x0 = vis_left.max(0.0).min(img_w as f32);
+    let x1 = vis_right.max(0.0).min(img_w as f32);
+    let y0 = vis_top.max(0.0).min(img_h as f32);
+    let y1 = vis_bottom.max(0.0).min(img_h as f32);
+    if x1 <= x0 || y1 <= y0 {
+        return (Vec::new(), Vec::new());
+    }
+    // Boundary k lies inside the half-open span [a, b) when ceil(a) <= k <= ceil(b) - 1.
+    // (For b = 20.0 the boundary at 20 sits on the clip's outer edge and is skipped;
+    // for b = 20.7 the boundary at 20 is inside and kept.)
+    let xs: Vec<u32> = if img_w >= 2 {
+        let start = (x0.ceil() as i64).max(1);
+        let end = ((x1.ceil() as i64) - 1).min(img_w as i64 - 1);
+        if end >= start {
+            (start..=end).map(|k| k as u32).collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    let ys: Vec<u32> = if img_h >= 2 {
+        let start = (y0.ceil() as i64).max(1);
+        let end = ((y1.ceil() as i64) - 1).min(img_h as i64 - 1);
+        if end >= start {
+            (start..=end).map(|k| k as u32).collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    (xs, ys)
+}
+
+/// P3-1: adaptive-contrast colour of the grid lines. The grid picks a light line over dark
+/// pixels and a dark line over bright pixels, and scales its alpha with how far the visible
+/// pixels sit from mid-grey — so the line never competes with the pixel colours it marks
+/// (alpha stays in 0.16..=0.32, i.e. a semi-transparent hairline).
+///
+/// `avg_luma` is the mean luma (0..255) of the visible source pixels; `None` (no pixel
+/// data, e.g. a fully transparent region) falls back to the theme's backdrop polarity.
+pub fn pixel_grid_line_color(avg_luma: Option<f32>, light_theme: bool) -> D2D1_COLOR_F {
+    let luma = match avg_luma {
+        Some(v) if v.is_finite() => v.clamp(0.0, 255.0),
+        _ => {
+            return if light_theme {
+                D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.20 }
+            } else {
+                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.26 }
+            };
+        }
+    };
+    if luma <= 128.0 {
+        let strength = 0.16 + 0.16 * ((128.0 - luma) / 128.0);
+        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: strength }
+    } else {
+        let strength = 0.16 + 0.16 * ((luma - 128.0) / 127.0);
+        D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: strength }
+    }
+}
+
+/// P3-1: sub-pixel image-space offsets `(dx, dy)` that move a vertical (`x = k`) and a
+/// horizontal (`y = k`) grid line onto the centre of a device pixel column / row after
+/// `mat` (image → screen). Without it a 1-device-px stroke centred on an integer boundary
+/// is split across two device pixels (a blurry 2px line at half alpha); with it the line
+/// covers exactly one device pixel at the full line alpha.
+///
+/// Derived for the quarter-turn + optional flip matrices the renderer builds (`|M11|,
+/// |M22| = zoom`, `M12/M21 ∈ {0, ±zoom}`): shifting the line by `d` along the image axis
+/// moves it `d · zoom` perpendicular on screen, so `d = 0.5 / zoom` in the right direction
+/// lands it half a device pixel past the boundary — the pixel centre.
+pub fn pixel_grid_snap_offsets(mat: &Matrix3x2) -> (f32, f32) {
+    let s2 = mat.M11 * mat.M11 + mat.M21 * mat.M21;
+    if s2 < 1e-12 {
+        return (0.0, 0.0);
+    }
+    let s = s2.sqrt();
+    let det = mat.M11 * mat.M22 - mat.M12 * mat.M21;
+    let dx = 0.5 * (mat.M22 * mat.M11 - mat.M21 * mat.M21) / (s2 * s);
+    let dy = 0.5 * det / (s2 * s);
+    (dx, dy)
+}
+
+/// P3-1: the image-space rectangle the viewport currently shows: the four viewport
+/// corners mapped through the inverse of `mat` (image → screen), as a bounding rect.
+/// Because the renderer only ever rotates by quarter turns and flips horizontally, that
+/// image-space region is axis-aligned.
+pub fn viewport_rect_in_image_space(mat: &Matrix3x2, viewport_w: f32, viewport_h: f32) -> RectF {
+    let det = mat.M11 * mat.M22 - mat.M12 * mat.M21;
+    if det.abs() < 1e-9 {
+        return RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    }
+    let inv = |sx: f32, sy: f32| -> (f32, f32) {
+        let dx = sx - mat.M31;
+        let dy = sy - mat.M32;
+        (
+            (dx * mat.M22 - dy * mat.M21) / det,
+            (-dx * mat.M12 + dy * mat.M11) / det,
+        )
+    };
+    let corners = [
+        inv(0.0, 0.0),
+        inv(viewport_w, 0.0),
+        inv(0.0, viewport_h),
+        inv(viewport_w, viewport_h),
+    ];
+    let min_x = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+    let max_x = corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
+    let min_y = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+    let max_y = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+    RectF {
+        x: min_x,
+        y: min_y,
+        w: (max_x - min_x).max(0.0),
+        h: (max_y - min_y).max(0.0),
+    }
+}
+
+/// P3-1: the grid's clip rectangle in image space: the viewport's image-space rect
+/// intersected with the visible image rect (crop-aware) and the image bounds. Grid lines
+/// are both generated from and clipped to this rectangle, so nothing outside the visible
+/// viewport — and nothing outside the picture — is ever drawn or iterated.
+pub fn pixel_grid_clip_rect(
+    mat: &Matrix3x2,
+    viewport_w: f32,
+    viewport_h: f32,
+    visible: RectF,
+    img_w: u32,
+    img_h: u32,
+) -> RectF {
+    let view = viewport_rect_in_image_space(mat, viewport_w, viewport_h);
+    let left = view.x.max(visible.x).max(0.0);
+    let top = view.y.max(visible.y).max(0.0);
+    let right = (view.x + view.w).min(visible.right()).min(img_w as f32);
+    let bottom = (view.y + view.h).min(visible.bottom()).min(img_h as f32);
+    RectF {
+        x: left,
+        y: top,
+        w: (right - left).max(0.0),
+        h: (bottom - top).max(0.0),
+    }
+}
+
+/// P3-1: mean luma (0..255, Rec. 709 weights) of the straight-coloured source pixels inside
+/// `rect` (image space). Samples on a fixed ≤ 32 × 32 grid, so the cost is constant no
+/// matter how large the picture is; fully transparent samples are skipped, and `None` is
+/// returned when no opaque-enough sample exists (the caller then uses the theme fallback).
+pub fn visible_average_luma(frame: &DecodedFrame, rect: RectF) -> Option<f32> {
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    if w == 0 || h == 0 || frame.pixels_pbgra.len() < w.checked_mul(h)?.checked_mul(4)? {
+        return None;
+    }
+    if !(rect.w.is_finite() && rect.h.is_finite()) || rect.w <= 0.0 || rect.h <= 0.0 {
+        return None;
+    }
+    let x0 = (rect.x.floor().max(0.0) as usize).min(w);
+    let y0 = (rect.y.floor().max(0.0) as usize).min(h);
+    let x1 = ((rect.x + rect.w).ceil().max(0.0) as usize).min(w);
+    let y1 = ((rect.y + rect.h).ceil().max(0.0) as usize).min(h);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    const MAX_SAMPLES_PER_AXIS: usize = 32;
+    let step_x = ((x1 - x0) / MAX_SAMPLES_PER_AXIS).max(1);
+    let step_y = ((y1 - y0) / MAX_SAMPLES_PER_AXIS).max(1);
+    let mut sum = 0.0f64;
+    let mut count = 0u32;
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            let off = (y * w + x) * 4;
+            let px = [frame.pixels_pbgra[off], frame.pixels_pbgra[off + 1], frame.pixels_pbgra[off + 2], frame.pixels_pbgra[off + 3]];
+            let c = crate::app::eyedropper::unpremultiply_pbgra(px);
+            if c.a >= 16 {
+                sum += 0.2126 * c.r as f64 + 0.7152 * c.g as f64 + 0.0722 * c.b as f64;
+                count += 1;
+            }
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if count == 0 {
+        None
+    } else {
+        Some((sum / count as f64) as f32)
+    }
+}
+
+/// P3-1: draws the high-zoom pixel grid into `rt` (which must already carry the image →
+/// screen transform). Only the boundaries inside `grid_rect` are drawn — 1 device pixel
+/// wide (stroke `1 / zoom` image units) and snapped onto device pixel centres — and the
+/// whole pass is clipped to `grid_rect`. Caller guarantees `zoom >= PIXEL_GRID_MIN_ZOOM`.
+pub(crate) fn draw_pixel_grid_lines(
+    rt: &ID2D1RenderTarget,
+    grid_rect: RectF,
+    img_w: u32,
+    img_h: u32,
+    mat: &Matrix3x2,
+    zoom: f32,
+    color: D2D1_COLOR_F,
+) {
+    if grid_rect.w <= 0.0 || grid_rect.h <= 0.0 || zoom < PIXEL_GRID_MIN_ZOOM {
+        return;
+    }
+    let (xs, ys) = visible_pixel_grid_lines(
+        grid_rect.x,
+        grid_rect.y,
+        grid_rect.right(),
+        grid_rect.bottom(),
+        img_w,
+        img_h,
+        zoom,
+    );
+    if xs.is_empty() && ys.is_empty() {
+        return;
+    }
+    unsafe {
+        let Ok(brush) = rt.CreateSolidColorBrush(&color, None) else {
+            return;
+        };
+        let (ox, oy) = pixel_grid_snap_offsets(mat);
+        let stroke = 1.0 / zoom.max(0.05);
+        let left = grid_rect.x;
+        let top = grid_rect.y;
+        let right = grid_rect.right();
+        let bottom = grid_rect.bottom();
+        rt.PushAxisAlignedClip(
+            &D2D_RECT_F { left, top, right, bottom },
+            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
+        for &k in &xs {
+            let x = k as f32 + ox;
+            rt.DrawLine(
+                D2D_POINT_2F { x, y: top },
+                D2D_POINT_2F { x, y: bottom },
+                &brush,
+                stroke,
+                None,
+            );
+        }
+        for &k in &ys {
+            let y = k as f32 + oy;
+            rt.DrawLine(
+                D2D_POINT_2F { x: left, y },
+                D2D_POINT_2F { x: right, y },
+                &brush,
+                stroke,
+                None,
+            );
+        }
+        rt.PopAxisAlignedClip();
     }
 }
 
@@ -670,6 +962,8 @@ pub struct Renderer {
     pub light_theme: bool,
     pub bg_plate: BgPlate,
     pub window_opacity: f32,
+    /// P3-1: high-zoom pixel grid (≥800%) toggle — mirrors `AppConfig::pixel_grid`.
+    pub pixel_grid: bool,
     /// P1-2: which rasterizer this device runs on (hardware or the WARP fallback).
     backend: RenderBackend,
     /// P1-2: number of render() calls since this renderer was built (loss simulation index).
@@ -891,6 +1185,7 @@ impl Renderer {
                 light_theme,
                 bg_plate: BgPlate::Checker,
                 window_opacity: window_opacity.clamp(0.05, 1.0),
+                pixel_grid: true,
                 backend,
                 render_count: 0,
                 simulate_loss_at: parse_simulate_device_lost(
@@ -1450,6 +1745,35 @@ impl Renderer {
                     draw_image_mip(&self.d2d_ctx, mip, self.image_size, &mat, interp);
                 } else {
                     draw_image_upload(&self.d2d_ctx, &self.image, self.image_size, interp);
+                }
+
+                // P3-1: high-zoom pixel grid (≥800%). Drawn in image space right on top of
+                // the pixels and below every annotation / crop overlay, limited to the
+                // visible viewport clip rect (never a whole-image walk) and tinted for
+                // contrast against the pixels actually on screen. The 1-device-px stroke is
+                // snapped onto device pixel centres by `pixel_grid_snap_offsets`.
+                if self.pixel_grid && view.zoom >= PIXEL_GRID_MIN_ZOOM {
+                    if let Ok(rt) = self.d2d_ctx.cast::<ID2D1RenderTarget>() {
+                        let grid_rect = pixel_grid_clip_rect(
+                            &mat,
+                            self.viewport.0 as f32,
+                            self.viewport.1 as f32,
+                            vis,
+                            self.image_size.0,
+                            self.image_size.1,
+                        );
+                        let avg_luma = source_frame.and_then(|f| visible_average_luma(f, grid_rect));
+                        let line_col = pixel_grid_line_color(avg_luma, self.light_theme);
+                        draw_pixel_grid_lines(
+                            &rt,
+                            grid_rect,
+                            self.image_size.0,
+                            self.image_size.1,
+                            &mat,
+                            view.zoom,
+                            line_col,
+                        );
+                    }
                 }
 
                 // Draw committed vector annotations + live draft stroke/box/arrow/mosaic
@@ -2704,6 +3028,294 @@ mod tests {
                     "the mip draw must cover exactly the image rect, not ({x},{y})"
                 );
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // P3-1: high-zoom pixel grid
+    // -----------------------------------------------------------------------
+
+    /// P3-1: the grid only exists at ≥ 800%, only for the pixel boundaries inside the
+    /// visible image-space rectangle, never for the image's own outer edge, and its size is
+    /// bounded by the viewport rather than by the picture (no whole-image walk).
+    #[test]
+    fn pixel_grid_lines_are_clipped_to_the_visible_viewport() {
+        // Below 800%: no lines at all, even for a big visible rect.
+        let (xs, ys) = visible_pixel_grid_lines(0.0, 0.0, 400.0, 400.0, 1000, 1000, 7.99);
+        assert!(xs.is_empty() && ys.is_empty(), "grid must stay hidden below 800%");
+        // 800% exactly turns it on.
+        let (xs, ys) = visible_pixel_grid_lines(10.2, 5.0, 20.7, 9.4, 100, 100, 8.0);
+        assert_eq!(xs, vec![11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+        assert_eq!(ys, vec![5, 6, 7, 8, 9]);
+        // A boundary on the right/bottom edge (half-open span) is not drawn: [0, 2) → k = 1.
+        assert_eq!(visible_pixel_grid_lines(0.0, 0.0, 2.0, 2.0, 4, 4, 8.0), (vec![1], vec![1]));
+        // The image's outer edges are never grid lines (a 1-px image has no boundary).
+        let (xs, ys) = visible_pixel_grid_lines(0.0, 0.0, 4.0, 3.0, 4, 3, 8.0);
+        assert_eq!(xs, vec![1, 2, 3]);
+        assert_eq!(ys, vec![1, 2]);
+        assert_eq!(visible_pixel_grid_lines(0.0, 0.0, 1.0, 1.0, 1, 1, 16.0), (vec![], vec![]));
+        // Visible rect partially outside the image: clamped to the image bounds.
+        let (xs, ys) = visible_pixel_grid_lines(-5.0, -5.0, 3.5, 2.5, 10, 10, 8.0);
+        assert_eq!(xs, vec![1, 2, 3]);
+        assert_eq!(ys, vec![1, 2]);
+        // Visible rect completely outside the image, empty rect, zero-size image, NaN: none.
+        assert_eq!(visible_pixel_grid_lines(20.0, 20.0, 30.0, 30.0, 10, 10, 8.0), (vec![], vec![]));
+        assert_eq!(visible_pixel_grid_lines(2.0, 2.0, 2.0, 5.0, 10, 10, 8.0), (vec![], vec![]));
+        assert_eq!(visible_pixel_grid_lines(0.0, 0.0, 5.0, 5.0, 0, 10, 8.0), (vec![], vec![]));
+        assert_eq!(visible_pixel_grid_lines(f32::NAN, 0.0, 5.0, 5.0, 10, 10, 8.0), (vec![], vec![]));
+
+        // Huge picture, 400×600 viewport at 800%: the viewport shows 50 × 75 image pixels,
+        // so only 50 + 75 lines exist — the generator never touches the 100000² image.
+        let (xs, ys) = visible_pixel_grid_lines(50000.3, 20000.0, 50050.3, 20075.0, 100_000, 100_000, 8.0);
+        assert_eq!(xs.len(), 50, "vertical lines bounded by the visible span");
+        assert_eq!(ys.len(), 75, "horizontal lines bounded by the visible span");
+        assert_eq!(*xs.first().unwrap(), 50001);
+        assert_eq!(*xs.last().unwrap(), 50050);
+        assert_eq!(*ys.first().unwrap(), 20000);
+        assert_eq!(*ys.last().unwrap(), 20074);
+        // Doubling the zoom halves the line count again (fewer image pixels on screen).
+        let (xs2, ys2) = visible_pixel_grid_lines(50000.3, 20000.0, 50025.3, 20037.5, 100_000, 100_000, 16.0);
+        assert_eq!(xs2.len(), 25);
+        assert_eq!(ys2.len(), 38);
+        assert!(xs2.len() + ys2.len() < xs.len() + ys.len());
+    }
+
+    /// P3-1: the grid line colour adapts to the pixels it marks — light lines over dark
+    /// pixels, dark lines over bright pixels, stronger where the contrast gap is larger,
+    /// always semi-transparent; no pixel data falls back to the theme polarity.
+    #[test]
+    fn pixel_grid_line_colour_adapts_to_the_visible_pixels() {
+        let dark = pixel_grid_line_color(Some(8.0), false);
+        assert_eq!((dark.r, dark.g, dark.b), (1.0, 1.0, 1.0));
+        assert!(dark.a > 0.29 && dark.a <= 0.32 + 1e-6, "dark image → strong light line, a={}", dark.a);
+
+        let bright = pixel_grid_line_color(Some(250.0), false);
+        assert_eq!((bright.r, bright.g, bright.b), (0.0, 0.0, 0.0));
+        assert!(bright.a > 0.29 && bright.a <= 0.32 + 1e-6, "bright image → strong dark line, a={}", bright.a);
+
+        // Mid-grey sits at the minimum strength but still draws (a hairline, never 0).
+        let mid = pixel_grid_line_color(Some(128.0), true);
+        assert!(mid.a >= 0.16 - 1e-6 && mid.a < 0.2, "mid grey → faint line, a={}", mid.a);
+        let mid_light = pixel_grid_line_color(Some(100.0), true);
+        let mid_dark = pixel_grid_line_color(Some(20.0), true);
+        assert!(mid_light.a > mid.a, "further from mid-grey → stronger line");
+        assert!(mid_dark.a > mid_light.a, "further from mid-grey → stronger line");
+        assert!(mid_dark.a <= 0.32 + 1e-6);
+
+        // No source pixels: theme fallback — light theme gets a dark line, dark theme a light one.
+        let fallback_light = pixel_grid_line_color(None, true);
+        assert_eq!((fallback_light.r, fallback_light.g, fallback_light.b), (0.0, 0.0, 0.0));
+        assert!(fallback_light.a > 0.1 && fallback_light.a <= 0.3);
+        let fallback_dark = pixel_grid_line_color(None, false);
+        assert_eq!((fallback_dark.r, fallback_dark.g, fallback_dark.b), (1.0, 1.0, 1.0));
+        assert!(fallback_dark.a > 0.1 && fallback_dark.a <= 0.3);
+        // NaN luma is treated like "no data" instead of poisoning the colour.
+        let nan = pixel_grid_line_color(Some(f32::NAN), false);
+        assert_eq!((nan.r, nan.g, nan.b), (1.0, 1.0, 1.0));
+    }
+
+    /// P3-1: the snap offsets move each grid line half a device pixel past its boundary so
+    /// the 1-device-px stroke lands on exactly one device pixel column/row — upright,
+    /// rotated by 90°, and mirrored.
+    #[test]
+    fn pixel_grid_snap_offsets_centre_the_stroke_on_device_pixels() {
+        let apply = |m: &Matrix3x2, x: f32, y: f32| -> (f32, f32) {
+            (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32)
+        };
+        // Upright at 800%, integer translation: vertical line x=1 lands on x = 8.5 (the
+        // centre of device pixel column 8); horizontal line y=1 on y = 8.5 (row 8).
+        let upright = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 0.0, M32: 0.0 };
+        let (ox, oy) = pixel_grid_snap_offsets(&upright);
+        assert!((ox - 0.0625).abs() < 1e-6 && (oy - 0.0625).abs() < 1e-6, "upright offsets {ox},{oy}");
+        let (sx, _) = apply(&upright, 1.0 + ox, 0.0);
+        assert!((sx - 8.5).abs() < 1e-4, "vertical boundary 1 → device x {sx}");
+        let (_, sy) = apply(&upright, 0.0, 1.0 + oy);
+        assert!((sy - 8.5).abs() < 1e-4, "horizontal boundary 1 → device y {sy}");
+
+        // Quarter turn (90° clockwise): the image x axis runs down the screen. A vertical
+        // image line (x = k) is a horizontal device line — its shifted screen coordinate
+        // must sit at +0.5 / -0.5 (a pixel centre), never on an integer boundary.
+        let quarter = Matrix3x2 { M11: 0.0, M12: 8.0, M21: -8.0, M22: 0.0, M31: 100.0, M32: 50.0 };
+        let (ox, oy) = pixel_grid_snap_offsets(&quarter);
+        assert!((ox.abs() - 0.0625).abs() < 1e-6 && (oy.abs() - 0.0625).abs() < 1e-6, "quarter offsets {ox},{oy}");
+        let (_, y0) = apply(&quarter, 2.0, 0.0);
+        let (_, y1) = apply(&quarter, 2.0 + ox, 0.0);
+        assert!((y1 - y0).abs() - 0.5 < 1e-4, "rotated vertical boundary shift {}", (y1 - y0).abs());
+        let (x0, _) = apply(&quarter, 0.0, 3.0);
+        let (x1, _) = apply(&quarter, 0.0, 3.0 + oy);
+        assert!((x1 - x0).abs() - 0.5 < 1e-4, "rotated horizontal boundary shift {}", (x1 - x0).abs());
+
+        // Horizontal flip keeps the offsets at ±0.5 device px.
+        let flipped = Matrix3x2 { M11: -8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 200.0, M32: 0.0 };
+        let (ox, oy) = pixel_grid_snap_offsets(&flipped);
+        let (sx0, _) = apply(&flipped, 2.0, 0.0);
+        let (sx1, _) = apply(&flipped, 2.0 + ox, 0.0);
+        assert!(((sx1 - sx0).abs() - 0.5).abs() < 1e-4, "flipped vertical shift {}", (sx1 - sx0).abs());
+        let (_, sy1) = apply(&flipped, 0.0, 1.0 + oy);
+        assert!(((sy1 - 8.0).abs() - 0.5).abs() < 1e-4, "flipped horizontal lands on pixel centre {sy1}");
+
+        // Degenerate matrix: no NaN, no offset.
+        let degenerate = Matrix3x2 { M11: 0.0, M12: 0.0, M21: 0.0, M22: 0.0, M31: 0.0, M32: 0.0 };
+        assert_eq!(pixel_grid_snap_offsets(&degenerate), (0.0, 0.0));
+    }
+
+    /// P3-1: the grid's clip rectangle is the viewport's image-space rect ∩ the visible
+    /// image rect ∩ the image bounds — for an upright view and for a 90° rotated one.
+    #[test]
+    fn pixel_grid_clip_rect_intersects_viewport_visible_rect_and_image() {
+        let full = RectF { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
+        // Upright 800%, viewport 40×40 at origin: 5×5 image pixels visible.
+        let upright = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 0.0, M32: 0.0 };
+        let r = pixel_grid_clip_rect(&upright, 40.0, 40.0, full, 100, 100);
+        assert!((r.x - 0.0).abs() < 1e-4 && (r.y - 0.0).abs() < 1e-4 && (r.w - 5.0).abs() < 1e-4 && (r.h - 5.0).abs() < 1e-4);
+
+        // Panned so the viewport straddles the image's right edge: clipped to the image.
+        let panned = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: -760.0, M32: -760.0 };
+        let r = pixel_grid_clip_rect(&panned, 80.0, 80.0, full, 100, 100);
+        // Viewport shows image x 95..105 → clamped to 95..100.
+        assert!((r.x - 95.0).abs() < 1e-4 && (r.w - 5.0).abs() < 1e-4, "panned clip rect {:?}", (r.x, r.w));
+        assert!((r.y - 95.0).abs() < 1e-4 && (r.h - 5.0).abs() < 1e-4);
+
+        // A non-destructive crop (visible rect smaller than the image) narrows the grid too.
+        let crop = RectF { x: 20.0, y: 30.0, w: 10.0, h: 10.0 };
+        let r = pixel_grid_clip_rect(&upright, 400.0, 400.0, crop, 100, 100);
+        assert!((r.x - 20.0).abs() < 1e-4 && (r.y - 30.0).abs() < 1e-4 && (r.w - 10.0).abs() < 1e-4 && (r.h - 10.0).abs() < 1e-4);
+
+        // Quarter turn: image x maps down the screen, image y maps left. Viewport 80×160.
+        let quarter = Matrix3x2 { M11: 0.0, M12: 8.0, M21: -8.0, M22: 0.0, M31: 100.0, M32: 50.0 };
+        let r = pixel_grid_clip_rect(&quarter, 80.0, 160.0, full, 100, 100);
+        // From the corner mapping: image x ∈ [-6.25, 13.75] → [0, 13.75]; y ∈ [2.5, 12.5].
+        assert!((r.x - 0.0).abs() < 1e-4 && (r.w - 13.75).abs() < 1e-4, "rotated clip x/w {:?}", (r.x, r.w));
+        assert!((r.y - 2.5).abs() < 1e-4 && (r.h - 10.0).abs() < 1e-4, "rotated clip y/h {:?}", (r.y, r.h));
+
+        // Viewport completely outside the image → empty rect (nothing to draw).
+        let off = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 2000.0, M32: 2000.0 };
+        let r = pixel_grid_clip_rect(&off, 40.0, 40.0, full, 100, 100);
+        assert!(r.w == 0.0 && r.h == 0.0, "off-image clip rect must be empty, got {:?}", (r.x, r.y, r.w, r.h));
+    }
+
+    /// P3-1: the adaptive line colour is fed from the visible source pixels only, sampled
+    /// on a bounded grid (constant cost regardless of image size).
+    #[test]
+    fn visible_average_luma_samples_only_the_visible_rect() {
+        // 8×2 frame: left 4 columns black, right 4 columns white (opaque).
+        let mut pixels = Vec::new();
+        for _y in 0..2 {
+            for x in 0..8 {
+                if x < 4 {
+                    pixels.extend_from_slice(&[0, 0, 0, 255]);
+                } else {
+                    pixels.extend_from_slice(&[255, 255, 255, 255]);
+                }
+            }
+        }
+        let frame = DecodedFrame { width: 8, height: 2, pixels_pbgra: pixels, delay_ms: 0 };
+        let left = visible_average_luma(&frame, RectF { x: 0.0, y: 0.0, w: 4.0, h: 2.0 }).unwrap();
+        let right = visible_average_luma(&frame, RectF { x: 4.0, y: 0.0, w: 4.0, h: 2.0 }).unwrap();
+        let all = visible_average_luma(&frame, RectF { x: 0.0, y: 0.0, w: 8.0, h: 2.0 }).unwrap();
+        assert!(left < 1.0, "black half luma {left}");
+        assert!(right > 254.0, "white half luma {right}");
+        assert!((all - 127.5).abs() < 1.0, "whole frame luma {all}");
+        // Outside the frame / empty rect → None.
+        assert_eq!(visible_average_luma(&frame, RectF { x: 20.0, y: 0.0, w: 4.0, h: 2.0 }), None);
+        assert_eq!(visible_average_luma(&frame, RectF { x: 0.0, y: 0.0, w: 0.0, h: 2.0 }), None);
+        // Fully transparent pixels contribute no luma.
+        let clear = DecodedFrame { width: 2, height: 2, pixels_pbgra: vec![0; 16], delay_ms: 0 };
+        assert_eq!(visible_average_luma(&clear, RectF { x: 0.0, y: 0.0, w: 2.0, h: 2.0 }), None);
+        // A 3000×2000 frame is still sampled on the bounded grid and gives the right mean.
+        let big = DecodedFrame {
+            width: 3000,
+            height: 2000,
+            pixels_pbgra: vec![255; 3000 * 2000 * 4],
+            delay_ms: 0,
+        };
+        let l = visible_average_luma(&big, RectF { x: 0.0, y: 0.0, w: 3000.0, h: 2000.0 }).unwrap();
+        assert!((l - 255.0).abs() < 0.5, "big white frame luma {l}");
+    }
+
+    /// P3-1 at the WARP device level: the grid draws crisp 1-device-pixel semi-transparent
+    /// lines exactly on the visible pixel boundaries, never outside the clip rect, and
+    /// draws nothing at all below 800%.
+    #[test]
+    fn pixel_grid_draws_one_device_pixel_lines_only_inside_the_clip() {
+        let Some(rig) = TileRig::new() else {
+            eprintln!("skip pixel_grid_draws_one_device_pixel_lines_only_inside_the_clip: no WARP D2D");
+            return;
+        };
+        unsafe {
+            // 4×4 mid-grey (128,128,128) image at 800% → 32×32 device pixels. Luma 128 picks
+            // the faint white line (alpha 0.16): 128·0.84 + 255·0.16 ≈ 148.
+            let (img_w, img_h) = (4u32, 4u32);
+            let (out_w, out_h) = (32u32, 32u32);
+            let mat = Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 0.0, M32: 0.0 };
+            let frame = DecodedFrame {
+                width: img_w,
+                height: img_h,
+                pixels_pbgra: vec![128, 128, 128, 255].repeat((img_w * img_h) as usize),
+                delay_ms: 0,
+            };
+            let target = rig.target(out_w, out_h);
+            let render = |grid_rect: RectF, zoom: f32| -> Vec<u8> {
+                let vis = RectF { x: 0.0, y: 0.0, w: img_w as f32, h: img_h as f32 };
+                let clip = pixel_grid_clip_rect(&mat, out_w as f32, out_h as f32, vis, img_w, img_h);
+                let luma = visible_average_luma(&frame, clip);
+                let color = pixel_grid_line_color(luma, false);
+                rig.ctx.SetTarget(&target.bitmap);
+                rig.ctx.BeginDraw();
+                rig.ctx.SetTransform(&Matrix3x2::identity());
+                rig.ctx.Clear(Some(&D2D1_COLOR_F { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }));
+                rig.ctx.SetTransform(&mat);
+                let rt: ID2D1RenderTarget = rig.ctx.cast().expect("ID2D1RenderTarget");
+                draw_pixel_grid_lines(&rt, grid_rect, img_w, img_h, &mat, zoom, color);
+                rig.ctx.EndDraw(None, None).expect("grid test EndDraw");
+                rig.read(&target, out_w, out_h)
+            };
+            let lum = |buf: &[u8], x: u32, y: u32| -> i32 {
+                let o = ((y * out_w + x) * 4) as usize;
+                buf[o] as i32
+            };
+
+            // 1) Whole image visible: boundaries at image 1, 2, 3 → device columns/rows 8, 16, 24.
+            let full = RectF { x: 0.0, y: 0.0, w: 4.0, h: 4.0 };
+            let buf = render(full, 8.0);
+            for k in 1..=3u32 {
+                let p = k * 8;
+                assert!(lum(&buf, p, 4) >= 140, "vertical grid line at device column {p} (got {})", lum(&buf, p, 4));
+                assert!(lum(&buf, p, 20) >= 140, "vertical grid line at device column {p} row 20");
+                assert!(lum(&buf, 4, p) >= 140, "horizontal grid line at device row {p} (got {})", lum(&buf, 4, p));
+                assert!(lum(&buf, 28, p) >= 140, "horizontal grid line at device row {p} col 28");
+                // Crisp 1-px line: the neighbouring columns keep the untouched pixel colour.
+                assert_eq!(lum(&buf, p - 1, 4), 128, "column {} must stay untouched (line is 1px)", p - 1);
+                assert_eq!(lum(&buf, p + 1, 4), 128, "column {} must stay untouched (line is 1px)", p + 1);
+                assert_eq!(lum(&buf, 4, p - 1), 128, "row {} must stay untouched (line is 1px)", p - 1);
+                assert_eq!(lum(&buf, 4, p + 1), 128, "row {} must stay untouched (line is 1px)", p + 1);
+            }
+            // A pixel cell interior is never touched.
+            assert_eq!(lum(&buf, 4, 4), 128);
+            assert_eq!(lum(&buf, 12, 12), 128);
+            // The line is semi-transparent: the pixel still shows through (not pure white).
+            assert!(lum(&buf, 8, 4) < 200, "grid line must stay semi-transparent (got {})", lum(&buf, 8, 4));
+
+            // 2) Clip rect covers image x ∈ [0, 2) only: the boundary at x = 2 (column 16)
+            //    is not drawn, and the horizontal lines stop at device x = 16.
+            let half = RectF { x: 0.0, y: 0.0, w: 2.0, h: 4.0 };
+            let buf = render(half, 8.0);
+            assert!(lum(&buf, 8, 4) >= 140, "k=1 vertical line is inside the clip");
+            assert_eq!(lum(&buf, 16, 4), 128, "k=2 boundary lies outside the clip → not drawn");
+            assert_eq!(lum(&buf, 24, 4), 128, "k=3 boundary lies outside the clip → not drawn");
+            assert!(lum(&buf, 4, 8) >= 140, "horizontal line k=1 inside the clip");
+            assert!(lum(&buf, 14, 8) >= 140, "horizontal line k=1 reaches the clip edge (col 14)");
+            assert_eq!(lum(&buf, 18, 8), 128, "horizontal line stops at the clip edge (col 18 untouched)");
+            assert_eq!(lum(&buf, 4, 4), 128);
+
+            // 3) Below 800%: nothing is drawn, every pixel keeps the untouched image colour.
+            let buf = render(full, 7.99);
+            assert!(buf.chunks_exact(4).all(|px| px[0] == 128 && px[1] == 128 && px[2] == 128),
+                "no grid line may be drawn below 800%");
+
+            // 4) Empty clip rect (viewport off the image): nothing drawn.
+            let buf = render(RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, 8.0);
+            assert!(buf.chunks_exact(4).all(|px| px[0] == 128));
         }
     }
 }

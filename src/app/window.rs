@@ -54,22 +54,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW,
     GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
     PostMessageW,
-    PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS,
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDC_ARROW, MSG, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXFRAME, SM_CYFRAME, SWP_FRAMECHANGED,
+    IDC_ARROW, IDC_CROSS, MSG, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXFRAME, SM_CYFRAME, SWP_FRAMECHANGED,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SIZE_MAXIMIZED, SIZE_RESTORED, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_ACCEPTFILES, WS_EX_NOREDIRECTIONBITMAP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_ACCEPTFILES, WS_EX_NOREDIRECTIONBITMAP,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::app::config::{
     AppConfig, BgPlate, ThemeMode, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
 };
+use crate::app::eyedropper;
 use crate::app::folder_nav::{self, FolderNav};
 use crate::app::single_instance;
 use crate::decode::exif::{self, ImageExif};
@@ -111,12 +112,125 @@ const UPDATE_DELAY_TIMER_ID: usize = 1003;
 /// (e.g. the graphics stack is mid-restart). Fires every 800 ms until a renderer is back.
 const RENDER_RETRY_TIMER_ID: usize = 1004;
 const RENDER_RETRY_INTERVAL_MS: u32 = 800;
+/// P3-1: one-shot timer armed when a file decode starts on a worker thread. When it fires
+/// and the decode is STILL running, the "正在解码…" shimmer pill is shown; a decode that
+/// finishes earlier kills the timer, so small pictures never flash a loading state.
+const LOAD_HINT_TIMER_ID: usize = 1005;
+/// P3-1: how long a decode must still be running before the loading pill appears.
+const LOAD_HINT_DELAY_MS: u64 = 120;
 const MAX_CACHE_ITEMS: usize = 5;
 const MAX_CACHE_BYTES: usize = 160 * 1024 * 1024;
 /// P2-1: filmstrip thumbnail LRU capacity (keyed by file path).
 const MAX_THUMB_CACHE: usize = 120;
 /// P2-1: upper bound on the thumbnails a single `filmstrip_thumbs` request may decode.
 const MAX_THUMB_BATCH: usize = 24;
+
+/// P3-1: monotonically increasing load sequence shared by the UI thread (issuer) and the
+/// decode worker threads (stampers).
+///
+/// Every asynchronous open — `request_open_path`'s worker decode, the startup decode — is
+/// stamped with the sequence number it was issued under. A result is applied only when its
+/// stamp still equals the latest number issued; `bump()` invalidates every in-flight decode
+/// at once (clipboard paste, welcome screen). So clicking through pictures faster than they
+/// decode can never let a slow earlier decode overwrite the picture the user switched to,
+/// and a stale failure can never clear a newer image.
+#[derive(Clone, Default)]
+struct LoadSeq {
+    next: Arc<AtomicU64>,
+}
+
+impl LoadSeq {
+    /// Starts a new load: advances the sequence and returns its number (1-based).
+    fn issue(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// The latest issued sequence number.
+    fn current(&self) -> u64 {
+        self.next.load(Ordering::SeqCst)
+    }
+
+    /// True when a result stamped `seq` is still the load the UI is waiting for.
+    fn is_current(&self, seq: u64) -> bool {
+        seq == self.current()
+    }
+
+    /// Invalidates every in-flight load without starting a new one.
+    fn bump(&self) {
+        self.next.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// P3-1: what the loading-hint timer should do when it fires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HintTick {
+    /// Nothing to show (no pending load, or the pill is already up).
+    Idle,
+    /// The decode is still pending and the 120 ms delay has elapsed → show the pill.
+    Show,
+    /// Timer woke a little early: re-arm for this many milliseconds.
+    ReArm(u32),
+}
+
+/// P3-1: state machine behind the "正在解码…" shimmer pill.
+///
+/// `begin(seq, now)` records a new pending decode; the host arms a one-shot timer for
+/// `LOAD_HINT_DELAY_MS`. `on_timer(now)` shows the pill only if that same load is still
+/// pending and the full delay really elapsed (re-arming otherwise). `finish(seq)` / `cancel()`
+/// clear the pending load and report whether the pill was visible (so the caller can hide
+/// it right away). A stale `finish` for an older sequence is ignored — a superseded decode
+/// finishing late never hides the pill of the load the user is actually waiting for.
+#[derive(Default)]
+struct LoadingHint {
+    pending_seq: Option<u64>,
+    pending_since_ms: u64,
+    visible: bool,
+}
+
+impl LoadingHint {
+    fn begin(&mut self, seq: u64, now_ms: u64) {
+        self.pending_seq = Some(seq);
+        self.pending_since_ms = now_ms;
+        self.visible = false;
+    }
+
+    fn on_timer(&mut self, now_ms: u64) -> HintTick {
+        if self.pending_seq.is_none() || self.visible {
+            return HintTick::Idle;
+        }
+        let elapsed = now_ms.saturating_sub(self.pending_since_ms);
+        if elapsed >= LOAD_HINT_DELAY_MS {
+            self.visible = true;
+            HintTick::Show
+        } else {
+            HintTick::ReArm((LOAD_HINT_DELAY_MS - elapsed).max(1) as u32)
+        }
+    }
+
+    /// The load `seq` finished (Ok or Err). Returns true when this hid a visible pill.
+    fn finish(&mut self, seq: u64) -> bool {
+        if self.pending_seq != Some(seq) {
+            return false;
+        }
+        let was_visible = self.visible;
+        self.pending_seq = None;
+        self.visible = false;
+        was_visible
+    }
+
+    /// Abandons whatever was pending (clipboard paste / welcome screen). Returns true when
+    /// a visible pill was hidden.
+    fn cancel(&mut self) -> bool {
+        let was_visible = self.visible;
+        self.pending_seq = None;
+        self.visible = false;
+        was_visible
+    }
+
+    fn is_visible(&self) -> bool {
+        self.visible
+    }
+}
 
 struct DecodeResultMsg {
     gen_id: u64,
@@ -303,7 +417,15 @@ struct AppState {
     folder_nav: FolderNav,
     preload_cache: HashMap<PathBuf, DecodedAsset>,
     preload_order: Vec<PathBuf>,
-    decode_gen: Arc<AtomicU64>,
+    /// P3-1: monotonic decode sequence (was `decode_gen`) — drops stale decode results so
+    /// a slow earlier load can never overwrite the picture the user switched to.
+    load_seq: LoadSeq,
+    /// P3-1: "正在解码…" shimmer pill state machine (>120 ms decodes only).
+    load_hint: LoadingHint,
+    /// P3-1: true while the View-mode canvas colour eyedropper is armed (K / context menu).
+    eyedropper: bool,
+    /// P3-1: whether the floating eyedropper HUD is currently on screen (dedupes hide scripts).
+    eyedropper_hud_visible: bool,
     decode_tx: Sender<DecodeResultMsg>,
     decode_rx: Receiver<DecodeResultMsg>,
     preload_tx: Sender<PreloadResultMsg>,
@@ -485,6 +607,7 @@ impl AppState {
             }
         };
         renderer.bg_plate = self.config.bg_plate;
+        renderer.pixel_grid = self.config.pixel_grid;
         let dpi_scale = self.webview.borrow().dpi_scale();
         let _ = renderer.set_glass_dpi_scale(dpi_scale);
         let _ = renderer.set_glass_rects(&self.glass_rects_phys);
@@ -808,7 +931,14 @@ impl AppState {
         self.codec_missing = None;
         // P2-3: a new picture supersedes any pending static-rasterization dialog.
         self.pending_static_save = None;
-        let gen_id = self.decode_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        // P3-1: opening another picture leaves the colour eyedropper.
+        self.exit_eyedropper(None);
+        // P3-1: a new load sequence supersedes every decode still in flight. Whatever the
+        // previous request was waiting for is abandoned here too: a pill it had on screen
+        // comes down now, whether the new request turns out to be a cache hit or a fresh
+        // worker-thread decode that arms its own 120 ms hint below.
+        let gen_id = self.load_seq.issue();
+        self.cancel_load_hint();
 
         if let Some(cached) = self.preload_cache.get(&path).cloned() {
             let mut fast = cached;
@@ -825,6 +955,11 @@ impl AppState {
             }
             return;
         }
+
+        // P3-1: only a real worker-thread decode can take long enough to need the
+        // "正在解码…" pill; the 120 ms timer is armed here and disarmed the moment the
+        // result lands (a fast decode never shows it).
+        self.begin_load_hint(gen_id);
 
         let tx = self.decode_tx.clone();
         let hwnd_raw = self.hwnd.0 as isize;
@@ -849,6 +984,236 @@ impl AppState {
 
         if scan_folder {
             self.spawn_folder_scan(path);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // P3-1: "正在解码…" shimmer pill — only for decodes still running after 120 ms
+    // -----------------------------------------------------------------------------------
+
+    /// Monotonic milliseconds since startup (the clock `LoadingHint` works in).
+    fn now_ms(&self) -> u64 {
+        self.startup_instant.elapsed().as_millis() as u64
+    }
+
+    fn loading_pill_script(show: bool) -> &'static str {
+        if show {
+            "if(window.__glassview_loading)window.__glassview_loading(true);"
+        } else {
+            "if(window.__glassview_loading)window.__glassview_loading(false);"
+        }
+    }
+
+    /// Arms the 120 ms one-shot timer for a decode that just started on a worker thread.
+    fn begin_load_hint(&mut self, seq: u64) {
+        self.load_hint.begin(seq, self.now_ms());
+        unsafe {
+            let _ = SetTimer(self.hwnd, LOAD_HINT_TIMER_ID, LOAD_HINT_DELAY_MS as u32, None);
+        }
+    }
+
+    /// `WM_TIMER(LOAD_HINT_TIMER_ID)`: show the pill if (and only if) that decode is still
+    /// pending and the full delay has elapsed; otherwise re-arm for the remainder.
+    fn on_load_hint_timer(&mut self) {
+        let tick = self.load_hint.on_timer(self.now_ms());
+        unsafe {
+            let _ = KillTimer(self.hwnd, LOAD_HINT_TIMER_ID);
+        }
+        match tick {
+            HintTick::Idle => {}
+            HintTick::Show => {
+                debug_assert!(self.load_hint.is_visible());
+                let script = Self::loading_pill_script(true);
+                self.webview.borrow_mut().exec_script(script);
+            }
+            HintTick::ReArm(ms) => unsafe {
+                let _ = SetTimer(self.hwnd, LOAD_HINT_TIMER_ID, ms, None);
+            },
+        }
+    }
+
+    /// The decode `seq` finished (Ok or Err): disarms the timer and hides the pill right
+    /// away when it was on screen. A stale sequence is ignored.
+    fn finish_load_hint(&mut self, seq: u64) {
+        let was_visible = self.load_hint.finish(seq);
+        unsafe {
+            let _ = KillTimer(self.hwnd, LOAD_HINT_TIMER_ID);
+        }
+        if was_visible {
+            let script = Self::loading_pill_script(false);
+            self.webview.borrow_mut().exec_script(script);
+        }
+    }
+
+    /// Abandons a pending decode hint (clipboard paste / welcome screen): the pill, if it
+    /// was visible, disappears immediately.
+    fn cancel_load_hint(&mut self) {
+        let was_visible = self.load_hint.cancel();
+        unsafe {
+            let _ = KillTimer(self.hwnd, LOAD_HINT_TIMER_ID);
+        }
+        if was_visible {
+            let script = Self::loading_pill_script(false);
+            self.webview.borrow_mut().exec_script(script);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // P3-1: canvas colour eyedropper (View mode, K / context menu)
+    // -----------------------------------------------------------------------------------
+
+    /// P3-1: arms the eyedropper. Only meaningful in View mode with a picture on the canvas
+    /// (the picker samples the original frame under the cursor).
+    fn enter_eyedropper(&mut self) {
+        if !can_enter_eyedropper(self.mode, self.current_asset.is_some()) || self.eyedropper {
+            return;
+        }
+        // Any canvas context menu gives way to the picker.
+        self.context_menu_open = false;
+        self.eyedropper = true;
+        self.eyedropper_hud_visible = false;
+        self.webview.borrow_mut().exec_script(
+            "if(window.__glassview_close_context_menu)window.__glassview_close_context_menu();\
+             if(window.__glassview_eyedropper)window.__glassview_eyedropper({active:true,visible:false});",
+        );
+        unsafe {
+            let cur = LoadCursorW(None, IDC_CROSS).unwrap_or_default();
+            SetCursor(cur);
+        }
+        self.push_ui_state(Some("取色吸管：点击图片像素复制 #RRGGBB，Esc 退出"));
+    }
+
+    /// P3-1: leaves the eyedropper (Esc / right-click / copy / mode or image change). The
+    /// optional toast is announced through the normal state push.
+    fn exit_eyedropper(&mut self, toast: Option<&str>) {
+        if !self.eyedropper {
+            return;
+        }
+        self.eyedropper = false;
+        self.eyedropper_hud_visible = false;
+        self.webview.borrow_mut().exec_script(
+            "if(window.__glassview_eyedropper)window.__glassview_eyedropper({active:false,visible:false});",
+        );
+        unsafe {
+            let cur = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+            SetCursor(cur);
+        }
+        if let Some(t) = toast {
+            self.push_ui_state(Some(t));
+        }
+    }
+
+    fn toggle_eyedropper(&mut self) {
+        if self.eyedropper {
+            self.exit_eyedropper(Some("已退出取色吸管"));
+        } else {
+            self.enter_eyedropper();
+        }
+    }
+
+    /// P3-1: the sampled pixel under client pixel `(sx, sy)`: its `#RRGGBB` text and the
+    /// JSON payload for the floating HUD — original pixel coordinates, un-premultiplied
+    /// straight `#RRGGBB` / RGBA, the 7×7 magnifier patch, and the cursor position in CSS
+    /// px. `None` when the cursor is not over a pixel of the picture.
+    fn eyedropper_sample(&self, sx: i32, sy: i32) -> Option<(String, String)> {
+        let frame = self.current_frame()?;
+        let renderer = self.renderer.as_ref()?;
+        let pt = renderer.screen_to_image(sx as f32, sy as f32, &self.view, &self.doc, self.mode);
+        let (ix, iy, c) = eyedropper::sample_frame(frame, pt.x, pt.y)?;
+        let patch = eyedropper::magnifier_patch(frame, ix, iy);
+        let mut patch_json = String::with_capacity(patch.len() * 16 + 2);
+        patch_json.push('[');
+        for (i, cell) in patch.iter().enumerate() {
+            if i > 0 {
+                patch_json.push(',');
+            }
+            match cell {
+                Some([r, g, b, a]) => patch_json.push_str(&format!("[{r},{g},{b},{a}]")),
+                None => patch_json.push_str("null"),
+            }
+        }
+        patch_json.push(']');
+        let dpi = self.webview.borrow().dpi_scale();
+        let cx = sx as f32 / dpi;
+        let cy = sy as f32 / dpi;
+        let hex = c.hex();
+        let payload = format!(
+            "{{active:true,visible:true,cx:{cx:.1},cy:{cy:.1},x:{ix},y:{iy},hex:\"{hex}\",rgba_text:\"{}\",rgba:[{},{},{},{}],patch:{patch_json}}}",
+            c.rgba_text(),
+            c.r,
+            c.g,
+            c.b,
+            c.a
+        );
+        Some((hex, payload))
+    }
+
+    fn eyedropper_script(&self, payload: &str) {
+        let script = format!("if(window.__glassview_eyedropper)window.__glassview_eyedropper({payload});");
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    /// P3-1: a mouse move over the canvas while the eyedropper is armed — recompute the
+    /// sample and push it to the HUD. Moving onto the UI chrome (or off the picture) hides
+    /// the HUD instead of leaving a stale tag floating.
+    fn update_eyedropper_at(&mut self, sx: i32, sy: i32) {
+        if !self.eyedropper {
+            return;
+        }
+        if self.webview.borrow().is_point_in_ui(sx, sy) {
+            self.hide_eyedropper_hud();
+            return;
+        }
+        match self.eyedropper_sample(sx, sy) {
+            Some((_hex, payload)) => {
+                self.eyedropper_hud_visible = true;
+                self.eyedropper_script(&payload);
+            }
+            None => self.hide_eyedropper_hud(),
+        }
+    }
+
+    fn hide_eyedropper_hud(&mut self) {
+        if self.eyedropper_hud_visible {
+            self.eyedropper_hud_visible = false;
+            self.eyedropper_script("{active:true,visible:false}");
+        }
+    }
+
+    /// P3-1: left click while the eyedropper is armed — copy the sampled `#RRGGBB` as plain
+    /// text, announce it with a toast and leave the picker. A click off the picture only
+    /// reminds the user to click a pixel.
+    fn eyedropper_click(&mut self, sx: i32, sy: i32) {
+        if !self.eyedropper {
+            return;
+        }
+        let hex = match self.eyedropper_sample(sx, sy) {
+            Some((hex, _payload)) => hex,
+            None => {
+                self.push_ui_state(Some("请点击图片像素取色"));
+                return;
+            }
+        };
+        match clipboard::copy_text_to_clipboard(self.hwnd, &hex) {
+            Ok(()) => self.exit_eyedropper(Some(&format!("已复制 {hex}"))),
+            Err(err) => self.exit_eyedropper(Some(&format!("复制失败: {err}"))),
+        }
+    }
+
+    /// P3-1: pixel grid toggle (G key / context menu / settings switch).
+    fn set_pixel_grid(&mut self, on: bool, announce: bool) {
+        self.config.pixel_grid = on;
+        self.config.save();
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.pixel_grid = on;
+        }
+        self.render_now();
+        if announce {
+            self.push_ui_state(Some(if on {
+                "已开启高倍像素网格（≥800%）"
+            } else {
+                "已关闭高倍像素网格"
+            }));
         }
     }
 
@@ -1181,7 +1546,10 @@ impl AppState {
         self.stop_anim_timer();
         // Invalidate any decode still in flight so it cannot reopen a picture behind the
         // welcome card.
-        self.decode_gen.fetch_add(1, Ordering::SeqCst);
+        self.load_seq.bump();
+        // P3-1: nothing is decoding any more, and the picker has no picture to sample.
+        self.cancel_load_hint();
+        self.exit_eyedropper(None);
         self.current_asset = None;
         self.current_path = None;
         self.current_frame_idx = 0;
@@ -1268,7 +1636,7 @@ impl AppState {
         if (0.75..=1.25).contains(&ratio) {
             return;
         }
-        let gen_id = self.decode_gen.load(Ordering::SeqCst);
+        let gen_id = self.load_seq.current();
         let tx = self.svg_tx.clone();
         let hwnd_raw = self.hwnd.0 as isize;
         std::thread::spawn(move || {
@@ -1291,14 +1659,21 @@ impl AppState {
     }
 
     fn apply_decoded(&mut self, msg: DecodeResultMsg) {
-        if msg.gen_id != self.decode_gen.load(Ordering::SeqCst) {
+        // P3-1: a result whose load sequence is no longer the latest issued one belongs to
+        // a picture the user already navigated away from — drop it (it also must not hide
+        // the loading pill of the newer load).
+        if !self.load_seq.is_current(msg.gen_id) {
             return;
         }
+        // The load this sequence was waiting for finished (Ok or Err): hide the pill now.
+        self.finish_load_hint(msg.gen_id);
         self.stop_anim_timer();
 
         match msg.result {
             Ok(asset) => {
                 self.codec_missing = None;
+                // P3-1: a freshly opened picture starts with the picker disarmed.
+                self.exit_eyedropper(None);
                 let is_first_image = self.current_asset.is_none();
                 if is_first_image {
                     self.fit_window_to_image(asset.width, asset.height);
@@ -1369,7 +1744,10 @@ impl AppState {
         self.pending_static_save = None;
         // Invalidate any in-flight file decode so a slow background decode can't overwrite
         // the freshly pasted picture when it lands.
-        self.decode_gen.fetch_add(1, Ordering::SeqCst);
+        self.load_seq.bump();
+        // P3-1: the pasted picture is here — no decode is pending, and the picker leaves.
+        self.cancel_load_hint();
+        self.exit_eyedropper(None);
         let keep_annotate = self.mode == EditorMode::Annotate && self.current_asset.is_some();
         if self.current_asset.is_none() {
             self.fit_window_to_image(asset.width, asset.height);
@@ -1563,7 +1941,7 @@ impl AppState {
         let folder_index = self.folder_index_1based();
         let file_size = self.current_file_size();
         let script = format!(
-            "if(window.__glassview_update){{window.__glassview_update({{has_image:{},file_name:\"{}\",format_label:\"{}\",width:{},height:{},decode_ms:{},zoom:{:.4},folder_count:{},folder_index:{},file_size:{},is_clipboard:{},maximized:{},is_maximized:{},light_theme:{},theme_mode:\"{}\",bg_plate:\"{}\",window_opacity:{:.3},pill_opacity:{:.3},blur_radius:{},auto_hide_chrome:{},single_instance:{},auto_check_updates:{},app_version:\"{}\",update_url:\"{}\",pinned:{},is_animated:{},anim_playing:{},mode:\"{}\",tool:\"{}\",color_rgb:{},stroke_width:{:.1},box_shape:\"{}\",mosaic_mode:\"{}\",stroke_variant:\"{}\",text_bg_rgb:{},font_size:{:.1},callout_radius:{:.1},selected_kind:\"{}\",crop_aspect:\"{}\",dirty:{},can_undo:{},can_redo:{},has_selection:{},codec_missing_msg:{},codec_missing_uri:{},filmstrip_visible:{},folder_token:\"{}\",recycle_confirm:{},jpeg_quality:{},static_save_confirm:{},static_save_kind:\"{}\",static_save_frames:{},static_save_overwrites:{},toast:{}}});}}",
+            "if(window.__glassview_update){{window.__glassview_update({{has_image:{},file_name:\"{}\",format_label:\"{}\",width:{},height:{},decode_ms:{},zoom:{:.4},folder_count:{},folder_index:{},file_size:{},is_clipboard:{},maximized:{},is_maximized:{},light_theme:{},theme_mode:\"{}\",bg_plate:\"{}\",window_opacity:{:.3},pill_opacity:{:.3},blur_radius:{},auto_hide_chrome:{},single_instance:{},auto_check_updates:{},app_version:\"{}\",update_url:\"{}\",pinned:{},is_animated:{},anim_playing:{},mode:\"{}\",tool:\"{}\",color_rgb:{},stroke_width:{:.1},box_shape:\"{}\",mosaic_mode:\"{}\",stroke_variant:\"{}\",text_bg_rgb:{},font_size:{:.1},callout_radius:{:.1},selected_kind:\"{}\",crop_aspect:\"{}\",dirty:{},can_undo:{},can_redo:{},has_selection:{},codec_missing_msg:{},codec_missing_uri:{},filmstrip_visible:{},folder_token:\"{}\",recycle_confirm:{},jpeg_quality:{},static_save_confirm:{},static_save_kind:\"{}\",static_save_frames:{},static_save_overwrites:{},pixel_grid:{},eyedropper:{},toast:{}}});}}",
             has_image,
             escape_js_string(file_name),
             escape_js_string(fmt_label),
@@ -1620,6 +1998,8 @@ impl AppState {
                 .as_deref()
                 .map(export::is_direct_writable_format)
                 .unwrap_or(false),
+            self.config.pixel_grid,
+            self.eyedropper,
             toast_js
         );
         self.webview.borrow_mut().exec_script(&script);
@@ -1644,6 +2024,8 @@ impl AppState {
             renderer.light_theme = light;
             renderer.bg_plate = self.config.bg_plate;
             renderer.window_opacity = self.config.window_opacity;
+            // P3-1: "恢复默认" also brings the pixel grid back to its default (on).
+            renderer.pixel_grid = self.config.pixel_grid;
             // "恢复默认" resets blur_radius back to 22: push it into the compositor blur too,
             // otherwise the sigma would stay at whatever the slider last set.
             let _ = renderer.set_glass_blur_px(self.config.blur_radius as f32);
@@ -1720,6 +2102,11 @@ impl AppState {
     fn enter_mode(&mut self, next: EditorMode) {
         if self.current_asset.is_none() {
             return;
+        }
+        // P3-1: the colour eyedropper is a View-mode tool only — entering Annotate / Crop
+        // disarms it (and takes its HUD down in the same state push).
+        if next != EditorMode::View {
+            self.exit_eyedropper(None);
         }
         self.mode = next;
         self.draft_item = None;
@@ -2482,6 +2869,10 @@ impl AppState {
             UiAction::StaticSaveChoice(choice) => self.resolve_static_save(&choice),
             // Handled at the top of this function (pure state mirror).
             UiAction::PopoverState(_) => {}
+            // P3-1: high-zoom pixel grid toggle (G / context menu / settings switch) and the
+            // View-mode canvas colour eyedropper (K / context menu).
+            UiAction::SetPixelGrid(on) => self.set_pixel_grid(on, true),
+            UiAction::ToggleEyedropper => self.toggle_eyedropper(),
             UiAction::RevealInExplorer => {
                 let Some(path) = self.current_path.clone() else {
                     return;
@@ -2956,12 +3347,13 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
     let (external_tx, external_rx) = mpsc::channel::<Option<PathBuf>>();
     let (update_tx, update_rx) = mpsc::channel::<UpdateEvent>();
     let (thumb_tx, thumb_rx) = mpsc::channel::<ThumbResultMsg>();
-    let decode_gen = Arc::new(AtomicU64::new(0));
+    // P3-1: the startup decode is stamped with the first load sequence number.
+    let load_seq = LoadSeq::default();
 
     let pending_initial = initial_path.filter(|p| p.exists());
     let mut initial_decode_handle = None;
     if let Some(path) = pending_initial.clone() {
-        let gen_id = decode_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let gen_id = load_seq.issue();
         let tx = decode_tx.clone();
         initial_decode_handle = Some(std::thread::spawn(move || {
             let result = decode::decode_image(&path);
@@ -3039,6 +3431,9 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
 
     let mut renderer = Renderer::new(hwnd, light_theme, config.window_opacity, config.blur_radius as f32)?;
     renderer.bg_plate = config.bg_plate;
+    // P3-1: the persisted pixel-grid toggle must be live from the very first frame (a
+    // restart with pixel_grid=false must not draw the grid until something re-applies it).
+    renderer.pixel_grid = config.pixel_grid;
     let dpi_scale = unsafe { GetDpiForWindow(hwnd).max(96) as f32 / 96.0 };
     let webview = WebViewHost::new(dpi_scale);
 
@@ -3064,7 +3459,10 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         folder_nav: FolderNav::empty(),
         preload_cache: HashMap::new(),
         preload_order: Vec::new(),
-        decode_gen,
+        load_seq,
+        load_hint: LoadingHint::default(),
+        eyedropper: false,
+        eyedropper_hud_visible: false,
         decode_tx,
         decode_rx,
         preload_tx,
@@ -3500,12 +3898,15 @@ fn can_recycle_current(
 
 /// P2-5: what a native `Esc` key press means given what is currently on screen. The modal
 /// dialogs (Recycle Bin confirmation, static-rasterization risk) are handled before this
-/// and own Esc outright. Layering mirrors the WebView keydown bridge: the canvas context
-/// menu first, then any other dismissible popover (EXIF info / settings / update card /
-/// custom color picker), and only when nothing is open does Esc reach the mode shortcuts
-/// (cancel crop / leave annotate) or close the window. Pure, so the layering is unit tested.
+/// and own Esc outright. Layering mirrors the WebView keydown bridge: the View-mode colour
+/// eyedropper first (P3-1), then the canvas context menu, then any other dismissible
+/// popover (EXIF info / settings / update card / custom color picker), and only when
+/// nothing is open does Esc reach the mode shortcuts (cancel crop / leave annotate) or
+/// close the window. Pure, so the layering is unit tested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EscapeTarget {
+    /// P3-1: disarm the canvas colour eyedropper (its HUD closes; the window stays open).
+    ExitEyedropper,
     /// Close the canvas context menu (host-side flag + UI close script).
     CloseContextMenu,
     /// Ask the WebView to dismiss its top-most popover; the window stays open.
@@ -3514,14 +3915,23 @@ enum EscapeTarget {
     ModeShortcut,
 }
 
-fn escape_target(context_menu_open: bool, popover_open: bool) -> EscapeTarget {
-    if context_menu_open {
+fn escape_target(context_menu_open: bool, popover_open: bool, eyedropper_active: bool) -> EscapeTarget {
+    if eyedropper_active {
+        EscapeTarget::ExitEyedropper
+    } else if context_menu_open {
         EscapeTarget::CloseContextMenu
     } else if popover_open {
         EscapeTarget::DismissPopover
     } else {
         EscapeTarget::ModeShortcut
     }
+}
+
+/// P3-1: the canvas colour eyedropper samples the original pixels under the cursor, so it
+/// only makes sense in View mode with a picture on the canvas. Pure, so the guard is unit
+/// tested without a window.
+fn can_enter_eyedropper(mode: EditorMode, has_image: bool) -> bool {
+    mode == EditorMode::View && has_image
 }
 
 fn is_windows_light_theme() -> bool {
@@ -3706,7 +4116,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_APP_SVG_RERASTER_DONE => {
             while let Ok(msg) = state.svg_rx.try_recv() {
-                if msg.gen_id == state.decode_gen.load(Ordering::SeqCst) {
+                if state.load_seq.is_current(msg.gen_id) {
                     if let Some(asset) = &mut state.current_asset {
                         let scale_ratio = msg.scale / asset.svg_raster_scale.max(0.01);
                         asset.width = msg.frame.width;
@@ -3784,6 +4194,10 @@ unsafe extern "system" fn wnd_proc(
             } else if wparam.0 == UPDATE_DELAY_TIMER_ID {
                 let _ = KillTimer(hwnd, UPDATE_DELAY_TIMER_ID);
                 state.trigger_check_update(true);
+            } else if wparam.0 == LOAD_HINT_TIMER_ID {
+                // P3-1: the 120 ms loading-hint delay elapsed — show the pill only if the
+                // decode is still running (a finished one already killed this timer).
+                state.on_load_hint_timer();
             } else if wparam.0 == RENDER_RETRY_TIMER_ID {
                 // P1-2: the rebuild after a device loss failed (graphics stack still
                 // restarting) — try again; the timer is killed once a frame renders cleanly.
@@ -3866,6 +4280,12 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
 
+            // P3-1: while the colour eyedropper is armed every move over the canvas
+            // re-samples the pixel under the cursor and drives the floating HUD.
+            if state.eyedropper {
+                state.update_eyedropper_at(x, y);
+            }
+
             let keys = if (wparam.0 & 1) != 0 {
                 COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON
             } else {
@@ -3893,6 +4313,11 @@ unsafe extern "system" fn wnd_proc(
                     x,
                     y,
                 );
+            } else if state.eyedropper {
+                // P3-1: with the eyedropper armed a canvas left click only picks the colour
+                // (copies #RRGGBB, toasts and disarms) — it never starts a pan drag.
+                let _ = SetFocus(hwnd);
+                state.eyedropper_click(x, y);
             } else {
                 // P2-1: a canvas click hands keyboard focus back to the native window, so the
                 // single-key shortcuts (E / R / arrows / ...) keep working after a dock button
@@ -3989,6 +4414,11 @@ unsafe extern "system" fn wnd_proc(
                     x,
                     y,
                 );
+            } else if state.eyedropper {
+                // P3-1: a canvas right click leaves the eyedropper first — it never opens
+                // the context menu (or anything else) from under the picker.
+                let _ = SetFocus(hwnd);
+                state.exit_eyedropper(Some("已退出取色吸管"));
             } else if state.mode == EditorMode::View
                 && state.current_asset.is_some()
                 && !state.ime_active
@@ -4076,12 +4506,17 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
             if vk == VK_ESCAPE.0 {
-                // P2-1 + P2-5: Esc is layered. An open canvas context menu is closed first;
-                // then any other dismissible popover (EXIF info, settings, update card,
-                // custom color picker) — the UI closes its top-most surface through
+                // P2-1 + P2-5 + P3-1: Esc is layered. The View-mode colour eyedropper is
+                // disarmed first, then an open canvas context menu is closed, then any other
+                // dismissible popover (EXIF info, settings, update card, custom color
+                // picker) — the UI closes its top-most surface through
                 // `__glassview_escape_popover` and the window stays open. Only when nothing
                 // is open does Esc fall through to the mode shortcut (View mode closes).
-                match escape_target(state.context_menu_open, state.popover_open) {
+                match escape_target(state.context_menu_open, state.popover_open, state.eyedropper) {
+                    EscapeTarget::ExitEyedropper => {
+                        state.exit_eyedropper(Some("已退出取色吸管"));
+                        return LRESULT(0);
+                    }
                     EscapeTarget::CloseContextMenu => {
                         state.context_menu_open = false;
                         state.webview.borrow_mut().exec_script(
@@ -4154,6 +4589,13 @@ unsafe extern "system" fn wnd_proc(
                 // P2-1: `T` toggles the bottom thumbnail filmstrip (Annotate mode keeps `T`
                 // for the text tool below).
                 state.handle_ui_action(UiAction::ToggleFilmstrip);
+            } else if !ctrl && vk == b'K' as u16 && state.mode == EditorMode::View {
+                // P3-1: `K` arms / disarms the canvas colour eyedropper (View mode only).
+                state.handle_ui_action(UiAction::ToggleEyedropper);
+            } else if !ctrl && vk == b'G' as u16 && state.mode == EditorMode::View {
+                // P3-1: `G` toggles the high-zoom pixel grid (visible at ≥800%).
+                let on = !state.config.pixel_grid;
+                state.handle_ui_action(UiAction::SetPixelGrid(on));
             } else if !ctrl && vk == b'C' as u16 {
                 state.handle_ui_action(UiAction::SetMode(EditorMode::Crop));
             } else if !ctrl && state.mode == EditorMode::Annotate {
@@ -4171,6 +4613,22 @@ unsafe extern "system" fn wnd_proc(
                 state.handle_ui_action(UiAction::RotateCw);
             }
             LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            // P3-1: with the eyedropper armed the canvas shows a crosshair cursor; over the
+            // UI chrome (hit regions) the normal arrow / WebView cursor is left alone.
+            if state.eyedropper {
+                let mut pt = POINT::default();
+                if GetCursorPos(&mut pt).is_ok() {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                    if !state.webview.borrow().is_point_in_ui(pt.x, pt.y) {
+                        let cur = LoadCursorW(None, IDC_CROSS).unwrap_or_default();
+                        SetCursor(cur);
+                        return LRESULT(1);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_NCHITTEST => {
             // A maximized window's rect overhangs the monitor by the invisible resize border;
@@ -4449,21 +4907,157 @@ mod tests {
     fn esc_closes_popovers_before_the_window_shortcut() {
         use EscapeTarget::*;
         // Nothing open → the mode shortcut (View closes the window, as before).
-        assert_eq!(escape_target(false, false), ModeShortcut);
+        assert_eq!(escape_target(false, false, false), ModeShortcut);
         // EXIF info / settings / update card / color picker open → dismiss the popover only.
-        assert_eq!(escape_target(false, true), DismissPopover);
+        assert_eq!(escape_target(false, true, false), DismissPopover);
         // Canvas context menu open → close the menu (it also reports popover_open, and the
         // context-menu branch still wins).
-        assert_eq!(escape_target(true, true), CloseContextMenu);
-        assert_eq!(escape_target(true, false), CloseContextMenu);
-        // Exhaustive: the only way to reach the mode shortcut is both flags false, i.e. a
-        // popover can never fall through to Close.
+        assert_eq!(escape_target(true, true, false), CloseContextMenu);
+        assert_eq!(escape_target(true, false, false), CloseContextMenu);
+        // P3-1: the colour eyedropper is the first layer — Esc disarms it before the context
+        // menu, any popover, or the window-close shortcut, whatever else is flagged.
+        assert_eq!(escape_target(false, false, true), ExitEyedropper);
+        assert_eq!(escape_target(false, true, true), ExitEyedropper);
+        assert_eq!(escape_target(true, false, true), ExitEyedropper);
+        assert_eq!(escape_target(true, true, true), ExitEyedropper);
+        // Exhaustive: the only way to reach the mode shortcut is every flag false, i.e. the
+        // eyedropper / a menu / a popover can never fall through to Close.
         for menu in [false, true] {
             for pop in [false, true] {
-                if menu || pop {
-                    assert_ne!(escape_target(menu, pop), ModeShortcut);
+                for dropper in [false, true] {
+                    if menu || pop || dropper {
+                        assert_ne!(escape_target(menu, pop, dropper), ModeShortcut);
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn eyedropper_only_arms_in_view_mode_with_a_picture() {
+        assert!(can_enter_eyedropper(EditorMode::View, true));
+        // Annotate / Crop: the eyedropper is a View-mode tool only.
+        assert!(!can_enter_eyedropper(EditorMode::Annotate, true));
+        assert!(!can_enter_eyedropper(EditorMode::Crop, true));
+        // Welcome screen: nothing to sample.
+        assert!(!can_enter_eyedropper(EditorMode::View, false));
+        assert!(!can_enter_eyedropper(EditorMode::Annotate, false));
+    }
+
+    /// P3-1: the monotonic load sequence. Every open gets a fresh, strictly increasing
+    /// number; a result is only current while its number is still the latest issued, so a
+    /// slow earlier decode that lands after the user switched pictures is dropped (and a
+    /// `bump()` — clipboard paste / welcome — invalidates everything in flight).
+    #[test]
+    fn load_seq_drops_stale_decode_results() {
+        let seq = LoadSeq::default();
+        assert_eq!(seq.current(), 0);
+        let a = seq.issue();
+        let b = seq.issue();
+        let c = seq.issue();
+        assert_eq!((a, b, c), (1, 2, 3));
+        assert_eq!(seq.current(), 3);
+        // Results for the superseded loads (slow decodes finishing out of order) are stale.
+        assert!(!seq.is_current(a));
+        assert!(!seq.is_current(b));
+        assert!(seq.is_current(c));
+        // Only the newest result may be applied: simulate the completions arriving in the
+        // worst order (c, then the old a and b) — exactly one survives.
+        let mut applied = Vec::new();
+        for (stamp, name) in [(c, "c"), (a, "a"), (b, "b")] {
+            if seq.is_current(stamp) {
+                applied.push(name);
+            }
+        }
+        assert_eq!(applied, vec!["c"]);
+        // A stale failure cannot clear the newer image either: it is filtered before the
+        // result is even looked at (same `is_current` gate for Ok and Err).
+        assert!(!seq.is_current(2));
+        // bump() (clipboard paste / welcome) invalidates every in-flight decode…
+        seq.bump();
+        assert!(!seq.is_current(c));
+        // …and the next open continues from a strictly larger number.
+        let d = seq.issue();
+        assert!(d > c);
+        assert!(seq.is_current(d));
+        // Clones share the same sequence (worker threads stamp with the issuer's numbers).
+        let shared = seq.clone();
+        assert_eq!(shared.current(), d);
+        let e = shared.issue();
+        assert!(seq.is_current(e));
+        assert!(!seq.is_current(d));
+    }
+
+    /// P3-1: the loading pill only appears when a decode is STILL pending after the full
+    /// 120 ms delay — small pictures (finished earlier) never flash it — and it is hidden
+    /// the moment that same load finishes. A superseded load's late finish never hides the
+    /// pill of the newer load.
+    #[test]
+    fn loading_hint_waits_120ms_and_clears_on_finish() {
+        let mut hint = LoadingHint::default();
+        // Nothing pending: a stray timer tick does nothing.
+        assert_eq!(hint.on_timer(5_000), HintTick::Idle);
+        assert!(!hint.finish(1));
+        assert!(!hint.is_visible());
+
+        // A load starts at t = 1000 ms.
+        hint.begin(1, 1_000);
+        assert!(!hint.is_visible());
+        // A fast decode finishes at 1040 ms (before the timer): finish reports no pill,
+        // and the timer firing afterwards stays idle (never flashes for a small image).
+        assert!(!hint.finish(1));
+        assert_eq!(hint.on_timer(1_200), HintTick::Idle);
+        assert!(!hint.is_visible());
+
+        // A slow decode: timer fires exactly at +120 ms → show.
+        hint.begin(2, 2_000);
+        assert_eq!(hint.on_timer(2_119), HintTick::ReArm(1));
+        assert!(!hint.is_visible(), "must not show before 120 ms");
+        assert_eq!(hint.on_timer(2_120), HintTick::Show);
+        assert!(hint.is_visible());
+        // Further timer ticks while visible are idle (shown once).
+        assert_eq!(hint.on_timer(2_500), HintTick::Idle);
+        // The decode finishes → finish reports the pill was visible so the host hides it.
+        assert!(hint.finish(2));
+        assert!(!hint.is_visible());
+        assert!(!hint.finish(2), "second finish for the same load is a no-op");
+        assert_eq!(hint.on_timer(2_600), HintTick::Idle);
+
+        // Early wake-up (timer coalescing): re-arms for the remainder instead of showing early.
+        hint.begin(3, 3_000);
+        assert_eq!(hint.on_timer(3_095), HintTick::ReArm(25));
+        assert!(!hint.is_visible());
+
+        // Superseded load: load 4 starts at 4000, load 5 replaces it at 4010.
+        hint.begin(4, 4_000);
+        hint.begin(5, 4_010);
+        // The old load 4 finishing late is ignored: pill state of load 5 is untouched…
+        assert!(!hint.finish(4));
+        // …and the timer only measures load 5's own delay.
+        assert_eq!(hint.on_timer(4_129), HintTick::ReArm(1));
+        assert_eq!(hint.on_timer(4_130), HintTick::Show);
+        assert!(hint.is_visible());
+        // cancel() (clipboard paste / welcome) hides a visible pill and clears the state.
+        assert!(hint.cancel());
+        assert!(!hint.is_visible());
+        assert!(!hint.cancel());
+        assert_eq!(hint.on_timer(4_500), HintTick::Idle);
+
+        // A new open request cancels the previous hint BEFORE it knows whether it is a
+        // cache hit or a worker decode (request_open_path calls cancel_load_hint() right
+        // after issuing the new sequence): a visible pill comes down at once, and a cached
+        // hit's finish(seq) afterwards is a harmless no-op.
+        hint.begin(6, 6_000);
+        assert_eq!(hint.on_timer(6_120), HintTick::Show);
+        assert!(hint.is_visible());
+        assert!(hint.cancel(), "the new request hides the previous load's visible pill");
+        assert!(!hint.finish(7), "a cached hit's finish has no pending hint to hide");
+        assert_eq!(hint.on_timer(6_200), HintTick::Idle, "the superseded timer can never re-show it");
+        // A fresh worker decode then arms its own hint with its own delay.
+        hint.begin(8, 6_300);
+        assert_eq!(hint.on_timer(6_419), HintTick::ReArm(1));
+        assert_eq!(hint.on_timer(6_420), HintTick::Show);
+        assert!(hint.finish(8));
+        assert!(!hint.is_visible());
     }
 }

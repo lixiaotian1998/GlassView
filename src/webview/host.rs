@@ -143,6 +143,11 @@ pub enum UiAction {
     /// `WM_KEYDOWN` Esc handler consults it so Esc closes the pop-over first and can never
     /// close the window from under an open popover.
     PopoverState(bool),
+    /// P3-1: high-zoom pixel grid toggle (≥800%) — `G` key, context menu item, settings
+    /// switch. Persisted in `AppConfig::pixel_grid`.
+    SetPixelGrid(bool),
+    /// P3-1: toggle the View-mode canvas colour eyedropper (`K` key / context menu item).
+    ToggleEyedropper,
 }
 
 pub struct WebViewHost {
@@ -723,6 +728,11 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
         "popover_state" => Some(UiAction::PopoverState(
             extract_json_bool(raw, "open").unwrap_or(false),
         )),
+        // P3-1: high-zoom pixel grid toggle + View-mode colour eyedropper.
+        "set_pixel_grid" => Some(UiAction::SetPixelGrid(
+            extract_json_bool(raw, "value").unwrap_or(true),
+        )),
+        "toggle_eyedropper" => Some(UiAction::ToggleEyedropper),
         _ => None,
     }
 }
@@ -1151,5 +1161,30 @@ mod tests {
             parse_ui_action(r#"{"type":"set_color","rgb":4294967295}"#),
             Some(UiAction::SetColor(0x00FFFFFF))
         ));
+    }
+
+    #[test]
+    fn p3_1_messages_parse() {
+        // P3-1: pixel grid switch (settings toggle / context menu / G key).
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_pixel_grid","value":false}"#),
+            Some(UiAction::SetPixelGrid(false))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_pixel_grid","value":true}"#),
+            Some(UiAction::SetPixelGrid(true))
+        ));
+        // Missing value defaults to on (the config default).
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_pixel_grid"}"#),
+            Some(UiAction::SetPixelGrid(true))
+        ));
+        // P3-1: eyedropper toggle (K key / context menu item).
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"toggle_eyedropper"}"#),
+            Some(UiAction::ToggleEyedropper)
+        ));
+        // Unknown types still never parse into an action.
+        assert!(parse_ui_action(r#"{"type":"set_pixel_grid_x"}"#).is_none());
     }
 }

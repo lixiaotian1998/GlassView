@@ -91,6 +91,9 @@ pub struct AppConfig {
     /// P2-3: JPEG export quality 60..=100 (default 92), fed to WIC's IPropertyBag2
     /// "ImageQuality". Ignored by the lossless formats (PNG / WebP).
     pub jpeg_quality: u32,
+    /// P3-1: high-zoom pixel grid (drawn at ≥800%, toggled with `G` / the context menu /
+    /// the settings switch). On by default — the grid only ever appears at ≥800%.
+    pub pixel_grid: bool,
 }
 
 impl Default for AppConfig {
@@ -107,6 +110,7 @@ impl Default for AppConfig {
             update_manifest_url: DEFAULT_MANIFEST_URL.to_string(),
             filmstrip_visible: false,
             jpeg_quality: JPEG_QUALITY_DEFAULT,
+            pixel_grid: true,
         }
     }
 }
@@ -160,7 +164,7 @@ impl AppConfig {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         format!(
-            "{{\n  \"window_opacity\": {:.3},\n  \"pill_opacity\": {:.3},\n  \"blur_radius\": {},\n  \"theme_mode\": \"{}\",\n  \"bg_plate\": \"{}\",\n  \"single_instance\": {},\n  \"auto_hide_chrome\": {},\n  \"auto_check_updates\": {},\n  \"update_manifest_url\": \"{}\",\n  \"filmstrip_visible\": {},\n  \"jpeg_quality\": {}\n}}\n",
+            "{{\n  \"window_opacity\": {:.3},\n  \"pill_opacity\": {:.3},\n  \"blur_radius\": {},\n  \"theme_mode\": \"{}\",\n  \"bg_plate\": \"{}\",\n  \"single_instance\": {},\n  \"auto_hide_chrome\": {},\n  \"auto_check_updates\": {},\n  \"update_manifest_url\": \"{}\",\n  \"filmstrip_visible\": {},\n  \"jpeg_quality\": {},\n  \"pixel_grid\": {}\n}}\n",
             self.window_opacity,
             self.pill_opacity,
             self.blur_radius,
@@ -171,7 +175,8 @@ impl AppConfig {
             self.auto_check_updates,
             escaped_url,
             self.filmstrip_visible,
-            self.jpeg_quality
+            self.jpeg_quality,
+            self.pixel_grid
         )
     }
 
@@ -211,6 +216,10 @@ impl AppConfig {
         }
         if let Some(v) = extract_u32(raw, "jpeg_quality") {
             cfg.jpeg_quality = v;
+        }
+        // P3-1: a legacy config without the key keeps the grid on (its default).
+        if let Some(v) = extract_bool(raw, "pixel_grid") {
+            cfg.pixel_grid = v;
         }
         cfg.clamp();
         cfg
@@ -275,6 +284,7 @@ mod tests {
             update_manifest_url: "https://cdn.example.com/latest.json".to_string(),
             filmstrip_visible: true,
             jpeg_quality: 78,
+            pixel_grid: false,
         };
         let parsed = AppConfig::from_json(&cfg.to_json());
         assert!((parsed.window_opacity - 0.42).abs() < 0.01);
@@ -288,9 +298,15 @@ mod tests {
         assert!(parsed.filmstrip_visible);
         // P2-3: the JPEG export quality round-trips through config.json.
         assert_eq!(parsed.jpeg_quality, 78);
-        // Missing key in a legacy config -> filmstrip stays collapsed, JPEG quality 92.
+        // P3-1: the pixel grid toggle round-trips through config.json.
+        assert!(!parsed.pixel_grid);
+        // Missing key in a legacy config -> filmstrip stays collapsed, JPEG quality 92,
+        // pixel grid on (its default).
         assert!(!AppConfig::from_json("{}").filmstrip_visible);
         assert_eq!(AppConfig::from_json("{}").jpeg_quality, 92);
+        assert!(AppConfig::from_json("{}").pixel_grid);
+        assert!(AppConfig::from_json("{\"pixel_grid\": true}").pixel_grid);
+        assert!(!AppConfig::from_json("{\"pixel_grid\": false}").pixel_grid);
 
         cfg.window_opacity = 5.0;
         cfg.blur_radius = 100;
