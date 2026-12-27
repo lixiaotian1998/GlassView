@@ -1,84 +1,33 @@
-# 琉璃看图 GlassView
+<div align="center">
 
+<h1>琉璃看图 · GlassView</h1>
+
+**ImageGlass 不能标注，FastStone 太丑，ShareX 太重** —— GlassView 把「看图」和「标注」装进一个小而美的原生 Windows 应用：打开就看，顺手标完，另存走人。
+
+[English](README.en.md) | **简体中文**
+
+[![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
+[![License](https://img.shields.io/github/license/lixiaotian1998/GlassView?color=0284c7)](LICENSE)
 ![version](https://img.shields.io/badge/version-0.1.3-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-一款原生 Windows 图片查看与轻量标注工具：**Direct2D 画布 + WebView2 界面**，界面通透、打开迅速，格式覆盖广，还能顺手完成标注、裁剪、马赛克和导出。
+[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.1.3%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassViewSetup-0.1.3-x64.exe)
+[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.1.3%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/latest/download/GlassView-0.1.3-win64-portable.zip)
 
-![缩略图胶片条（浅色主题）](docs/screenshots/01-filmstrip-light.png)
+最新版 **v0.1.3** · 安装包约 3.8 MB · 便携版约 1.2 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
 
-## 这是什么
+</div>
 
-琉璃看图（GlassView）是一款面向 Windows 10 / 11 的本地看图工具。画布与毛玻璃效果全部由 Direct2D / D3D11 在原生层合成（不是贴图，也不是 CSS 模拟），界面交互由 WebView2 承载。它可以：
+## 核心功能
 
-- 快速浏览文件夹里的任意图片，上下张切换、缩放、旋转、动图播放；
-- 对图片做**非破坏性标注**（画笔、荧光笔、箭头、矩形、文字、马赛克、序号气泡、裁剪），满意后再保存或另存；
-- 直接把剪贴板里的截图 `Ctrl+V` 粘贴进来标注、另存；
-- 通过 GitHub Releases 上的 `latest.json` 静默检查并覆盖更新，无需管理员权限。
-
-## 核心特性
-
-### 视觉
-- **画布内 D2D 真毛玻璃合成**：高斯模糊 + 噪点 + 边缘高光全部在画布内实时合成，随背景内容实时变化，深色 / 浅色两套主题。
-- **液态玻璃界面**：顶栏、工具栏、浮层、右键菜单均为毛玻璃质感；窗口透明度可调。
-
-### 看图
-- **缩略图胶片条**（`T`）：底部缩略图快速切换同文件夹图片，可隐藏/自动隐藏。
-- **文件信息浮层**（`I`）：展示尺寸、体积、格式、色彩空间、解码耗时，以及相机、镜头、光圈、快门、ISO、焦距、拍摄时间等 EXIF 信息（导出后仍可读回）。
-- **移入回收站**（`Del`）：看图模式下把当前图片移入回收站，带确认弹窗，删空后回到欢迎页。
-- **画布右键菜单**：打开、粘贴、复制图片、标注编辑、旋转、适应窗口、图片信息、缩略图胶片条、在资源管理器中显示、另存为、移入回收站。
-- **动图播放**：GIF / 动态 WebP 逐帧播放，空格暂停/继续。
-
-### 标注与编辑
-- 画笔 / 荧光笔、箭头、矩形、文字（支持中文 IME 输入）、马赛克、**序号气泡**（自动递增编号）、可视化裁剪；
-- **自定义取色器**（色盘 + 色相条 + Hex 输入）、**独立字号**、字号不受线宽影响；
-- 撤销 / 重做（`Ctrl+Z` / `Ctrl+Y`），标注是非破坏性的，浏览时自动隐藏。
-
-### 剪贴板与导出
-- **`Ctrl+V` 粘贴图片闭环**：截图 → 粘贴 → 标注 → 另存为；`Ctrl+C` 复制成品图（保留透明通道，PNG 写入标准直通 Alpha）。
-- **导出增强**：PNG、JPEG（质量滑块）、WebP；可覆盖原文件或另存；**保留 EXIF**（写回时自动把方向纠正为 1，避免二次旋转）。
-- 对动图（GIF / 动态 WebP）和 SVG 另存前给出**静态化提示**，避免误把动图存成静帧。
-
-### 系统兼容与稳定性
-- **Win10 亚克力回退**：系统不支持时逐级回退到可用的半透明效果，不黑屏、不闪退。
-- **D3D11 WARP 软渲染兜底**：硬件设备不可用时自动改用 WARP，并支持**设备丢失后自动重建**。
-- **WebView2 缺失引导**：启动时检测 WebView2 Runtime，缺失时给出安装指引。
-- **ICC 色彩管理**：WIC 解码并做 ICC 转换（广色域 Display P3 → sRGB）。
-- **超大图分块**：16384 px 以上图片自动分块解码与渲染，超出单张位图上限也能打开。
-
-## 支持格式
-
-| 类别 | 扩展名 | 说明 |
-| --- | --- | --- |
-| 常见位图 | `png` `jpg` `jpeg` `jfif` `bmp` `ico` `tif` `tiff` | 内置解码（WIC） |
-| 现代格式 | `gif` `webp`（含动图） | 内置解码，支持逐帧播放 |
-| 矢量 | `svg` `svgz` | 纯 Rust 光栅化（resvg） |
-| 设计 / 游戏素材 | `psd`（合成预览）`tga` `qoi` `ppm` `pgm` | 内置解码 |
-| 系统扩展格式 | `heic` `heif` `avif` `wdp` `jxr` | 需系统安装对应 WIC 编解码器（缺失时会给出提示） |
-| 相机 RAW | `dng` `cr2` `cr3` `nef` `arw` `rw2` | 需系统安装对应 RAW 编解码器 |
-
-## 安装
-
-### 安装版（推荐）
-
-1. 打开 [Releases](https://github.com/lixiaotian1998/GlassView/releases/latest) 下载最新的 `GlassViewSetup-<版本>-x64.exe`；
-2. 双击运行安装向导（中文界面，浅色玻璃风格）。按用户安装（`PrivilegesRequired=lowest`），**不需要管理员权限**，默认装到 `%LOCALAPPDATA%\Programs\GlassView`；
-3. 向导里可选：创建桌面快捷方式、添加资源管理器右键「使用琉璃看图打开」、注册为 Windows 默认图片查看器；
-4. 支持静默安装 / 覆盖升级：`GlassViewSetup-<版本>-x64.exe /VERYSILENT`。
-
-### 便携版
-
-下载 `GlassView-<版本>-win64-portable.zip`，解压到任意目录后直接运行 `glassview.exe` 即可（压缩包内含 `.portable` 标记文件，用于区分便携模式）。
-
-### 系统要求
-
-- Windows 10 1903（build 18362）及以上，或 Windows 11，x64
-- WebView2 Runtime（Windows 11 自带；Windows 10 缺失时启动会给出安装引导）
-
-### 自动更新
-
-应用启动后会读取 `https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest.json`，发现新版本时下载安装包、校验 SHA-256 与大小，并以无 UAC 静默覆盖方式完成更新；更新源可在「设置 → 高级更新源」里自定义。
+1. **打开就看**：同文件夹上下张切换（`←` `→`）、缩放 / 旋转 / 适应窗口、GIF 与动态 WebP 逐帧播放；`T` 唤出缩略图胶片条，`I` 查看尺寸、体积、格式、色彩空间、解码耗时以及相机、镜头、光圈、快门、ISO、焦距、拍摄时间等 EXIF 信息。
+2. **顺手标注**：画笔 / 荧光笔、箭头、矩形、文字（支持中文 IME）、马赛克、序号气泡、可视化裁剪，标注是非破坏性的，浏览时自动隐藏，`Ctrl+Z` / `Ctrl+Y` 随时撤销重做。
+3. **截图闭环**：`Ctrl+V` 直接把剪贴板里的截图粘贴进来标注，`Ctrl+C` 复制成品图（保留透明通道），`Ctrl+Shift+S` 另存为 PNG / JPEG（质量滑块）/ WebP，写回时保留 EXIF。
+4. **格式够全**：PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI 等内置解码，HEIC / AVIF / RAW 借助系统 WIC 扩展；ICC 色彩管理与超大图分块加载。
+5. **液态玻璃界面**：Direct2D 画布内实时毛玻璃合成，深色 / 浅色双主题，窗口透明度可调，顶栏、工具栏、浮层与右键菜单统一通透质感。
+6. **轻巧省心**：安装包约 3.8 MB，按用户安装、不需要管理员权限；Win10 亚克力回退、D3D11 WARP 软渲染兜底，内置静默自动更新。
 
 ## 截图
 
@@ -88,10 +37,29 @@
 | **标注编辑与自定义取色器** | **画布右键菜单** |
 | <img src="docs/screenshots/03-annotate-light.png" width="360" alt="标注与取色器"> | <img src="docs/screenshots/04-context-menu-dark.png" width="360" alt="右键菜单"> |
 
-## 用法
+## 安装
+
+### 安装版（推荐）
+
+1. 点上面的「下载安装版」，或打开 [Releases](https://github.com/lixiaotian1998/GlassView/releases/latest) 下载最新的 `GlassViewSetup-<版本>-x64.exe`；
+2. 双击运行安装向导（中文界面，浅色玻璃风格）。按用户安装（`PrivilegesRequired=lowest`），**不需要管理员权限**，默认装到 `%LOCALAPPDATA%\Programs\GlassView`；
+3. 向导里可选：创建桌面快捷方式、添加资源管理器右键「使用琉璃看图打开」、注册为 Windows 默认图片查看器；
+4. 支持静默安装 / 覆盖升级：`GlassViewSetup-<版本>-x64.exe /VERYSILENT`。
+
+### 便携版
+
+点上面的「下载便携版」下载 `GlassView-<版本>-win64-portable.zip`，解压到任意目录后直接运行 `glassview.exe` 即可（压缩包内含 `.portable` 标记文件，用于区分便携模式）。
+
+### 系统要求
+
+- Windows 10 1903（build 18362）及以上，或 Windows 11，x64
+- WebView2 Runtime（Windows 11 自带；Windows 10 缺失时启动会给出安装引导）
+
+## 用法与快捷键
 
 - 双击图片文件，或把图片拖进窗口，或运行 `glassview.exe <图片路径>` 直接打开；
-- 欢迎页可直接点「`Ctrl+V` 粘贴图片」把剪贴板里的截图变成一张待标注的图。
+- 欢迎页可直接点「`Ctrl+V` 粘贴图片」把剪贴板里的截图变成一张待标注的图；
+- 画布右键菜单：打开、粘贴、复制图片、标注编辑、旋转、适应窗口、图片信息、缩略图胶片条、在资源管理器中显示、另存为、移入回收站。
 
 ### 快捷键
 
@@ -112,10 +80,21 @@
 | `←` / `→` | 上一张 / 下一张（看图模式） |
 | `Space` | 播放 / 暂停动图（看图模式） |
 | `+` / `-` / `0` | 放大 / 缩小 / 适应窗口（100%） |
-| `Del` | 标注模式：删除选中的标注；看图模式：把当前图片移入回收站 |
+| `Del` | 标注模式：删除选中的标注；看图模式：把当前图片移入回收站（带确认弹窗，删空后回到欢迎页） |
 | `Esc` | 逐层关闭浮层 / 菜单 / 退出当前模式 |
 
 标注模式下的工具键：`V` 选择、`P` 画笔、`A` 箭头、`R` 矩形、`M` 马赛克、`T` 文字、`B` 序号气泡。
+
+## 支持格式
+
+| 类别 | 扩展名 | 说明 |
+| --- | --- | --- |
+| 常见位图 | `png` `jpg` `jpeg` `jfif` `bmp` `ico` `tif` `tiff` | 内置解码（WIC） |
+| 现代格式 | `gif` `webp`（含动图） | 内置解码，支持逐帧播放 |
+| 矢量 | `svg` `svgz` | 纯 Rust 光栅化（resvg） |
+| 设计 / 游戏素材 | `psd`（合成预览）`tga` `qoi` `ppm` `pgm` | 内置解码 |
+| 系统扩展格式 | `heic` `heif` `avif` `wdp` `jxr` | 需系统安装对应 WIC 编解码器（缺失时会给出提示） |
+| 相机 RAW | `dng` `cr2` `cr3` `nef` `arw` `rw2` | 需系统安装对应 RAW 编解码器 |
 
 ## 从源码构建
 
@@ -163,6 +142,42 @@ docs/         README 用截图
 
 用户配置保存在 `%APPDATA%\GlassView\config.json`（主题、透明度、胶片条开关、导出质量、更新源等）。
 
+## 为什么做这个
+
+在 Windows 上想「看张图，顺手标一下再发出去」，通常得在两三个工具之间接力：
+
+- **ImageGlass** 是很好用的看图工具，但它只能看，想加个箭头、打个码得另开编辑器；
+- **FastStone** 功能够全，界面却还停留在上一个年代；
+- **ShareX** 截图很强，但它首先是截图 / 上传工具，太重，也不是你会拿来顺手浏览图片的那个窗口。
+
+琉璃看图想做的是把这几件事收进同一个窗口：**打开快、看着舒服，看到哪张图就能直接在上面标注、裁剪、打码，另存或复制走人**。所以它没有插件、不需要账号，安装包只有约 3.8 MB；界面用 Direct2D 在原生层合成液态玻璃质感，交互交给系统自带的 WebView2，不需要管理员权限，更新也是静默的。
+
+## 技术细节
+
+### 画布内 D2D 真毛玻璃合成
+
+高斯模糊 + 噪点 + 边缘高光全部在画布内实时合成（不是贴图，也不是 CSS 模拟），随背景内容实时变化；深色 / 浅色两套主题。顶栏、工具栏、浮层、右键菜单均为毛玻璃质感，窗口透明度可调。
+
+### 渲染与系统兼容
+
+- **D3D11 WARP 软渲染兜底**：硬件设备不可用时自动改用 WARP，并支持**设备丢失后自动重建**。
+- **Win10 亚克力回退**：系统不支持时逐级回退到可用的半透明效果，不黑屏、不闪退。
+- **WebView2 缺失引导**：启动时检测 WebView2 Runtime，缺失时给出安装指引。
+- **ICC 色彩管理**：WIC 解码并做 ICC 转换（广色域 Display P3 → sRGB）。
+- **超大图分块**：16384 px 以上图片自动分块解码与渲染，超出单张位图上限也能打开。
+
+### 标注与导出
+
+- 标注模型是非破坏性的，带命中测试与撤销 / 重做，看图时自动隐藏；
+- 自定义取色器（色盘 + 色相条 + Hex 输入）、独立字号，字号不受线宽影响；
+- `Ctrl+C` 复制成品图保留透明通道（PNG 写入标准直通 Alpha）；
+- 导出 PNG / JPEG（质量滑块）/ WebP，可覆盖原文件或另存；**保留 EXIF**（写回时自动把方向纠正为 1，避免二次旋转）；
+- 对动图（GIF / 动态 WebP）和 SVG 另存前给出**静态化提示**，避免误把动图存成静帧。
+
+### 自动更新
+
+应用启动后会读取 `https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest.json`，发现新版本时下载安装包、校验 SHA-256 与大小，并以无 UAC 静默覆盖方式完成更新；更新源可在「设置 → 高级更新源」里自定义。
+
 ## 更新日志
 
 ### 0.1.3
@@ -177,4 +192,8 @@ docs/         README 用截图
 
 ## 问题反馈
 
-欢迎在 [Issues](https://github.com/lixiaotian1998/GlassView/issues) 反馈问题或提出建议。
+欢迎在 [Issues](https://github.com/lixiaotian1998/GlassView/issues) 反馈问题或提出建议（有 [Bug 反馈模板](.github/ISSUE_TEMPLATE/bug_report.md) 可参考）。如果觉得琉璃看图好用，欢迎点个 Star。
+
+## License
+
+[MIT](LICENSE) © 2026 lixiaotian1998
