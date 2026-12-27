@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without leading v (e.g. 0.2.2)"
+        description: "Version without leading v (e.g. 0.3.0)"
         required: true
 
 permissions:
@@ -26,6 +26,25 @@ jobs:
       - name: Format check
         shell: pwsh
         run: cargo fmt --all -- --check
+      - name: Verify tag and version metadata
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          RELEASE_INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $inputVersion = $env:RELEASE_INPUT_VERSION
+          if ([string]::IsNullOrWhiteSpace($tag) -and -not [string]::IsNullOrWhiteSpace($inputVersion)) {
+            $tag = "v$($inputVersion.TrimStart('v'))"
+          }
+          $requireTag = if ($env:GITHUB_REF_TYPE -eq 'tag') { '-RequireTag' } else { '' }
+          if ($requireTag) {
+            pwsh -NoProfile -File .\scripts\check_version.ps1 -Tag $tag -RequireTag
+          } elseif ($tag) {
+            pwsh -NoProfile -File .\scripts\check_version.ps1 -Tag $tag
+          } else {
+            pwsh -NoProfile -File .\scripts\check_version.ps1
+          }
       - name: Clippy
         shell: pwsh
         run: cargo clippy --all-targets --locked -- -D warnings

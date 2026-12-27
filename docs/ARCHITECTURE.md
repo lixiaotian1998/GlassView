@@ -28,6 +28,7 @@ Win32 窗口 / 消息循环 (src/app/window.rs)
 | `decode/` | 按魔数与扩展名路由解码；WIC、GIF/WebP、SVG、EXIF、缩略图 | 输出 premultiplied BGRA8；保留原始尺寸 |
 | `io/export.rs` | 离屏 Direct2D 合成与原子保存 | 先写同目录临时文件，再替换；EXIF Orientation 归一为 1；导出像素/内存预算与 checked 运算 |
 | `io/clipboard.rs` | PNG / DIB / HDROP 读写 | 对外使用 straight alpha，对内使用 premultiplied BGRA |
+| `io/stitch.rs` | 原尺寸多图拼接、头部尺寸探测与预算校验 | 最多 20 张；画布 12000 万像素、输出 512 MB、输入+输出工作内存 768 MB；PBGRA 白底/透明合成；来源文件只读 |
 | `render/device.rs` | D3D11/WARP 设备、分块上传、画布、对比、取色、打印目标 | 设备丢失可重建；单张位图超限时走分块 |
 | `updater/` | 清单解析、HTTPS 下载、大小与 SHA-256 校验、静默覆盖 | 更新失败必须删除受损下载；有其他未保存窗口时中止 |
 | `webview/host.rs` | WebView2 初始化、消息解析与脚本注入 | 版本占位符在导航前替换为 `CARGO_PKG_VERSION` |
@@ -48,6 +49,14 @@ Win32 窗口 / 消息循环 (src/app/window.rs)
 3. `composite_document` 生成最终像素，`save_frame_atomic_with` 原子落盘
 4. `mark_saved()` 建立完整检查点；之后撤销/重做按检查点重算 `dirty`
 5. 复制始终走 `has_edits()`，不依赖 `dirty`，避免保存后复制丢失标注
+
+### 多图拼接
+
+1. 欢迎页、右键菜单、多选打开或拖入多文件进入拼接弹窗；先做头部尺寸探测，不整图解码
+2. 弹窗内继续添加、拖放或 `Ctrl+V` 时，文件探测在后台线程执行，过期结果按序号丢弃
+3. 用户调整顺序、方向与背景；`layout` 在解码前校验 20 张上限、输出 512 MB 和输入+输出 768 MB 工作内存预算
+4. 确认后后台线程解码首帧、合成新画布；忙碌期间锁定变更操作，关闭弹窗会递增序号使结果失效
+5. 成功后作为无路径图片进入标注模式；首次保存走另存为，接管目标路径后后续保存直接覆盖
 
 ### 自动更新
 

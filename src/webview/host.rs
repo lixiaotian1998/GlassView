@@ -32,6 +32,7 @@ use crate::app::folder_nav::SortMode;
 use crate::editor::document::{
     BoxShape, CropAspect, EditorMode, MosaicMode, StrokeVariant, ToolKind,
 };
+use crate::io::stitch::{StitchBackground, StitchDirection};
 use crate::render::glass::GlassRect;
 
 const EMBEDDED_UI_HTML: &str = include_str!("../../ui/index.html");
@@ -87,6 +88,18 @@ pub enum UiAction {
     RotateCw,
     FlipH,
     OpenFile,
+    /// v0.3.0: choose several images and open the original-size stitch dialog.
+    OpenStitch,
+    StitchRemove(usize),
+    StitchMove {
+        index: usize,
+        delta: isize,
+    },
+    StitchSetDirection(StitchDirection),
+    StitchSetBackground(StitchBackground),
+    StitchConfirm,
+    StitchCancel,
+    StitchPaste,
     CopyImage,
     /// P1-1: Ctrl+V — paste the clipboard image (PNG / CF_DIBV5 / CF_DIB / CF_HDROP).
     PasteImage,
@@ -663,6 +676,23 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
         "rotate_cw" => Some(UiAction::RotateCw),
         "flip_h" => Some(UiAction::FlipH),
         "open_file" => Some(UiAction::OpenFile),
+        "open_stitch" => Some(UiAction::OpenStitch),
+        "stitch_remove" => Some(UiAction::StitchRemove(
+            extract_json_i64(raw, "index").unwrap_or(-1).max(0) as usize,
+        )),
+        "stitch_move" => Some(UiAction::StitchMove {
+            index: extract_json_i64(raw, "index").unwrap_or(-1).max(0) as usize,
+            delta: extract_json_i64(raw, "delta").unwrap_or(0) as isize,
+        }),
+        "stitch_set_direction" => Some(UiAction::StitchSetDirection(StitchDirection::from_str(
+            &extract_json_str(raw, "direction").unwrap_or_default(),
+        ))),
+        "stitch_set_background" => Some(UiAction::StitchSetBackground(StitchBackground::from_str(
+            &extract_json_str(raw, "background").unwrap_or_default(),
+        ))),
+        "stitch_confirm" => Some(UiAction::StitchConfirm),
+        "stitch_cancel" => Some(UiAction::StitchCancel),
+        "stitch_paste" => Some(UiAction::StitchPaste),
         "copy_image" => Some(UiAction::CopyImage),
         "paste_image" => Some(UiAction::PasteImage),
         "toggle_anim" => Some(UiAction::ToggleAnim),

@@ -9,14 +9,14 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.2.2-0284c7)
+![version](https://img.shields.io/badge/version-0.3.0-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.2.2%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.2/GlassViewSetup-0.2.2-x64.exe)
-[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.2.2%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.2/GlassView-0.2.2-win64-portable.zip)
+[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.3.0%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.0/GlassViewSetup-0.3.0-x64.exe)
+[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.3.0%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.0/GlassView-0.3.0-win64-portable.zip)
 
-最新版 **v0.2.2** · 安装包约 3.8 MB · 便携版约 1.3 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
+最新版 **v0.3.0** · 安装包约 3.8 MB · 便携版约 1.3 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 
@@ -26,10 +26,11 @@
 2. **顺手标注**：画笔 / 荧光笔、箭头、矩形、文字（支持中文 IME）、马赛克、序号气泡、可视化裁剪，标注是非破坏性的，浏览时自动隐藏，`Ctrl+Z` / `Ctrl+Y` 随时撤销重做。
 3. **截图闭环**：`Ctrl+V` 直接把剪贴板里的截图粘贴进来标注，`Ctrl+C` 复制成品图（保留透明通道），`Ctrl+Shift+S` 另存为 PNG / JPEG（质量滑块）/ WebP，写回时保留 EXIF；保存后继续撤销/重做不会误报或丢失“未保存”状态。
 4. **双图对比与打印**：`V` 与下一张图片卷帘对比（可拖动分割线，`X` 交换 A/B），右键「双图对比」可切到并排模式，左右两图同步缩放与平移；`Ctrl+P` 直接调用 Windows 原生打印，按可打印区域等比居中输出当前成品（含裁剪、旋转与标注）。
-5. **沉浸放映**：`F11` 无边框全屏（鼠标静置自动隐藏控件，退出精确还原窗口位置与最大化状态）；`F5` 幻灯片放映（2 / 3 / 5 秒间隔，`Space` 暂停继续，遇到弹窗、编辑或对比自动暂停）。
-6. **格式够全**：PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI 等内置解码，HEIC / AVIF / RAW 借助系统 WIC 扩展；ICC 色彩管理与超大图分块加载。
-7. **液态玻璃界面**：Direct2D 画布内实时毛玻璃合成，深色 / 浅色双主题，窗口透明度可调，顶栏、工具栏、浮层与右键菜单统一通透质感。
-8. **轻巧省心**：安装包约 3.8 MB，按用户安装、不需要管理员权限；Win10 亚克力回退、D3D11 WARP 软渲染兜底，内置 HTTPS 校验的自动更新；便携版点击更新会下载对应版本的便携 ZIP。
+5. **原尺寸拼接**：欢迎页、右键菜单、多选打开或拖入多张图片进入拼接弹窗；支持纵向/横向、白底/透明、排序与删除，支持拖放和 `Ctrl+V` 追加。最多 20 张，保持原始像素尺寸，动图仅取首帧并明确提示；后台合成后直接进入标注模式，不修改来源文件。
+6. **沉浸放映**：`F11` 无边框全屏（鼠标静置自动隐藏控件，退出精确还原窗口位置与最大化状态）；`F5` 幻灯片放映（2 / 3 / 5 秒间隔，`Space` 暂停继续，遇到弹窗、编辑或对比自动暂停）。
+7. **格式够全**：PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI 等内置解码，HEIC / AVIF / RAW 借助系统 WIC 扩展；ICC 色彩管理与超大图分块加载。
+8. **液态玻璃界面**：Direct2D 画布内实时毛玻璃合成，深色 / 浅色双主题，窗口透明度可调，顶栏、工具栏、浮层与右键菜单统一通透质感。
+9. **轻巧省心**：安装包约 3.8 MB，按用户安装、不需要管理员权限；Win10 亚克力回退、D3D11 WARP 软渲染兜底，内置 HTTPS 校验的自动更新；便携版点击更新会下载对应版本的便携 ZIP。
 
 ## 截图
 
@@ -65,7 +66,8 @@
 
 - 双击图片文件，或把图片拖进窗口，或运行 `glassview.exe <图片路径>` 直接打开；
 - 欢迎页可直接点「`Ctrl+V` 粘贴图片」把剪贴板里的截图变成一张待标注的图；
-- 画布右键菜单：打开、粘贴、复制图片、标注编辑、向右旋转 90°、适应窗口 / 实际大小、取色吸管、像素网格、排序方式、双图对比、图片信息、缩略图胶片条、幻灯片播放、全屏、在资源管理器中显示、另存为、打印、移入回收站。
+- 欢迎页、右键菜单「拼接多张图片…」、多选打开或一次拖入多张图片可进入拼接弹窗；弹窗内可继续添加、拖放、`Ctrl+V` 粘贴、排序与切换方向/背景；
+- 画布右键菜单：打开、粘贴、复制图片、拼接多张图片、标注编辑、向右旋转 90°、适应窗口 / 实际大小、取色吸管、像素网格、排序方式、双图对比、图片信息、缩略图胶片条、幻灯片播放、全屏、在资源管理器中显示、另存为、打印、移入回收站。
 - 看图模式下 `V` 与下一张图片卷帘对比（再按退出）、`X` 交换 A/B；`F5` 幻灯片放映、`F11` 无边框全屏；`Ctrl+P` 打印。
 
 ### 快捷键
@@ -146,7 +148,7 @@ src/
   app/        窗口、配置、文件夹导航、单实例
   decode/     PNG/JPEG/WIC/SVG/GIF/WebP/PSD/TGA/QOI/EXIF 解码与缩略图
   editor/     非破坏性标注文档模型、命中测试、撤销/重做
-  io/         剪贴板读写、导出（PNG/JPEG/WebP + EXIF）、回收站
+  io/         剪贴板读写、导出（PNG/JPEG/WebP + EXIF）、原尺寸多图拼接、回收站
   render/     D3D11 设备与 WARP 回退、Direct2D 画布、玻璃合成、标注渲染
   updater/    latest.json 解析、SHA-256 校验、静默覆盖更新
   webview/    WebView2 宿主与前后端消息协议
@@ -208,6 +210,12 @@ docs/         README 用截图
 ## 更新日志
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)。
+
+### 0.3.0
+
+- 新增原尺寸多图拼接：纵向/横向、白底/透明、上移/下移/删除、实时输出尺寸，多选/拖放/`Ctrl+V` 追加
+- 动图仅取首帧并明确提示；最多 20 张，画布 12000 万像素，输出 512 MB、输入+输出工作内存 768 MB，头部尺寸探测与后台追加
+- 修正 PBGRA 白底合成与无路径拼接图首次保存状态；补充半透明像素、内存预算、真实 PNG 落盘重载测试
 
 ### 0.2.2
 

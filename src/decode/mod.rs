@@ -130,6 +130,101 @@ pub fn is_multipage_tiff(path: &Path) -> bool {
     wic::wic_frame_count(path) > 1
 }
 
+/// Displayed dimensions of a source image, used by the stitcher before it commits
+/// to decoding every pixel buffer. This reads headers only for every supported
+/// container and applies the same EXIF orientation rule as `decode_with_wic`.
+pub fn probe_dimensions(path: &Path) -> Result<(u32, u32), String> {
+    let header = read_header_bytes(path)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if is_svg_magic(&header, &ext) {
+        return svg::probe_svg_dimensions(path);
+    }
+    if header.len() >= 6 && (&header[0..6] == b"GIF87a" || &header[0..6] == b"GIF89a") {
+        let w = u16::from_le_bytes([header[6], header[7]]) as u32;
+        let h = u16::from_le_bytes([header[8], header[9]]) as u32;
+        return if w > 0 && h > 0 {
+            Ok((w, h))
+        } else {
+            Err("GIF has zero dimensions".to_string())
+        };
+    }
+    if header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+        let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+        let decoder =
+            image_webp::WebPDecoder::new(std::io::Cursor::new(&raw)).map_err(|e| e.to_string())?;
+        let (w, h) = decoder.dimensions();
+        return if w > 0 && h > 0 {
+            Ok((w, h))
+        } else {
+            Err("WebP has zero dimensions".to_string())
+        };
+    }
+    if header.len() >= 26 && &header[0..4] == b"8BPS" {
+        let w = u32::from_be_bytes([header[18], header[19], header[20], header[21]]);
+        let h = u32::from_be_bytes([header[14], header[15], header[16], header[17]]);
+        return if w > 0 && h > 0 {
+            Ok((w, h))
+        } else {
+            Err("PSD has zero dimensions".to_string())
+        };
+    }
+    if header.len() >= 12 && &header[0..4] == b"qoif" {
+        let w = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+        let h = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+        return if w > 0 && h > 0 {
+            Ok((w, h))
+        } else {
+            Err("QOI has zero dimensions".to_string())
+        };
+    }
+    if ext == "tga" && header.len() >= 16 {
+        let w = u16::from_le_bytes([header[12], header[13]]) as u32;
+        let h = u16::from_le_bytes([header[14], header[15]]) as u32;
+        return if w > 0 && h > 0 {
+            Ok((w, h))
+        } else {
+            Err("TGA has zero dimensions".to_string())
+        };
+    }
+    if header.len() >= 2 && header[0] == b'P' && matches!(header[1], b'5' | b'6') {
+        let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+        let mut pos = 2usize;
+        let mut tokens = [0u32; 3];
+        for slot in &mut tokens {
+            while pos < raw.len() {
+                if raw[pos] == b'#' {
+                    while pos < raw.len() && raw[pos] != b'\n' {
+                        pos += 1;
+                    }
+                } else if raw[pos].is_ascii_whitespace() {
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+            let start = pos;
+            while pos < raw.len() && !raw[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            let s = std::str::from_utf8(&raw[start..pos])
+                .map_err(|_| "Invalid PNM header text".to_string())?;
+            *slot = s
+                .parse::<u32>()
+                .map_err(|_| "Invalid PNM number".to_string())?;
+        }
+        return if tokens[0] > 0 && tokens[1] > 0 && tokens[2] > 0 && tokens[2] <= 255 {
+            Ok((tokens[0], tokens[1]))
+        } else {
+            Err("Unsupported PNM dimensions or maxval".to_string())
+        };
+    }
+    wic::probe_with_wic(path).map(|(w, h, _)| (w, h))
+}
+
 /// Converts straight RGBA8 to premultiplied BGRA8 for Direct2D / DXGI composition.
 pub fn rgba_to_pbgra(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len());
@@ -212,6 +307,28 @@ pub fn decode_image(path: &Path) -> Result<DecodedAsset, DecodeError> {
 
     asset.decode_ms = start.elapsed().as_millis() as u64;
     Ok(asset)
+}
+
+/// Decodes only the first frame of `path`. Used by the stitcher so animated GIF/WebP
+/// sources do not allocate every frame when only the first frame is ever composited.
+pub fn decode_image_first_frame(path: &Path) -> Result<DecodedFrame, DecodeError> {
+    let header = read_header_bytes(path).map_err(DecodeError::Failed)?;
+
+    if header.len() >= 6 && (&header[0..6] == b"GIF87a" || &header[0..6] == b"GIF89a") {
+        let raw = std::fs::read(path).map_err(|e| DecodeError::Failed(e.to_string()))?;
+        return anim::decode_gif_first_frame(&raw).map_err(DecodeError::Failed);
+    }
+    if header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+        let raw = std::fs::read(path).map_err(|e| DecodeError::Failed(e.to_string()))?;
+        return anim::decode_webp_first_frame(&raw).map_err(DecodeError::Failed);
+    }
+
+    let asset = decode_image(path)?;
+    asset
+        .frames
+        .into_iter()
+        .next()
+        .ok_or_else(|| DecodeError::Failed("图片没有可解码的帧".to_string()))
 }
 
 fn read_header_bytes(path: &Path) -> Result<Vec<u8>, String> {
@@ -384,5 +501,77 @@ mod tests {
         let tga_asset = extra_formats::decode_tga(&tga).expect("TGA should decode");
         assert_eq!((tga_asset.width, tga_asset.height), (1, 1));
         assert_eq!(tga_asset.frames[0].pixels_pbgra[0..4], [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn svg_probe_and_decode_dimensions_agree_across_scale_buckets() {
+        let dir = std::env::temp_dir().join(format!("glassview-svg-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases = [
+            ("small.svg", 64u32, 64u32),
+            ("medium.svg", 120, 80),
+            ("large.svg", 4000, 2000),
+        ];
+        for (name, w, h) in cases {
+            let path = dir.join(name);
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}" fill="#38bdf8"/></svg>"##
+            );
+            std::fs::write(&path, svg).unwrap();
+            let probed = probe_dimensions(&path).expect("probe SVG");
+            let decoded = decode_image(&path).expect("decode SVG");
+            assert_eq!(
+                probed,
+                (decoded.width, decoded.height),
+                "SVG probe/decode mismatch for {name}"
+            );
+            assert_eq!(
+                probed,
+                svg::initial_raster_dimensions(w as f32, h as f32),
+                "shared initial raster size for {name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_frame_decode_matches_full_decode_for_gif_and_webp() {
+        // 1×1 GIF: a single transparent pixel (GIF89a header, logical screen 1×1).
+        let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+        let full_gif = anim::decode_gif(gif).expect("full GIF decode");
+        let first_gif = decode_image_first_frame_from_bytes_for_test(gif, "gif");
+        assert_eq!(
+            (first_gif.width, first_gif.height),
+            (full_gif.width, full_gif.height)
+        );
+        assert_eq!(
+            first_gif.pixels_pbgra, full_gif.frames[0].pixels_pbgra,
+            "first-frame GIF pixels must equal full decode frame 0"
+        );
+
+        // 1×1 lossless WebP generated by the same encoder used for exports.
+        let mut webp = Vec::new();
+        let enc = image_webp::WebPEncoder::new(&mut webp);
+        enc.encode(&[10, 20, 30, 255], 1, 1, image_webp::ColorType::Rgba8)
+            .expect("encode webp fixture");
+        let full_webp = anim::decode_webp(&webp).expect("full WebP decode");
+        let first_webp = decode_image_first_frame_from_bytes_for_test(&webp, "webp");
+        assert_eq!(
+            (first_webp.width, first_webp.height),
+            (full_webp.width, full_webp.height)
+        );
+        assert_eq!(
+            first_webp.pixels_pbgra, full_webp.frames[0].pixels_pbgra,
+            "first-frame WebP pixels must equal full decode frame 0"
+        );
+    }
+
+    fn decode_image_first_frame_from_bytes_for_test(raw: &[u8], kind: &str) -> DecodedFrame {
+        match kind {
+            "gif" => anim::decode_gif_first_frame(raw).expect("first GIF frame"),
+            "webp" => anim::decode_webp_first_frame(raw).expect("first WebP frame"),
+            _ => unreachable!(),
+        }
     }
 }

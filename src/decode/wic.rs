@@ -141,6 +141,60 @@ pub fn decode_with_wic(path: &Path) -> Result<DecodedAsset, String> {
     }
 }
 
+/// Header-only WIC probe: reads the decoded frame size and EXIF orientation without
+/// converting or copying pixels. Returned dimensions match the upright frame that
+/// `decode_with_wic` would produce.
+pub fn probe_with_wic(path: &Path) -> Result<(u32, u32, String), String> {
+    let _com = ComGuard::init_mta();
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("WIC factory creation failed: {e}"))?;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let decoder = factory
+            .CreateDecoderFromFilename(
+                PCWSTR(wide.as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+            .map_err(|e| format!("WIC failed to open {}: {e}", path.display()))?;
+        let frame = decoder
+            .GetFrame(0)
+            .map_err(|e| format!("WIC GetFrame(0) failed: {e}"))?;
+        let mut width = 0u32;
+        let mut height = 0u32;
+        frame
+            .GetSize(&mut width, &mut height)
+            .map_err(|e| format!("WIC GetSize failed: {e}"))?;
+        if width == 0 || height == 0 {
+            return Err("Decoded image has zero dimensions".to_string());
+        }
+        let orientation = read_exif_orientation(&frame);
+        // 5..=8 swap the axes after orientation. Orientation 6 maps to Rotate90
+        // (the common portrait-phone case) and must be included here too.
+        let swapped = orientation.0
+            == (WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0)
+            || orientation.0 == WICBitmapTransformRotate90.0
+            || orientation.0 == WICBitmapTransformRotate270.0
+            || orientation.0
+                == (WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0);
+        if swapped {
+            std::mem::swap(&mut width, &mut height);
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_uppercase())
+            .unwrap_or_default();
+        Ok((width, height, ext))
+    }
+}
+
 /// Returns the number of frames/pages WIC reports for `path` (for example a multi-page
 /// TIFF), or 1 when the container cannot be opened by WIC. Never fails a decode: the
 /// caller uses this only to decide whether an in-place save would drop extra pages.
@@ -1061,6 +1115,80 @@ mod tests {
         match corrupt {
             Ok(asset) => assert_eq!(asset.frames[0].pixels_pbgra, expected),
             Err(err) => panic!("a corrupt ICC profile must not fail the decode: {err}"),
+        }
+    }
+
+    /// A real 48×24 JPEG carrying EXIF Orientation = 6 (portrait phone photo) must be
+    /// probed as upright 24×48, matching `decode_with_wic`. Before the fix, probe_with_wic
+    /// omitted Rotate90 from the axis-swap set and reported 48×24.
+    #[test]
+    fn probe_with_wic_swaps_axes_for_orientation_six() {
+        unsafe {
+            let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let w = 48u32;
+        let h = 24u32;
+        let frame = DecodedFrame {
+            width: w,
+            height: h,
+            pixels_pbgra: vec![0x80; (w * h * 4) as usize],
+            delay_ms: 0,
+        };
+        let path = std::env::temp_dir().join(format!(
+            "glassview-orientation6-probe-{}.jpg",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        crate::io::export::save_frame_atomic_with(
+            &path,
+            &frame,
+            &crate::io::export::SaveOptions {
+                jpeg_quality: 95,
+                exif: None,
+            },
+        )
+        .expect("write JPEG fixture");
+
+        // A minimal EXIF APP1 block carrying Orientation = 6 (big-endian TIFF header,
+        // one IFD0 entry: 0x0112 / SHORT / count 1 / value 6). This makes the fixture
+        // independent of whether WIC writes an empty EXIF block when no tags are given.
+        let mut app1 = Vec::new();
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(b"MM\0\x2a\0\0\0\x08"); // big-endian TIFF, IFD0 at offset 8
+        app1.extend_from_slice(&1u16.to_be_bytes()); // entry count
+        app1.extend_from_slice(&0x0112u16.to_be_bytes()); // Orientation
+        app1.extend_from_slice(&3u16.to_be_bytes()); // SHORT
+        app1.extend_from_slice(&1u32.to_be_bytes()); // count 1
+        app1.extend_from_slice(&[0, 6, 0, 0]); // value 6, padded to 4 bytes
+        app1.extend_from_slice(&0u32.to_be_bytes()); // next IFD = 0
+        let mut segment = vec![0xFFu8, 0xE1];
+        segment.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        segment.extend_from_slice(&app1);
+
+        // Insert the APP1 segment right after SOI + JFIF APP0 if present.
+        let mut bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+        let insert_at = if bytes.len() > 4 && bytes[2] == 0xFF && bytes[3] == 0xE0 {
+            let len = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+            4 + len
+        } else {
+            2
+        };
+        bytes.splice(insert_at..insert_at, segment);
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (pw, ph, label) = probe_with_wic(&path).expect("probe oriented JPEG");
+        assert_eq!((pw, ph), (24, 48), "probe must swap axes for orientation 6");
+        assert_eq!(label, "JPG");
+        let decoded = decode_with_wic(&path).expect("decode oriented JPEG");
+        assert_eq!(
+            (decoded.width, decoded.height),
+            (pw, ph),
+            "probe and decode must agree on oriented dimensions"
+        );
+        let _ = std::fs::remove_file(&path);
+        unsafe {
+            CoUninitialize();
         }
     }
 }

@@ -9,14 +9,14 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.2.2-0284c7)
+![version](https://img.shields.io/badge/version-0.3.0-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.2.2%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.2/GlassViewSetup-0.2.2-x64.exe)
-[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.2.2%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.2.2/GlassView-0.2.2-win64-portable.zip)
+[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.3.0%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.0/GlassViewSetup-0.3.0-x64.exe)
+[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.3.0%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.0/GlassView-0.3.0-win64-portable.zip)
 
-Latest **v0.2.2** · installer ≈ 3.8 MB · portable ≈ 1.3 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
+Latest **v0.3.0** · installer ≈ 3.8 MB · portable ≈ 1.3 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 
@@ -26,10 +26,11 @@ Latest **v0.2.2** · installer ≈ 3.8 MB · portable ≈ 1.3 MB · [all release
 2. **Annotate in place** — pen / highlighter, arrow, rectangle, text (Chinese IME supported), mosaic, numbered step badges and visual crop. Annotations are non-destructive, hidden while you browse, and fully undoable with `Ctrl+Z` / `Ctrl+Y`.
 3. **Screenshot loop** — `Ctrl+V` pastes a clipboard screenshot straight into the editor, `Ctrl+C` copies the finished image (transparency preserved), `Ctrl+Shift+S` saves as PNG / JPEG (quality slider) / WebP with EXIF kept; undoing and redoing after a save now tracks the saved checkpoint accurately.
 4. **Compare & print** — `V` compares the current image with the next one as a split wipe (drag the divider, `X` swaps A/B); the context menu's "Compare images" switches to side-by-side with synchronised zoom and pan; `Ctrl+P` opens the native Windows print dialog and prints the finished image (crop, rotation and annotations included) fitted proportionally and centred in the printable area.
-5. **Immersive viewing** — `F11` borderless fullscreen (controls fade out when the mouse rests; exiting restores the exact window rect and maximized state); `F5` slideshow (2 / 3 / 5 s intervals, `Space` pauses and resumes, auto-pauses on dialogs, editing or compare).
-6. **Broad format support** — built-in decoders for PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI and more; HEIC / AVIF / RAW through system WIC extensions; ICC color management and tiled loading for huge images.
-7. **Liquid glass UI** — real-time frosted-glass compositing inside the Direct2D canvas, dark / light themes, adjustable window opacity; the top bar, toolbar, popovers and context menu share the same translucent look.
-8. **Small and dependable** — the installer is about 3.8 MB and installs per-user with no admin rights; Windows 10 acrylic fallback, D3D11 WARP software-rendering fallback, and HTTPS-verified auto-update built in; portable installs download the matching portable ZIP.
+5. **Original-size stitching** — open the stitch dialog from the welcome screen, context menu, multi-file open or by dropping several images; choose vertical/horizontal, white/transparent, reorder or remove, and append with drag-and-drop or `Ctrl+V`. Up to 20 images keep their exact pixel dimensions; animations use the first frame with an explicit label; the background composite opens straight in annotate mode without modifying sources.
+6. **Immersive viewing** — `F11` borderless fullscreen (controls fade out when the mouse rests; exiting restores the exact window rect and maximized state); `F5` slideshow (2 / 3 / 5 s intervals, `Space` pauses and resumes, auto-pauses on dialogs, editing or compare).
+7. **Broad format support** — built-in decoders for PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI and more; HEIC / AVIF / RAW through system WIC extensions; ICC color management and tiled loading for huge images.
+8. **Liquid glass UI** — real-time frosted-glass compositing inside the Direct2D canvas, dark / light themes, adjustable window opacity; the top bar, toolbar, popovers and context menu share the same translucent look.
+9. **Small and dependable** — the installer is about 3.8 MB and installs per-user with no admin rights; Windows 10 acrylic fallback, D3D11 WARP software-rendering fallback, and HTTPS-verified auto-update built in; portable installs download the matching portable ZIP.
 
 ## Screenshots
 
@@ -65,7 +66,8 @@ Click **Download Portable** to get `GlassView-<version>-win64-portable.zip`, ext
 
 - Double-click an image file, drag images into the window, or run `glassview.exe <image path>`;
 - On the welcome screen, click "`Ctrl+V` Paste image" to turn a clipboard screenshot into an image ready for annotation;
-- Canvas context menu: Open, Paste, Copy image, Annotate, Rotate 90° right, Fit to window / Actual size, Color eyedropper, Pixel grid, Sort by, Compare images, Image info, Thumbnail filmstrip, Slideshow, Fullscreen, Show in Explorer, Save as, Print, Move to Recycle Bin.
+- The welcome screen, context menu's "Stitch images…", multi-file open or dropping several images opens the stitch dialog; keep adding, dropping or pressing `Ctrl+V`, reorder, and switch direction/background there;
+- Canvas context menu: Open, Paste, Copy image, Stitch images, Annotate, Rotate 90° right, Fit to window / Actual size, Color eyedropper, Pixel grid, Sort by, Compare images, Image info, Thumbnail filmstrip, Slideshow, Fullscreen, Show in Explorer, Save as, Print, Move to Recycle Bin.
 - In view mode `V` compares the current image with the next one as a split wipe (press again to leave) and `X` swaps A/B; `F5` runs the slideshow and `F11` toggles borderless fullscreen; `Ctrl+P` prints.
 
 ### Keyboard shortcuts
@@ -146,7 +148,7 @@ src/
   app/        window, config, folder navigation, single instance
   decode/     PNG/JPEG/WIC/SVG/GIF/WebP/PSD/TGA/QOI/EXIF decoding and thumbnails
   editor/     non-destructive annotation document model, hit testing, undo/redo
-  io/         clipboard, export (PNG/JPEG/WebP + EXIF), Recycle Bin
+  io/         clipboard, export (PNG/JPEG/WebP + EXIF), original-size stitching, Recycle Bin
   render/     D3D11 device and WARP fallback, Direct2D canvas, glass compositing, annotation rendering
   updater/    latest.json parsing, SHA-256 verification, silent overlay update
   webview/    WebView2 host and front-end/back-end message protocol
@@ -208,6 +210,12 @@ At startup the app reads `https://github.com/lixiaotian1998/GlassView/releases/l
 ## Changelog
 
 The full history lives in [CHANGELOG.md](CHANGELOG.md).
+
+### 0.3.0
+
+- Original-size multi-image stitching: vertical/horizontal, white/transparent, move up/down/remove, live output dimensions, multi-select/drop/`Ctrl+V` append
+- Animations use the first frame with an explicit label; up to 20 images, a 120-million-pixel canvas, 512 MB output and 768 MB input+output working-memory budgets, header-only probing and background append
+- Fixed PBGRA white-background compositing and first-save state for pathless stitched images; added translucent-pixel, memory-budget and real PNG round-trip tests
 
 ### 0.2.2
 

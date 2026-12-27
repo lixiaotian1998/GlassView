@@ -1052,6 +1052,67 @@ mod tests {
         }
     }
 
+    /// Regression: a portrait JPEG (EXIF Orientation = 6) must be probed at the upright
+    /// 24×48 dimensions, matching `decode_image`. This is the same fixture shape as the
+    /// EXIF round-trip test and covers the real WIC header path used by the stitcher.
+    #[test]
+    fn exif_orientation_six_probe_matches_upright_decode_dimensions() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let w = 48u32;
+        let h = 24u32;
+        let src_path = temp_test_path("oriented_probe_source.jpg");
+        let _ = std::fs::remove_file(&src_path);
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..w * h {
+            pixels.extend_from_slice(&[20, 40, 60, 255]);
+        }
+        save_frame_atomic_with(
+            &src_path,
+            &DecodedFrame {
+                width: w,
+                height: h,
+                pixels_pbgra: pixels,
+                delay_ms: 0,
+            },
+            &SaveOptions {
+                jpeg_quality: 95,
+                exif: Some(test_source_exif()),
+            },
+        )
+        .expect("fixture JPEG with EXIF");
+        let mut bytes = std::fs::read(&src_path).unwrap();
+        let be = [
+            0x01u8, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+        ];
+        let le = [
+            0x12u8, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        ];
+        if let Some(pos) = bytes.windows(be.len()).position(|win| win == be) {
+            bytes[pos + 9] = 6;
+        } else if let Some(pos) = bytes.windows(le.len()).position(|win| win == le) {
+            bytes[pos + 8] = 6;
+        } else {
+            panic!("Orientation tag must exist in the written EXIF");
+        }
+        std::fs::write(&src_path, &bytes).unwrap();
+        assert_eq!(SourceExif::read_orientation(&src_path), Some(6));
+
+        let probed = crate::decode::probe_dimensions(&src_path).expect("probe oriented JPEG");
+        assert_eq!(
+            probed,
+            (24, 48),
+            "stitch probe must apply EXIF orientation 6 (48x24 -> 24x48)"
+        );
+        let decoded = crate::decode::decode_image(&src_path).expect("decode oriented JPEG");
+        assert_eq!((decoded.width, decoded.height), probed);
+        let _ = std::fs::remove_file(&src_path);
+        unsafe {
+            CoUninitialize();
+        }
+    }
+
     /// P2-3: EXIF also rides along on Save-As exports: PNG gets an `eXIf` chunk and WebP
     /// an extended `EXIF` chunk (both TIFF-format blocks with Orientation = 1), and both
     /// files still decode.

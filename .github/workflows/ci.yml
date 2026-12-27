@@ -19,6 +19,9 @@ jobs:
       - name: Format check
         shell: pwsh
         run: cargo fmt --all -- --check
+      - name: Version metadata check
+        shell: pwsh
+        run: pwsh -NoProfile -File .\scripts\check_version.ps1
       - name: Clippy
         shell: pwsh
         run: cargo clippy --all-targets --locked -- -D warnings

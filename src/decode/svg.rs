@@ -11,6 +11,32 @@ use super::{DecodedAsset, DecodedFrame};
 /// Lazily loaded system font database so opening PNG/JPG pays ZERO font-scanning overhead.
 static FONT_DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
 
+/// Initial raster scale for an SVG whose rendered size is `width`×`height`.
+///
+/// Kept in one place so the decoder, dimension probe and stitcher budget all agree
+/// on the exact pixel buffer that `decode_svg` will produce.
+pub fn initial_raster_scale(width: f32, height: f32) -> f32 {
+    let max_dim = width.max(height).max(1.0);
+    if max_dim < 512.0 {
+        (1024.0 / max_dim).clamp(1.0, 16.0)
+    } else if max_dim > 3840.0 {
+        (3840.0 / max_dim).clamp(0.1, 1.0)
+    } else {
+        1.5
+    }
+}
+
+/// Raster dimensions produced by `decode_svg` for an SVG tree of `width`×`height`.
+pub fn initial_raster_dimensions(width: f32, height: f32) -> (u32, u32) {
+    let scale = initial_raster_scale(width, height);
+    let max_edge = 4096.0f32;
+    let clamped_scale = scale.min(max_edge / width.max(height).max(1.0)).max(0.1);
+    (
+        (width.max(1.0) * clamped_scale).round().max(1.0) as u32,
+        (height.max(1.0) * clamped_scale).round().max(1.0) as u32,
+    )
+}
+
 fn font_db() -> Arc<usvg::fontdb::Database> {
     FONT_DB
         .get_or_init(|| {
@@ -70,18 +96,7 @@ pub fn decode_svg(path: &Path, raw: &[u8]) -> Result<DecodedAsset, String> {
     let tree = Arc::new(tree);
 
     let size = tree.size();
-    let base_w = size.width().max(1.0);
-    let base_h = size.height().max(1.0);
-
-    // Choose crisp initial raster scale so tiny icons (e.g. 24x24) look super sharp on HiDPI screens
-    let max_dim = base_w.max(base_h);
-    let init_scale = if max_dim < 512.0 {
-        (1024.0 / max_dim).clamp(1.0, 16.0)
-    } else if max_dim > 3840.0 {
-        (3840.0 / max_dim).clamp(0.1, 1.0)
-    } else {
-        1.5
-    };
+    let init_scale = initial_raster_scale(size.width(), size.height());
 
     let frame = rasterize_svg_tree(&tree, init_scale)?;
 
@@ -94,6 +109,28 @@ pub fn decode_svg(path: &Path, raw: &[u8]) -> Result<DecodedAsset, String> {
         svg_tree: Some(tree),
         svg_raster_scale: init_scale,
     })
+}
+
+/// Returns the raster size `decode_svg` will produce without allocating a pixmap.
+pub fn probe_svg_dimensions(path: &Path) -> Result<(u32, u32), String> {
+    let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+    let xml_bytes: Vec<u8> = if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
+        let mut decoder = GzDecoder::new(&raw[..]);
+        let mut out = Vec::new();
+        decoder
+            .read_to_end(&mut out)
+            .map_err(|e| format!("SVGZ gzip decompress failed: {e}"))?;
+        out
+    } else {
+        raw
+    };
+    let opt = usvg::Options {
+        resources_dir: path.parent().map(|p| p.to_path_buf()),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_data(&xml_bytes, &opt).map_err(|e| e.to_string())?;
+    let size = tree.size();
+    Ok(initial_raster_dimensions(size.width(), size.height()))
 }
 
 /// Re-rasterizes an already-parsed SVG tree at a higher/target scale when the user zooms in.

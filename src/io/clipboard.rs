@@ -72,6 +72,13 @@ pub struct ClipboardImage {
     pub source_path: Option<PathBuf>,
 }
 
+/// A pasted image that can be appended to an in-memory stitch draft. It carries either a
+/// real file path (`CF_HDROP`) or an already-decoded first frame (PNG / DIB clipboard data).
+pub enum ClipboardStitchSource {
+    Path(PathBuf),
+    Frame(DecodedFrame),
+}
+
 // ---------------------------------------------------------------------------
 // Pixel layout helpers (premultiplied PBGRA ⇄ straight BGRA)
 // ---------------------------------------------------------------------------
@@ -666,6 +673,44 @@ fn asset_from_frame(frame: DecodedFrame, label: &str) -> DecodedAsset {
         decode_ms: 0,
         svg_tree: None,
         svg_raster_scale: 1.0,
+    }
+}
+
+/// Reads every supported source from the clipboard for the multi-image stitcher. Clipboard
+/// file lists are returned in full; image payloads are returned as their decoded first frame.
+pub fn paste_stitch_sources_from_clipboard(
+    hwnd: HWND,
+) -> Result<Vec<ClipboardStitchSource>, ClipboardError> {
+    let files =
+        with_open_clipboard(hwnd, || unsafe { clipboard_hdrop_paths() })?.unwrap_or_default();
+    let mut paths: Vec<PathBuf> = files.into_iter().filter(|p| p.is_file()).collect();
+    if !paths.is_empty() {
+        return Ok(paths.drain(..).map(ClipboardStitchSource::Path).collect());
+    }
+
+    let mut last_err: Option<String> = None;
+    if let Some(bytes) =
+        with_open_clipboard(hwnd, || unsafe { clipboard_bytes(png_clipboard_format()) })?
+            .filter(|b| !b.is_empty())
+    {
+        match decode_png_to_frame(&bytes) {
+            Ok(frame) => return Ok(vec![ClipboardStitchSource::Frame(frame)]),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    for format in [CF_DIBV5.0 as u32, CF_DIB.0 as u32] {
+        if let Some(bytes) = with_open_clipboard(hwnd, || unsafe { clipboard_bytes(format) })?
+            .filter(|b| !b.is_empty())
+        {
+            match decode_dib_to_frame(&bytes) {
+                Ok(frame) => return Ok(vec![ClipboardStitchSource::Frame(frame)]),
+                Err(e) => last_err = Some(e),
+            }
+        }
+    }
+    match last_err {
+        Some(e) => Err(ClipboardError::Failed(e)),
+        None => Err(ClipboardError::Empty),
     }
 }
 

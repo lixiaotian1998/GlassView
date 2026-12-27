@@ -88,6 +88,7 @@ use crate::io::clipboard::{self, ClipboardError, ClipboardImage, CLIPBOARD_IMAGE
 use crate::io::export;
 use crate::io::print::{self, PrintOutcome};
 use crate::io::recycle;
+use crate::io::stitch::{self, StitchBackground, StitchDirection, StitchOptions, StitchSource};
 use crate::render::annotations::text_pad;
 use crate::render::device::{DeviceLossKind, Renderer, ViewTransform};
 use crate::render::glass::{scale_glass_rects_css, GlassRect};
@@ -109,8 +110,12 @@ const WM_APP_DRAG_OVER: u32 = WM_APP + 9;
 const WM_APP_THUMBS_DONE: u32 = WM_APP + 11;
 /// P3-3: picture B of the dual-image compare finished decoding on a worker thread.
 const WM_APP_COMPARE_DONE: u32 = WM_APP + 12;
-/// Multi-file drop: LPARAM = boxed `Vec<PathBuf>`.
+/// Multi-file drop: LPARAM = boxed `Vec<PathBuf>` for the new multi-image stitch flow.
 const WM_APP_DROP_PATHS: u32 = WM_APP + 14;
+/// Background stitch composition finished (see `stitch_rx`).
+const WM_APP_STITCH_DONE: u32 = WM_APP + 15;
+/// Clipboard/file-list stitch append finished on a worker thread.
+const WM_APP_STITCH_ADDED: u32 = WM_APP + 16;
 
 const ANIM_TIMER_ID: usize = 1001;
 const SVG_DEBOUNCE_TIMER_ID: usize = 1002;
@@ -730,7 +735,49 @@ struct AppState {
     thumb_scheduler: TaskScheduler,
     svg_scheduler: TaskScheduler,
     compare_scheduler: TaskScheduler,
+    stitch_scheduler: TaskScheduler,
+    stitch_add_scheduler: TaskScheduler,
     io_scheduler: TaskScheduler,
+    /// Multi-image stitch dialog state (None = closed).
+    stitch: Option<StitchState>,
+    stitch_seq: u64,
+    stitch_tx: Sender<StitchResultMsg>,
+    stitch_rx: Receiver<StitchResultMsg>,
+    stitch_add_tx: Sender<StitchAddMsg>,
+    stitch_add_rx: Receiver<StitchAddMsg>,
+}
+
+struct StitchState {
+    sources: Vec<StitchSourceEntry>,
+    options: StitchOptions,
+    busy: bool,
+    adding: bool,
+}
+
+struct StitchSourceEntry {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    is_animated: bool,
+    /// Already-decoded clipboard frame, used when `path` is empty.
+    frame: Option<Arc<DecodedFrame>>,
+}
+
+struct StitchResultMsg {
+    seq: u64,
+    result: Result<DecodedFrame, String>,
+}
+
+enum StitchAddSource {
+    Path(PathBuf),
+    Frame(Arc<DecodedFrame>),
+}
+
+struct StitchAddMsg {
+    seq: u64,
+    entries: Vec<StitchSourceEntry>,
+    skipped: usize,
+    clipboard: bool,
 }
 
 impl AppState {
@@ -762,6 +809,10 @@ impl AppState {
                 self.arm_renderer_retry();
                 return;
             }
+            // The renderer is healthy again. Disarm the retry timer before drawing so a
+            // clean frame never leaves it armed and a later transient device loss can arm
+            // it again from scratch.
+            self.kill_renderer_retry();
             let loss = match (&mut self.renderer, &self.current_asset) {
                 (Some(renderer), Some(asset)) => {
                     let idx = self
@@ -791,7 +842,6 @@ impl AppState {
             };
             match loss {
                 None => {
-                    self.kill_renderer_retry();
                     return;
                 }
                 Some(kind) => {
@@ -822,17 +872,73 @@ impl AppState {
                 match loss {
                     Some(kind) => {
                         if !self.rebuild_renderer(kind) {
+                            self.renderer = None;
                             self.arm_renderer_retry();
                             return Err(err);
                         }
-                        match self.renderer.as_mut() {
-                            Some(renderer) => renderer.upload_frame(frame),
-                            None => Err(err),
+                        let retry = match self.renderer.as_mut() {
+                            Some(renderer) => match renderer.upload_frame(frame) {
+                                Ok(()) => return Ok(()),
+                                Err(retry_err) => {
+                                    (retry_err, renderer.take_pending_device_loss().is_some())
+                                }
+                            },
+                            None => (err, true),
+                        };
+                        if retry.1 {
+                            // The fresh device died again before the retry landed: drop it so
+                            // the retry timer rebuilds instead of painting through a dead target.
+                            self.renderer = None;
+                            self.arm_renderer_retry();
                         }
+                        Err(retry.0)
                     }
                     None => Err(err),
                 }
             }
+        }
+    }
+
+    /// Uploads a frame that is about to become (or has just become) the current asset.
+    /// If the upload fails for any reason, drop the renderer and arm the retry timer:
+    /// `rebuild_renderer` will re-upload `current_frame()` once it succeeds, so the canvas
+    /// catches up without leaving a stale pre-save bitmap. Callers must make sure
+    /// `current_asset` holds the frame by the time the timer fires (or immediately after
+    /// this returns `Err`). A failure that did not report device loss (for example a
+    /// transient CreateBitmap failure) also lands here, so the retry is never skipped.
+    fn sync_uploaded_frame(&mut self, frame: &DecodedFrame) -> Result<(), String> {
+        match self.upload_frame_recovering(frame) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.renderer = None;
+                self.arm_renderer_retry();
+                Err(err)
+            }
+        }
+    }
+
+    /// Closes the floating IME box when a new image or stitch result replaces the
+    /// document it was editing. The hidden box has no cancel path of its own, so
+    /// the host clears both sides of the text-entry state.
+    fn cancel_ime_silently(&mut self) {
+        if !self.ime_active && self.pending_text_pos.is_none() {
+            return;
+        }
+        self.ime_active = false;
+        self.pending_text_pos = None;
+        self.webview.borrow_mut().exec_script(
+            "var b=document.getElementById('ime-box');if(b)b.classList.add('hidden');",
+        );
+    }
+
+    /// P2-3: a pending static-rasterization dialog can be up when a fresh document
+    /// replaces the current image (for example a stitch result or clipboard paste).
+    /// Close the glass modal and drop any continuation parked behind it so it cannot
+    /// reappear over the new picture.
+    fn clear_static_save_prompt(&mut self) {
+        if self.pending_static_save.take().is_some() {
+            self.after_save_nav = None;
+            self.push_ui_state(None);
         }
     }
 
@@ -872,6 +978,9 @@ impl AppState {
         if let Some(frame) = self.current_frame() {
             if let Err(err) = renderer.upload_frame(frame) {
                 eprintln!("[GlassView] re-uploading the current image failed: {err}");
+                if renderer.take_pending_device_loss().is_some() {
+                    return false;
+                }
             }
         }
         // P3-3: a compare session survives a device-loss rebuild — picture B and the layout
@@ -879,6 +988,9 @@ impl AppState {
         if let Some(c) = self.compare.clone() {
             if let Err(err) = renderer.upload_compare_frame(c.asset_b.primary_frame()) {
                 eprintln!("[GlassView] re-uploading compare picture B failed: {err}");
+                if renderer.take_pending_device_loss().is_some() {
+                    return false;
+                }
             }
             renderer.set_compare(Some(CompareSpec {
                 mode: c.mode,
@@ -953,6 +1065,7 @@ impl AppState {
                 scan_folder: scan,
                 folder_index,
             } => {
+                self.close_stitch();
                 if let Some(index) = folder_index {
                     let from = self.folder_nav.index as isize;
                     let to = index as isize;
@@ -974,6 +1087,7 @@ impl AppState {
                     self.nav_direction = delta.signum();
                 }
                 if let Some(p) = self.folder_nav.step(delta) {
+                    self.close_stitch();
                     self.doc.reset();
                     self.mode = EditorMode::View;
                     self.crop_draft = None;
@@ -1015,6 +1129,7 @@ impl AppState {
             }
             PendingNav::PasteClipboard(img) => {
                 let ClipboardImage { asset, source_path } = *img;
+                self.close_stitch();
                 if let Some(path) = source_path {
                     // Files copied in Explorer (CF_HDROP) open exactly like a dropped file.
                     self.doc.reset();
@@ -1197,7 +1312,7 @@ impl AppState {
         // P3-3: opening another picture leaves the dual-image compare (and drops picture B).
         self.clear_compare_state();
         // P2-3: a new picture supersedes any pending static-rasterization dialog.
-        self.pending_static_save = None;
+        self.clear_static_save_prompt();
         // P3-1: opening another picture leaves the colour eyedropper.
         self.exit_eyedropper(None);
         // P3-1: a new load sequence supersedes every decode still in flight. Whatever the
@@ -1697,6 +1812,7 @@ impl AppState {
                 || self.pending_static_save.is_some()
                 || self.native_modal_open,
             compare_active: self.compare.is_some(),
+            stitch_open: self.stitch.is_some(),
         })
     }
 
@@ -2726,6 +2842,7 @@ impl AppState {
 
     /// P2-1: back to the welcome card once the last image of a folder is gone.
     fn show_welcome(&mut self) {
+        self.close_stitch();
         self.stop_anim_timer();
         // Invalidate any decode still in flight so it cannot reopen a picture behind the
         // welcome card.
@@ -2758,6 +2875,426 @@ impl AppState {
             renderer.clear_image();
         }
         self.render_now();
+    }
+
+    // -----------------------------------------------------------------------------------
+    // v0.3.0: original-size multi-image stitch
+    // -----------------------------------------------------------------------------------
+
+    fn stitch_descriptor(&self, entry: &StitchSourceEntry) -> String {
+        format!(
+            "{{\"path\":\"{}\",\"name\":\"{}\",\"width\":{},\"height\":{},\"animated\":{}}}",
+            escape_js_string(&entry.path.to_string_lossy()),
+            escape_js_string(
+                &entry
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            ),
+            entry.width,
+            entry.height,
+            entry.is_animated
+        )
+    }
+
+    fn push_stitch_ui(&mut self, message: Option<&str>) {
+        let Some(state) = self.stitch.as_ref() else {
+            return;
+        };
+        let sources = state
+            .sources
+            .iter()
+            .map(|entry| self.stitch_descriptor(entry))
+            .collect::<Vec<_>>()
+            .join(",");
+        let specs: Vec<StitchSource> = state
+            .sources
+            .iter()
+            .map(|entry| StitchSource {
+                width: entry.width,
+                height: entry.height,
+            })
+            .collect();
+        let (out_w, out_h, error) = match stitch::layout(&specs, state.options.direction) {
+            Ok(layout) => (layout.width, layout.height, String::new()),
+            Err(err) => (0, 0, err),
+        };
+        let toast = message
+            .map(|m| format!("\"{}\"", escape_js_string(m)))
+            .unwrap_or_else(|| "null".to_string());
+        let script = format!(
+            "if(window.__glassview_stitch_update)window.__glassview_stitch_update({{sources:[{}],direction:\"{}\",background:\"{}\",output_width:{},output_height:{},error:\"{}\",busy:{},adding:{},toast:{}}});",
+            sources,
+            state.options.direction.as_str(),
+            state.options.background.as_str(),
+            out_w,
+            out_h,
+            escape_js_string(&error),
+            state.busy,
+            state.adding,
+            toast
+        );
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    fn open_stitch_with_paths(&mut self, paths: Vec<PathBuf>, message: Option<&str>) {
+        let probes = match stitch::probe_stitch_paths(&paths) {
+            Ok(probes) => probes,
+            Err(err) => {
+                self.push_ui_state(Some(&format!("未找到可拼接的图片: {err}")));
+                return;
+            }
+        };
+        let entries: Vec<StitchSourceEntry> = paths
+            .into_iter()
+            .zip(probes)
+            .map(|(path, probe)| StitchSourceEntry {
+                path,
+                width: probe.width,
+                height: probe.height,
+                is_animated: probe.animated,
+                frame: None,
+            })
+            .collect();
+        if entries.is_empty() {
+            self.push_ui_state(Some("未找到可拼接的图片"));
+            return;
+        }
+        self.stitch = Some(StitchState {
+            sources: entries,
+            options: StitchOptions::default(),
+            busy: false,
+            adding: false,
+        });
+        self.push_stitch_ui(message);
+    }
+
+    fn append_stitch_paths(&mut self, paths: Vec<PathBuf>) {
+        let Some(state) = self.stitch.as_mut() else {
+            return;
+        };
+        if state.busy || state.adding {
+            return;
+        }
+        let remaining = stitch::MAX_STITCH_IMAGES.saturating_sub(state.sources.len());
+        if remaining == 0 {
+            self.push_stitch_ui(Some("已达到最多 20 张图片上限"));
+            return;
+        }
+        let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+        if files.is_empty() {
+            return;
+        }
+        let skipped_overflow = files.len().saturating_sub(remaining);
+        let take: Vec<PathBuf> = files.into_iter().take(remaining).collect();
+        let seq = self.stitch_seq.wrapping_add(1);
+        self.stitch_seq = seq;
+        if let Some(state) = self.stitch.as_mut() {
+            state.adding = true;
+        }
+        let tx = self.stitch_add_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.push_stitch_ui(None);
+        let outcome = self.stitch_add_scheduler.submit(move || {
+            let mut entries = Vec::new();
+            let mut skipped = skipped_overflow;
+            for path in take {
+                match stitch::probe_stitch_paths(std::slice::from_ref(&path)) {
+                    Ok(mut probe) => {
+                        let probe = probe.remove(0);
+                        entries.push(StitchSourceEntry {
+                            path,
+                            width: probe.width,
+                            height: probe.height,
+                            is_animated: probe.animated,
+                            frame: None,
+                        });
+                    }
+                    Err(_) => skipped += 1,
+                }
+            }
+            let _ = tx.send(StitchAddMsg {
+                seq,
+                entries,
+                skipped,
+                clipboard: false,
+            });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_STITCH_ADDED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+        if outcome == crate::app::workers::SubmitOutcome::Closed {
+            if let Some(state) = self.stitch.as_mut() {
+                state.adding = false;
+            }
+        }
+    }
+
+    fn close_stitch(&mut self) {
+        if self.stitch.take().is_some() {
+            self.stitch_seq = self.stitch_seq.wrapping_add(1);
+            self.webview.borrow_mut().exec_script(
+                "if(window.__glassview_stitch_close)window.__glassview_stitch_close();",
+            );
+        }
+    }
+
+    fn stitch_remove(&mut self, index: usize) {
+        if self
+            .stitch
+            .as_ref()
+            .map(|s| s.busy || s.adding)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let mut empty = false;
+        if let Some(state) = self.stitch.as_mut() {
+            if index < state.sources.len() {
+                state.sources.remove(index);
+            }
+            empty = state.sources.is_empty();
+        }
+        if empty {
+            self.close_stitch();
+            return;
+        }
+        self.push_stitch_ui(None);
+    }
+
+    fn stitch_move(&mut self, index: usize, delta: isize) {
+        let Some(state) = self.stitch.as_mut() else {
+            return;
+        };
+        if state.busy || state.adding {
+            return;
+        }
+        let len = state.sources.len();
+        if len < 2 || index >= len {
+            return;
+        }
+        let target = (index as isize + delta).clamp(0, len as isize - 1) as usize;
+        if target != index {
+            state.sources.swap(index, target);
+        }
+        self.push_stitch_ui(None);
+    }
+
+    fn stitch_set_options(&mut self, direction: StitchDirection, background: StitchBackground) {
+        if let Some(state) = self.stitch.as_mut() {
+            if state.busy || state.adding {
+                return;
+            }
+            state.options.direction = direction;
+            state.options.background = background;
+        }
+        self.push_stitch_ui(None);
+    }
+
+    fn stitch_confirm(&mut self) {
+        let Some(state) = self.stitch.as_ref() else {
+            return;
+        };
+        if state.busy || state.adding {
+            return;
+        }
+        let paths: Vec<PathBuf> = state.sources.iter().map(|e| e.path.clone()).collect();
+        let options = state.options;
+        let inline_frames: Vec<Option<Arc<DecodedFrame>>> =
+            state.sources.iter().map(|e| e.frame.clone()).collect();
+        let specs: Vec<StitchSource> = state
+            .sources
+            .iter()
+            .map(|e| StitchSource {
+                width: e.width,
+                height: e.height,
+            })
+            .collect();
+        if let Err(err) = stitch::layout(&specs, options.direction) {
+            self.push_stitch_ui(Some(&err));
+            return;
+        }
+        if let Some(state) = self.stitch.as_mut() {
+            state.busy = true;
+        }
+        self.stitch_seq = self.stitch_seq.wrapping_add(1);
+        let seq = self.stitch_seq;
+        let tx = self.stitch_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.push_stitch_ui(Some("正在生成拼接图片..."));
+        let outcome = self.stitch_scheduler.submit(move || {
+            let result = if paths.iter().any(|p| p.as_os_str().is_empty()) {
+                stitch::stitch_sources(&paths, &inline_frames, options)
+            } else {
+                stitch::stitch_files(&paths, options)
+            };
+            let _ = tx.send(StitchResultMsg { seq, result });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_STITCH_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+        if outcome == crate::app::workers::SubmitOutcome::Closed {
+            if let Some(state) = self.stitch.as_mut() {
+                state.busy = false;
+            }
+        }
+    }
+
+    fn apply_stitch_added(&mut self, msg: StitchAddMsg) {
+        if msg.seq != self.stitch_seq {
+            return;
+        }
+        let Some(state) = self.stitch.as_mut() else {
+            return;
+        };
+        state.adding = false;
+        let room = stitch::MAX_STITCH_IMAGES.saturating_sub(state.sources.len());
+        let mut entries = msg.entries;
+        let overflow = entries.len().saturating_sub(room);
+        entries.truncate(room);
+        state.sources.extend(entries);
+        let skipped = msg.skipped + overflow;
+        let message = if skipped > 0 {
+            Some(format!("已加入图片，另有 {skipped} 张未加入"))
+        } else if msg.clipboard {
+            Some("已加入剪贴板图片".to_string())
+        } else {
+            None
+        };
+        self.push_stitch_ui(message.as_deref());
+    }
+
+    fn apply_stitch_result(&mut self, msg: StitchResultMsg) {
+        if msg.seq != self.stitch_seq || self.stitch.is_none() {
+            return;
+        }
+        if let Some(state) = self.stitch.as_mut() {
+            state.busy = false;
+        }
+        match msg.result {
+            Ok(frame) => {
+                self.stop_anim_timer();
+                self.codec_missing = None;
+                self.clear_static_save_prompt();
+                self.exit_eyedropper(None);
+                self.cancel_ime_silently();
+                self.stitch = None;
+                self.stitch_seq = self.stitch_seq.wrapping_add(1);
+                self.webview.borrow_mut().exec_script(
+                    "if(window.__glassview_stitch_close)window.__glassview_stitch_close();",
+                );
+                self.load_seq.bump();
+                self.cancel_load_hint();
+                self.clear_compare_state();
+                self.preload.clear();
+                self.stop_slideshow(false);
+                self.order_epoch = self.order_epoch.wrapping_add(1);
+                if self.current_asset.is_none() {
+                    self.fit_window_to_image(frame.width, frame.height);
+                }
+                // Attempt the GPU upload before moving the frame into `current_asset` so a
+                // large stitched canvas is never cloned just to satisfy the borrow checker.
+                // If the upload fails, `sync_uploaded_frame` drops the renderer and arms the
+                // retry timer; `current_asset` is committed below, so the timer re-uploads
+                // the stitched frame instead of the previous picture.
+                let upload = self.sync_uploaded_frame(&frame);
+                let asset = DecodedAsset {
+                    width: frame.width,
+                    height: frame.height,
+                    frames: vec![frame],
+                    format_label: "PNG".to_string(),
+                    decode_ms: 0,
+                    svg_tree: None,
+                    svg_raster_scale: 1.0,
+                };
+                self.view = ViewTransform::default();
+                self.doc.reset();
+                self.mode = EditorMode::Annotate;
+                self.crop_draft = None;
+                self.draft_item = None;
+                self.canvas_drag = CanvasDrag::None;
+                self.current_frame_idx = 0;
+                self.anim_playing = false;
+                self.current_path = None;
+                self.folder_nav = FolderNav::empty();
+                self.current_asset = Some(asset);
+                self.report_first_frame();
+                if let Err(err) = upload {
+                    self.push_ui_state(Some(&format!("拼接结果已生成，但画布上传失败: {err}")));
+                    return;
+                }
+                self.render_now();
+                self.push_ui_state(Some("已生成拼接图片，可继续标注或另存为"));
+            }
+            Err(err) => {
+                self.push_stitch_ui(Some(&format!("拼接失败: {err}")));
+            }
+        }
+    }
+
+    fn adopt_saved_untitled(&mut self, dst: &Path, saved_frame: DecodedFrame) {
+        self.current_path = Some(dst.to_path_buf());
+        let (width, height) = (saved_frame.width, saved_frame.height);
+        let label = format_label_for_path(dst);
+        match self.current_asset.as_mut() {
+            Some(asset) => {
+                asset.width = width;
+                asset.height = height;
+                asset.frames = vec![saved_frame];
+                asset.format_label = label;
+                asset.svg_tree = None;
+                asset.svg_raster_scale = 1.0;
+            }
+            None => {
+                self.current_asset = Some(DecodedAsset {
+                    width,
+                    height,
+                    frames: vec![saved_frame],
+                    format_label: label,
+                    decode_ms: 0,
+                    svg_tree: None,
+                    svg_raster_scale: 1.0,
+                });
+            }
+        }
+        self.folder_nav = FolderNav::empty();
+        self.spawn_folder_scan(dst.to_path_buf());
+    }
+
+    fn handle_dropped_paths(&mut self, paths: Vec<PathBuf>) {
+        let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+        if files.is_empty() {
+            return;
+        }
+        if self.stitch.is_some() {
+            self.append_stitch_paths(files);
+            return;
+        }
+        if files.len() > 1 {
+            if self.doc.dirty {
+                self.push_ui_state(Some("当前图片有未保存修改，请先保存或放弃后再拼接"));
+                return;
+            }
+            self.open_stitch_with_paths(files, Some("已将拖入的图片加入拼接"));
+            return;
+        }
+        let path = files.into_iter().next().unwrap();
+        self.guard_dirty_or_run(PendingNav::OpenPath {
+            path,
+            scan_folder: true,
+            folder_index: None,
+        });
     }
 
     fn stop_anim_timer(&self) {
@@ -2935,7 +3472,7 @@ impl AppState {
         self.stop_anim_timer();
         self.codec_missing = None;
         // P2-3: a pasted picture supersedes any pending static-rasterization dialog.
-        self.pending_static_save = None;
+        self.clear_static_save_prompt();
         // Invalidate any in-flight file decode so a slow background decode can't overwrite
         // the freshly pasted picture when it lands.
         self.load_seq.bump();
@@ -2950,6 +3487,7 @@ impl AppState {
         self.stop_slideshow(false);
         self.order_epoch = self.order_epoch.wrapping_add(1);
         let keep_annotate = self.mode == EditorMode::Annotate && self.current_asset.is_some();
+        self.cancel_ime_silently();
         if self.current_asset.is_none() {
             self.fit_window_to_image(asset.width, asset.height);
         }
@@ -2985,10 +3523,107 @@ impl AppState {
     /// An empty / non-image clipboard only raises a light toast and leaves the current
     /// picture untouched; a real image goes through the unsaved-changes guard first.
     fn paste_from_clipboard(&mut self) {
+        if self.stitch.is_some() {
+            self.paste_stitch_from_clipboard();
+            return;
+        }
         match clipboard::paste_image_from_clipboard(self.hwnd) {
             Ok(img) => self.guard_dirty_or_run(PendingNav::PasteClipboard(Box::new(img))),
             Err(ClipboardError::Empty) => self.push_ui_state(Some("剪贴板中没有图片")),
             Err(ClipboardError::Failed(e)) => self.push_ui_state(Some(&format!("粘贴失败: {e}"))),
+        }
+    }
+
+    fn paste_stitch_from_clipboard(&mut self) {
+        if self
+            .stitch
+            .as_ref()
+            .map(|s| s.busy || s.adding)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let Ok(sources) = clipboard::paste_stitch_sources_from_clipboard(self.hwnd) else {
+            self.push_stitch_ui(Some("剪贴板中没有可加入的图片"));
+            return;
+        };
+        let remaining = self
+            .stitch
+            .as_ref()
+            .map(|s| stitch::MAX_STITCH_IMAGES.saturating_sub(s.sources.len()))
+            .unwrap_or(0);
+        if remaining == 0 {
+            self.push_stitch_ui(Some("已达到最多 20 张图片上限"));
+            return;
+        }
+        let total = sources.len();
+        let sources: Vec<StitchAddSource> = sources
+            .into_iter()
+            .take(remaining)
+            .map(|source| match source {
+                clipboard::ClipboardStitchSource::Path(path) => StitchAddSource::Path(path),
+                clipboard::ClipboardStitchSource::Frame(frame) => {
+                    StitchAddSource::Frame(Arc::new(frame))
+                }
+            })
+            .collect();
+        let overflow = total.saturating_sub(sources.len());
+        let seq = self.stitch_seq.wrapping_add(1);
+        self.stitch_seq = seq;
+        if let Some(state) = self.stitch.as_mut() {
+            state.adding = true;
+        }
+        let tx = self.stitch_add_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.push_stitch_ui(None);
+        let outcome = self.stitch_add_scheduler.submit(move || {
+            let mut entries = Vec::new();
+            let mut skipped = overflow;
+            for source in sources {
+                match source {
+                    StitchAddSource::Path(path) => {
+                        match stitch::probe_stitch_paths(std::slice::from_ref(&path)) {
+                            Ok(mut probe) => {
+                                let probe = probe.remove(0);
+                                entries.push(StitchSourceEntry {
+                                    path,
+                                    width: probe.width,
+                                    height: probe.height,
+                                    is_animated: probe.animated,
+                                    frame: None,
+                                });
+                            }
+                            Err(_) => skipped += 1,
+                        }
+                    }
+                    StitchAddSource::Frame(frame) => entries.push(StitchSourceEntry {
+                        path: PathBuf::new(),
+                        width: frame.width,
+                        height: frame.height,
+                        is_animated: false,
+                        frame: Some(frame),
+                    }),
+                }
+            }
+            let _ = tx.send(StitchAddMsg {
+                seq,
+                entries,
+                skipped,
+                clipboard: true,
+            });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_STITCH_ADDED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+        if outcome == crate::app::workers::SubmitOutcome::Closed {
+            if let Some(state) = self.stitch.as_mut() {
+                state.adding = false;
+            }
         }
     }
 
@@ -3505,6 +4140,7 @@ impl AppState {
         let Some(frame) = self.current_frame().cloned() else {
             return false;
         };
+        let was_untitled = self.current_path.is_none();
         if !force_save_as
             && self.doc.is_clean_checkpoint()
             && self.pending_static_save.is_none()
@@ -3558,8 +4194,7 @@ impl AppState {
             .and_then(|out| export::save_frame_atomic_with(&dst, &out, &opts).map(|()| out))
         {
             Ok(saved_frame) => {
-                // Reload the saved image as the new clean base so further edits build cleanly on top
-                let overwritten = self.current_path.as_ref() == Some(&dst);
+                let overwritten = !was_untitled && self.current_path.as_ref() == Some(&dst);
                 // P3-2: the bytes on disk just changed — any cached copy of this path (and
                 // an in-flight background decode of it) is stale. Overwrite re-inserts the
                 // fresh saved asset right below; Save-As simply leaves the path uncached.
@@ -3609,7 +4244,31 @@ impl AppState {
                     // new neighbours right away.
                     self.trigger_adjacent_preload();
                 } else {
-                    self.doc.mark_saved();
+                    // An untitled image (clipboard / stitched result) has no backing file:
+                    // adopt the chosen destination, reload the clean saved pixels and return
+                    // to View mode. Later Ctrl+S saves in place without another dialog.
+                    if was_untitled {
+                        // Try the upload first, but always commit the saved path and pixels
+                        // below: even when the GPU stack is mid-restart, Ctrl+S must save
+                        // in place and the retry timer must be able to re-upload this frame.
+                        let upload = self.sync_uploaded_frame(&saved_frame);
+                        self.adopt_saved_untitled(&dst, saved_frame);
+                        self.current_frame_idx = 0;
+                        self.anim_playing = false;
+                        self.stop_anim_timer();
+                        self.doc.reset();
+                        self.view = ViewTransform::default();
+                        self.mode = EditorMode::View;
+                        if let Err(err) = upload {
+                            self.push_ui_state(Some(&format!(
+                                "已保存到磁盘，但画布刷新失败: {err}"
+                            )));
+                            return true;
+                        }
+                        self.render_now();
+                    } else {
+                        self.doc.mark_saved();
+                    }
                     // Saving a rasterized copy of a multi-page TIFF adopts the new file as
                     // the active document: the original stays untouched and the next Ctrl+S
                     // must not overwrite it.
@@ -3887,14 +4546,48 @@ impl AppState {
             UiAction::OpenFile => {
                 // P3-4 fix: native Open dialog = blocking modal — pause + flag the slideshow.
                 let hwnd = self.hwnd;
-                if let Some(path) = self.with_native_modal(|| open_file_dialog(hwnd)) {
-                    self.guard_dirty_or_run(PendingNav::OpenPath {
-                        path,
-                        scan_folder: true,
-                        folder_index: None,
-                    });
+                if let Some(paths) = self.with_native_modal(|| open_file_dialog_multi(hwnd)) {
+                    self.handle_dropped_paths(paths);
                 }
             }
+            UiAction::OpenStitch => {
+                if self.stitch.is_some() {
+                    let hwnd = self.hwnd;
+                    if let Some(paths) = self.with_native_modal(|| open_file_dialog_multi(hwnd)) {
+                        self.append_stitch_paths(paths);
+                    }
+                    return;
+                }
+                if self.doc.dirty {
+                    self.push_ui_state(Some("当前图片有未保存修改，请先保存或放弃后再拼接"));
+                    return;
+                }
+                let hwnd = self.hwnd;
+                if let Some(paths) = self.with_native_modal(|| open_file_dialog_multi(hwnd)) {
+                    self.open_stitch_with_paths(paths, None);
+                }
+            }
+            UiAction::StitchRemove(index) => self.stitch_remove(index),
+            UiAction::StitchMove { index, delta } => self.stitch_move(index, delta),
+            UiAction::StitchSetDirection(direction) => {
+                let background = self
+                    .stitch
+                    .as_ref()
+                    .map(|s| s.options.background)
+                    .unwrap_or_default();
+                self.stitch_set_options(direction, background);
+            }
+            UiAction::StitchSetBackground(background) => {
+                let direction = self
+                    .stitch
+                    .as_ref()
+                    .map(|s| s.options.direction)
+                    .unwrap_or_default();
+                self.stitch_set_options(direction, background);
+            }
+            UiAction::StitchConfirm => self.stitch_confirm(),
+            UiAction::StitchCancel => self.close_stitch(),
+            UiAction::StitchPaste => self.paste_stitch_from_clipboard(),
             UiAction::CopyImage => self.perform_copy(),
             UiAction::PasteImage => self.paste_from_clipboard(),
             UiAction::ToggleAnim => {
@@ -4731,6 +5424,8 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
     let (update_tx, update_rx) = mpsc::channel::<UpdateEvent>();
     let (thumb_tx, thumb_rx) = mpsc::channel::<ThumbResultMsg>();
     let (compare_tx, compare_rx) = mpsc::channel::<CompareResultMsg>();
+    let (stitch_tx, stitch_rx) = mpsc::channel::<StitchResultMsg>();
+    let (stitch_add_tx, stitch_add_rx) = mpsc::channel::<StitchAddMsg>();
     // P3-1: the startup decode is stamped with the first load sequence number.
     let load_seq = LoadSeq::default();
 
@@ -4910,7 +5605,15 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         thumb_scheduler: TaskScheduler::new(2, 64),
         svg_scheduler: TaskScheduler::new(1, 2),
         compare_scheduler: TaskScheduler::new(1, 2),
+        stitch_scheduler: TaskScheduler::new(1, 2),
+        stitch_add_scheduler: TaskScheduler::new(1, 2),
         io_scheduler: TaskScheduler::new(1, 8),
+        stitch: None,
+        stitch_seq: 0,
+        stitch_tx,
+        stitch_rx,
+        stitch_add_tx,
+        stitch_add_rx,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -5316,6 +6019,8 @@ struct SlideshowStage {
     /// P3-3: the fixed A/B compare never advances to another picture — a slideshow
     /// pauses instead of paging out from under the comparison.
     compare_active: bool,
+    /// v0.3.0: the stitch dialog is modal; a running slideshow pauses behind it.
+    stitch_open: bool,
 }
 
 fn slideshow_stage_clear(stage: SlideshowStage) -> bool {
@@ -5329,6 +6034,7 @@ fn slideshow_stage_clear(stage: SlideshowStage) -> bool {
         && !stage.dirty
         && !stage.modal_open
         && !stage.compare_active
+        && !stage.stitch_open
 }
 
 /// P3-2 + P3-3: layered native Esc. The modal dialogs are handled before this. Layer order:
@@ -5406,6 +6112,42 @@ fn open_file_dialog(hwnd: HWND) -> Option<PathBuf> {
         let path_str = pwstr.to_string().ok()?;
         windows::Win32::System::Com::CoTaskMemFree(Some(pwstr.0 as *const _));
         Some(PathBuf::from(path_str))
+    }
+}
+
+fn open_file_dialog_multi(hwnd: HWND) -> Option<Vec<PathBuf>> {
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("所有支持的图片格式"),
+                pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.gif;*.svg;*.svgz;*.bmp;*.tif;*.tiff;*.ico;*.psd;*.tga;*.qoi;*.ppm;*.heic;*.avif;*.dng;*.cr2;*.nef;*.arw"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("所有文件"),
+                pszSpec: w!("*.*"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        let options = dialog.GetOptions().ok()?;
+        let _ = dialog.SetOptions(options | windows::Win32::UI::Shell::FOS_ALLOWMULTISELECT);
+        dialog.Show(hwnd).ok()?;
+        let items = dialog.GetResults().ok()?;
+        let count = items.GetCount().ok()?;
+        let mut paths = Vec::new();
+        for index in 0..count {
+            let item = items.GetItemAt(index).ok()?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path_str = pwstr.to_string().ok()?;
+            windows::Win32::System::Com::CoTaskMemFree(Some(pwstr.0 as *const _));
+            paths.push(PathBuf::from(path_str));
+        }
+        if paths.is_empty() {
+            None
+        } else {
+            Some(paths)
+        }
     }
 }
 
@@ -5619,6 +6361,18 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_STITCH_DONE => {
+            while let Ok(msg) = state.stitch_rx.try_recv() {
+                state.apply_stitch_result(msg);
+            }
+            LRESULT(0)
+        }
+        WM_APP_STITCH_ADDED => {
+            while let Ok(msg) = state.stitch_add_rx.try_recv() {
+                state.apply_stitch_added(msg);
+            }
+            LRESULT(0)
+        }
         WM_APP_EXTERNAL_OPEN => {
             while let Ok(opt_path) = state.external_rx.try_recv() {
                 if IsIconic(hwnd).as_bool() {
@@ -5683,13 +6437,7 @@ unsafe extern "system" fn wnd_proc(
             let raw = lparam.0 as *mut Vec<PathBuf>;
             if !raw.is_null() {
                 let paths = *Box::from_raw(raw);
-                if let Some(path) = paths.into_iter().find(|p| p.is_file()) {
-                    state.guard_dirty_or_run(PendingNav::OpenPath {
-                        path,
-                        scan_folder: true,
-                        folder_index: None,
-                    });
-                }
+                state.handle_dropped_paths(paths);
             }
             LRESULT(0)
         }
@@ -5774,17 +6522,9 @@ unsafe extern "system" fn wnd_proc(
             let hdrop = HDROP(wparam.0 as *mut _);
             // P1-1: buffer sized from DragQueryFileW's own length query — the old fixed
             // [u16; 1024] stack buffer truncated dropped paths past 1023 characters.
-            let path = clipboard::hdrop_paths(hdrop).into_iter().next();
+            let paths = clipboard::hdrop_paths(hdrop);
             DragFinish(hdrop);
-            if let Some(path) = path {
-                if path.is_file() {
-                    state.guard_dirty_or_run(PendingNav::OpenPath {
-                        path,
-                        scan_folder: true,
-                        folder_index: None,
-                    });
-                }
-            }
+            state.handle_dropped_paths(paths);
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -6025,6 +6765,10 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
             if vk == VK_ESCAPE.0 {
+                if state.stitch.is_some() {
+                    state.close_stitch();
+                    return LRESULT(0);
+                }
                 // P2-1 + P2-5 + P3-1 + P3-2: Esc is layered. The View-mode colour eyedropper
                 // is disarmed first, then an open canvas context menu is closed, then any
                 // other dismissible popover (EXIF info, settings, update card, custom color
@@ -6078,6 +6822,15 @@ unsafe extern "system" fn wnd_proc(
                     }
                     EditorMode::View => state.handle_ui_action(UiAction::Close),
                 }
+            } else if state.stitch.is_some() {
+                // The stitch dialog is modal: shortcuts act only on its own controls,
+                // never on the image behind it.
+                if ctrl && vk == b'V' as u16 {
+                    state.paste_stitch_from_clipboard();
+                } else if ctrl && vk == b'S' as u16 {
+                    state.stitch_confirm();
+                }
+                return LRESULT(0);
             } else if vk == VK_F11.0 {
                 // P3-2: F11 toggles borderless fullscreen (works in every mode).
                 state.handle_ui_action(UiAction::ToggleFullscreen);
@@ -6752,6 +7505,7 @@ mod tests {
             dirty: false,
             modal_open: false,
             compare_active: false,
+            stitch_open: false,
         };
         assert!(slideshow_stage_clear(clear));
         assert!(
@@ -6831,6 +7585,13 @@ mod tests {
                 ..clear
             }),
             "compare active"
+        );
+        assert!(
+            !slideshow_stage_clear(SlideshowStage {
+                stitch_open: true,
+                ..clear
+            }),
+            "stitch dialog open"
         );
     }
 

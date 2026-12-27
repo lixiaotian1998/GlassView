@@ -12,6 +12,7 @@
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 cargo fmt --all -- --check
+pwsh -NoProfile -File .\scripts\check_version.ps1
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo build --release --locked
@@ -19,6 +20,9 @@ pwsh -NoProfile -File .\scripts\check_target_size.ps1 -Prune
 ```
 
 确认工作区只包含本次版本改动，`dist/` 不被提交（由 Release 资产承载）。
+
+`scripts/check_version.ps1` 会校验 `Cargo.toml`、`Cargo.lock`、`CHANGELOG.md`、README 固定下载地址，
+以及（标签发布时）`vX.Y.Z` 标签与版本号一致；CI 与 Release 工作流都已接入该门禁。
 
 ## 本地打包
 
@@ -40,10 +44,16 @@ pwsh -File .\scripts\build_release.ps1 -Offline
 
 1. 推送通过 CI 的 `main`
 2. 创建并推送 `vX.Y.Z` 标签
-3. `.github/workflows/release.yml` 自动测试、构建、打包并创建 **draft** Release，上传安装包、便携包、`latest.json`、`RELEASE_NOTES.md`、`SHA256SUMS.txt`
+3. `.github/workflows/release.yml` 先校验标签与版本元数据，再测试、构建、打包并创建 **draft** Release，上传安装包、便携包、`latest.json`、`RELEASE_NOTES.md`、`SHA256SUMS.txt`
 4. 维护者下载草稿资产，核对版本号、大小、SHA-256、安装与便携启动
 5. 正式发布 Release
 6. `.github/workflows/release-check.yml` 验证 `releases/latest/download/latest.json` 与最新 Release 一致
+
+## PR 与版本迭代
+
+- 每个 PR 按 `.github/pull_request_template.md` 写清用户可见变化、根因、影响范围、验证与风险
+- 功能先进入 `ROADMAP.md` 对应版本，再按 `CHANGELOG.md` 记录发布内容；版本号只改 `Cargo.toml`，由发布脚本注入安装包与窗口
+- 发布后保留 `vX.Y.Z` 标签与 Release 资产，不重写已发布标签；修复通过更高补丁版本发布
 
 ## 回滚
 

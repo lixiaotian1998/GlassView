@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "glassview"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "gif",

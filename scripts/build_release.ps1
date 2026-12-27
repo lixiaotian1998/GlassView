@@ -58,6 +58,8 @@ Write-Host " GlassView Release Pipeline v$version" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
 Write-Host "`n[1/6] Checking formatting and Clippy gates..."
+pwsh -NoProfile -File .\scripts\check_version.ps1
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & cargo fmt --all -- --check
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $clippyArgs = @('clippy', '--all-targets', '--locked')
