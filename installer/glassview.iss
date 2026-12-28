@@ -158,7 +158,7 @@ end;
 
 function IsBackgroundUpdate(): Boolean;
 begin
-  Result := UiWindow = 0;
+  Result := (UiWindow = 0) and (ExpandConstant('{param:NO_LAUNCH|0}') <> '1');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

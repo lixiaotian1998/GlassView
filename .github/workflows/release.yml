@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -83,13 +83,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Silent install & uninstall smoke test
         shell: pwsh
+        timeout-minutes: 5
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Resolve-Path "dist\GlassViewSetup-$env:VERSION-x64.exe").Path
           $dir = Join-Path $env:RUNNER_TEMP 'glassview-smoke'
-          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir" -Wait -PassThru
+          Write-Host "[smoke] Running silent install into $dir ..."
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NO_LAUNCH=1', "/DIR=$dir" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Silent install failed with exit code $($p.ExitCode)" }
           $exe = Join-Path $dir 'glassview.exe'
           if (-not (Test-Path -LiteralPath $exe)) { throw "Installed binary missing: $exe" }
@@ -97,10 +99,14 @@ jobs:
           if (-not $shown.StartsWith(($env:VERSION -split '-')[0])) {
             throw "Installed ProductVersion mismatch: expected $env:VERSION, got $shown"
           }
+          Write-Host "[smoke] Installed v$shown cleanly; running silent uninstall ..."
           $unins = Join-Path $dir 'unins000.exe'
           if (-not (Test-Path -LiteralPath $unins)) { throw "Uninstaller missing: $unins" }
           $u = Start-Process $unins -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($u.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($u.ExitCode)" }
+          for ($i = 0; $i -lt 40 -and (Test-Path -LiteralPath $exe); $i++) {
+            Start-Sleep -Milliseconds 250
+          }
           if (Test-Path -LiteralPath $exe) { throw "Binary remained after uninstall: $exe" }
           Write-Host "[smoke] PASS: silent install + version + uninstall verified for v$env:VERSION"
       - uses: actions/upload-artifact@v4
