@@ -216,7 +216,7 @@
     justify-content: space-between;
     gap: 10px;
     pointer-events: none;
-    z-index: 20;
+    z-index: 48;
   }
   .meta-pill {
     height: 36px;
@@ -317,7 +317,7 @@
   .glass-modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.22);
+    background: rgba(0, 0, 0, 0.30);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -325,10 +325,30 @@
     pointer-events: auto;
     z-index: 46;
   }
-  body.light .glass-modal-backdrop { background: rgba(15, 23, 42, 0.10); }
-  .settings-backdrop { background: rgba(0, 0, 0, 0.15); }
-  body.light .settings-backdrop { background: rgba(15, 23, 42, 0.07); }
+  body.light .glass-modal-backdrop { background: rgba(15, 23, 42, 0.16); }
+  .settings-backdrop { background: rgba(0, 0, 0, 0.24); }
+  body.light .settings-backdrop { background: rgba(15, 23, 42, 0.13); }
   body.filmstrip-shown .glass-modal-backdrop { padding-bottom: 130px; }
+  /* Dense centered glass dialogs (Settings / Update / Onboarding) keep a higher legibility
+     floor so text and controls stay crisp over bright images or low pill-opacity sliders. */
+  .settings-popover,
+  .update-popover,
+  .onboarding-card {
+    background: linear-gradient(
+      165deg,
+      rgba(22, 27, 40, max(0.88, calc(0.95 * var(--pill-alpha)))) 0%,
+      rgba(14, 18, 28, max(0.84, calc(0.91 * var(--pill-alpha)))) 100%
+    );
+  }
+  body.light .settings-popover,
+  body.light .update-popover,
+  body.light .onboarding-card {
+    background: linear-gradient(
+      165deg,
+      rgba(255, 255, 255, max(0.90, calc(0.96 * var(--pill-alpha)))) 0%,
+      rgba(242, 246, 252, max(0.86, calc(0.93 * var(--pill-alpha)))) 100%
+    );
+  }
 
   .settings-popover {
     position: relative;
@@ -1066,6 +1086,9 @@
      narrow widths (400px). Hide both chevrons while it is open so they can neither ghost
      through the panel edge nor stay in the hit-region / glass rect lists. */
   body.popover-open .nav-btn { display: none !important; }
+  /* Hide the centered welcome card whenever any centered modal is open so its DOM and its
+     D2D frosted-glass rect never bleed through or double-composite over the modal. */
+  body.modal-open .welcome-wrap { display: none !important; }
   .hidden { display: none !important; }
 
   /* =========================================================================
@@ -1624,8 +1647,14 @@
     text-overflow: ellipsis;
     opacity: 0;
     pointer-events: none;
-    z-index: 30;
+    z-index: 68;
+    background: rgba(20, 25, 38, 0.92);
+    color: rgba(248, 250, 252, 0.96);
     transition: opacity 200ms ease, transform 200ms ease;
+  }
+  body.light .toast {
+    background: rgba(255, 255, 255, 0.94);
+    color: rgba(15, 23, 42, 0.94);
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
@@ -3183,7 +3212,9 @@
   // with the settings / update cards: only one may be open, and body.popover-open hides
   // the left/right chevrons so they never ghost through the panel edge at 400px.
   function syncPopoverClass() {
-    document.body.classList.toggle('popover-open', settingsOpen || updateCardOpen || onboardingOpen || infoOpen || contextMenuOpen || recycleConfirmOpen || staticSaveOpen || stitchOpen);
+    const modalOpen = settingsOpen || updateCardOpen || onboardingOpen || recycleConfirmOpen || staticSaveOpen || stitchOpen;
+    document.body.classList.toggle('modal-open', modalOpen);
+    document.body.classList.toggle('popover-open', modalOpen || infoOpen || contextMenuOpen);
     reportPopoverState();
   }
 

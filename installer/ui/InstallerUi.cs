@@ -27,9 +27,9 @@ using ShapePath = System.Windows.Shapes.Path;
 [assembly: AssemblyDescription("琉璃看图原生液态玻璃安装界面")]
 [assembly: AssemblyCompany("GlassView")]
 [assembly: AssemblyProduct("琉璃看图")]
-[assembly: AssemblyVersion("0.3.2.0")]
-[assembly: AssemblyFileVersion("0.3.2.0")]
-[assembly: AssemblyInformationalVersion("0.3.2")]
+[assembly: AssemblyVersion("0.3.3.0")]
+[assembly: AssemblyFileVersion("0.3.3.0")]
+[assembly: AssemblyInformationalVersion("0.3.3")]
 
 namespace GlassView.Setup
 {

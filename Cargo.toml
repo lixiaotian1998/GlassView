@@ -1,6 +1,6 @@
 [package]
 name = "glassview"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 description = "GlassView (琉璃看图) - Native Windows Liquid Glass Image Viewer & Vector Editor"
 
