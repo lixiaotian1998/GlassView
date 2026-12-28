@@ -27,9 +27,9 @@ using ShapePath = System.Windows.Shapes.Path;
 [assembly: AssemblyDescription("琉璃看图原生液态玻璃安装界面")]
 [assembly: AssemblyCompany("GlassView")]
 [assembly: AssemblyProduct("琉璃看图")]
-[assembly: AssemblyVersion("0.3.3.0")]
-[assembly: AssemblyFileVersion("0.3.3.0")]
-[assembly: AssemblyInformationalVersion("0.3.3")]
+[assembly: AssemblyVersion("0.3.4.0")]
+[assembly: AssemblyFileVersion("0.3.4.0")]
+[assembly: AssemblyInformationalVersion("0.3.4")]
 
 namespace GlassView.Setup
 {
@@ -477,6 +477,45 @@ namespace GlassView.Setup
 
         [DllImport("user32.dll")]
         private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttribData data);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+        private static extern int GetWindowLong32(IntPtr hwnd, int index);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+        private static extern IntPtr GetWindowLongPtr64(IntPtr hwnd, int index);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+        private static extern int SetWindowLong32(IntPtr hwnd, int index, int value);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+        private static extern IntPtr SetWindowLongPtr64(IntPtr hwnd, int index, IntPtr value);
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        private const int GWL_STYLE = -16;
+        private const long WS_CAPTION = 0x00C00000L;
+        private const long WS_SYSMENU = 0x00080000L;
+        private const long WS_MAXIMIZEBOX = 0x00010000L;
+        private const long WS_MINIMIZEBOX = 0x00020000L;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+
+        /// <summary>Strips native Win32 caption/sysmenu bits so Windows 11 DWM never paints ghost □/× caption buttons.</summary>
+        public static void EnsureFramelessStyle(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                long style = IntPtr.Size == 8 ? GetWindowLongPtr64(hwnd, GWL_STYLE).ToInt64() : GetWindowLong32(hwnd, GWL_STYLE);
+                long next = (style & ~(WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX)) | WS_MINIMIZEBOX;
+                if (next != style)
+                {
+                    if (IntPtr.Size == 8) SetWindowLongPtr64(hwnd, GWL_STYLE, new IntPtr(next));
+                    else SetWindowLong32(hwnd, GWL_STYLE, (int)next);
+                    SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+                }
+            }
+            catch { }
+        }
 
         [DllImport("ntdll.dll")]
         private static extern int RtlGetVersion(ref OsVersionInfo info);
@@ -1168,13 +1207,13 @@ namespace GlassView.Setup
             m = model;
             if (!m.Preview) m.LightTheme = NativeWindow.IsWindowsLightTheme();
             if (!m.Preview && string.IsNullOrWhiteSpace(m.InstallPath)) m.InstallPath = DefaultInstallPath();
-            if (!m.Preview && string.IsNullOrWhiteSpace(m.InstallPathDisplay)) m.InstallPathDisplay = m.InstallPath;
+            if (!m.Preview && string.IsNullOrWhiteSpace(m.InstallPathDisplay)) m.InstallPathDisplay = FormatDisplayPath(m.InstallPath);
 
             var work = SystemParameters.WorkArea;
-            double targetW = m.PassiveUpdate ? 472 : DesignW;
-            double targetH = m.PassiveUpdate ? 296 : DesignH;
-            double winW = m.Preview ? targetW : Math.Min(targetW, Math.Max(420, Math.Round(work.Width - 48)));
-            double winH = m.Preview ? targetH : Math.Min(targetH, Math.Max(260, Math.Round(work.Height - 48)));
+            double targetW = m.PassiveUpdate ? 432 : DesignW;
+            double targetH = m.PassiveUpdate ? 264 : DesignH;
+            double winW = m.Preview ? targetW : Math.Min(targetW, Math.Max(400, Math.Round(work.Width - 48)));
+            double winH = m.Preview ? targetH : Math.Min(targetH, Math.Max(236, Math.Round(work.Height - 48)));
 
             rootStage = new Grid { Width = winW, Height = winH, ClipToBounds = true };
 
@@ -1194,9 +1233,9 @@ namespace GlassView.Setup
 
             // Layout grid: top bar (56px), center stage (*), bottom dock pill (52px)
             var layout = new Grid();
-            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(m.PassiveUpdate ? 12 : 56) });
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(m.PassiveUpdate ? 0 : 56) });
             layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(m.PassiveUpdate ? 12 : 52) });
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(m.PassiveUpdate ? 0 : 52) });
             rootStage.Children.Add(layout);
 
             // ---- Top Floating Header Bar (12px inset, 36px height) ----
@@ -1248,10 +1287,28 @@ namespace GlassView.Setup
             if (m.PassiveUpdate) topBar.Visibility = Visibility.Collapsed;
             layout.Children.Add(topBar);
 
-            // ---- Center Stage: Floating .glass-regular Card ----
-            var cardContainer = new Grid { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            mainCardSurface = new GlassSurface(true, 24, new Thickness(26, 24, 26, 24));
-            mainCardSurface.Shell.Width = 424;
+            // ---- Center Stage: Floating .glass-regular Card (single unified surface in passive mode) ----
+            var cardContainer = new Grid
+            {
+                HorizontalAlignment = m.PassiveUpdate ? HorizontalAlignment.Stretch : HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            mainCardSurface = new GlassSurface(true, m.PassiveUpdate ? 0 : 24, m.PassiveUpdate ? new Thickness(28, 22, 28, 22) : new Thickness(26, 24, 26, 24));
+            if (m.PassiveUpdate)
+            {
+                mainCardSurface.Shell.Width = double.NaN;
+                mainCardSurface.Shell.HorizontalAlignment = HorizontalAlignment.Stretch;
+                mainCardSurface.Shell.BorderThickness = new Thickness(0);
+                mainCardSurface.Shell.MouseLeftButtonDown += OnDragWindow;
+                mainCardSurface.TopRim.Visibility = Visibility.Collapsed;
+                mainCardSurface.LeftRim.Visibility = Visibility.Collapsed;
+                mainCardSurface.BottomRim.Visibility = Visibility.Collapsed;
+                mainCardSurface.Lensing.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                mainCardSurface.Shell.Width = 424;
+            }
 
             var cardBody = new Grid();
             mainCardSurface.Child = cardBody;
@@ -1344,10 +1401,10 @@ namespace GlassView.Setup
                 Title = m.PassiveUpdate ? "正在更新琉璃看图" : "琉璃看图 — 安装",
                 Width = winW,
                 Height = winH,
-                MinWidth = m.PassiveUpdate ? 420 : 640,
-                MinHeight = m.PassiveUpdate ? 240 : 480,
-                WindowStyle = WindowStyle.SingleBorderWindow,
-                ResizeMode = ResizeMode.CanMinimize,
+                MinWidth = m.PassiveUpdate ? 400 : 640,
+                MinHeight = m.PassiveUpdate ? 236 : 480,
+                WindowStyle = WindowStyle.None,
+                ResizeMode = m.PassiveUpdate ? ResizeMode.NoResize : ResizeMode.CanMinimize,
                 AllowsTransparency = false,
                 Background = Brushes.Transparent,
                 ShowInTaskbar = true,
@@ -1356,14 +1413,6 @@ namespace GlassView.Setup
                 SnapsToDevicePixels = true,
                 Content = rootStage
             };
-            WindowChrome.SetWindowChrome(window, new WindowChrome
-            {
-                CaptionHeight = 0,
-                ResizeBorderThickness = new Thickness(0),
-                GlassFrameThickness = new Thickness(-1),
-                CornerRadius = new CornerRadius(0),
-                UseAeroCaptionButtons = false
-            });
             window.SetValue(TextOptions.TextFormattingModeProperty, TextFormattingMode.Display);
             window.SetValue(TextOptions.TextRenderingModeProperty, TextRenderingMode.ClearType);
 
@@ -1384,6 +1433,18 @@ namespace GlassView.Setup
         private static string DefaultInstallPath()
         {
             return IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "GlassView");
+        }
+
+        private static string FormatDisplayPath(string fullPath)
+        {
+            if (string.IsNullOrWhiteSpace(fullPath)) return "";
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrEmpty(localApp) && fullPath.StartsWith(localApp, StringComparison.OrdinalIgnoreCase))
+            {
+                string rest = fullPath.Substring(localApp.Length);
+                if (rest.Length == 0 || rest[0] == '\\') return "%LOCALAPPDATA%" + rest;
+            }
+            return fullPath;
         }
 
         // ---- UI Builders (100% vector, matching ui/index.html) --------------
@@ -1688,7 +1749,7 @@ namespace GlassView.Setup
             sub.HorizontalAlignment = HorizontalAlignment.Center;
             sub.Margin = new Thickness(0, 0, 0, 20);
 
-            pCard = new Border { CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1), Padding = new Thickness(15, 13, 15, 14), Margin = new Thickness(0, 0, 0, 20) };
+            pCard = new Border { CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1), Padding = new Thickness(15, 13, 15, 14), Margin = new Thickness(0, 0, 0, m.PassiveUpdate ? 0 : 20) };
             var pStack = new StackPanel();
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
             stageLbl = Text("正在准备安装…", 12, FontWeights.Medium);
@@ -2369,7 +2430,16 @@ namespace GlassView.Setup
                 if (hwnd != IntPtr.Zero) liveBackdropActive = NativeWindow.ApplyBackdrop(hwnd, t.IsLight);
             }
 
-            windowBackdrop.Background = (liveBackdropActive && !m.Preview) ? t.CanvasBackdropLive : t.CanvasBackdropSolid;
+            if (m.PassiveUpdate && liveBackdropActive && !m.Preview)
+            {
+                windowBackdrop.Background = new SolidColorBrush(t.IsLight
+                    ? Color.FromArgb(214, 245, 249, 255)
+                    : Color.FromArgb(218, 15, 20, 32));
+            }
+            else
+            {
+                windowBackdrop.Background = (liveBackdropActive && !m.Preview) ? t.CanvasBackdropLive : t.CanvasBackdropSolid;
+            }
             glowTopLayer.Background = t.AmbientGlowTop;
             glowBottomLayer.Background = t.AmbientGlowBottom;
             windowRim.BorderBrush = t.WindowRim;
@@ -2379,6 +2449,12 @@ namespace GlassView.Setup
             winCapsuleSurface.ApplyTheme(t);
             stepPillSurface.ApplyTheme(t);
             mainCardSurface.ApplyTheme(t);
+            if (m.PassiveUpdate)
+            {
+                mainCardSurface.Shell.Background = Brushes.Transparent;
+                mainCardSurface.Shell.BorderBrush = Brushes.Transparent;
+                mainCardSurface.Shell.Effect = null;
+            }
 
             metaName.Foreground = t.TextPrimary;
             metaVersionTag.Background = t.TagBg;
@@ -2566,7 +2642,7 @@ namespace GlassView.Setup
             if (stepLabels[0] != null) stepLabels[0].Text = isUpgrade ? "准备升级" : "准备安装";
 
             bool wide = (welcome && m.CardExpanded) || (completed && m.AssocVisible);
-            SetCardWidth(m.PassiveUpdate ? 424 : (wide ? 476 : (welcome ? 424 : 436)));
+            if (!m.PassiveUpdate) SetCardWidth(wide ? 476 : (welcome ? 424 : 436));
 
             welcomeView.Visibility = welcome ? Visibility.Visible : Visibility.Collapsed;
             installingView.Visibility = installing ? Visibility.Visible : Visibility.Collapsed;
@@ -2848,6 +2924,7 @@ namespace GlassView.Setup
             }
             if (!m.Preview)
             {
+                NativeWindow.EnsureFramelessStyle(hwnd);
                 liveBackdropActive = NativeWindow.ApplyBackdrop(hwnd, m.LightTheme);
                 ApplyTheme();
             }
@@ -2855,6 +2932,12 @@ namespace GlassView.Setup
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
+            // WM_NCCALCSIZE: make the entire window rect client area so no Win11 caption bar appears.
+            if (msg == 0x0083 && w != IntPtr.Zero)
+            {
+                handled = true;
+                return IntPtr.Zero;
+            }
             // ssInstall asks synchronously before writing anything.
             if (msg == 0x8002 && m.State == AppView.Installing)
             {

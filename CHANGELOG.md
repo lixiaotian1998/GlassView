@@ -2,6 +2,19 @@
 
 本项目的版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。每个正式版本以 `vX.Y.Z` 标签发布，下载地址固定到对应标签。
 
+## [0.3.4](https://github.com/lixiaotian1998/GlassView/compare/v0.3.3...v0.3.4) - 2026-12-28
+
+修复应用内紧凑更新进度窗在 Windows 11 上出现原生标题栏幽灵按钮与双层套框错位的问题，并将云端发布流水线默认升级为冒烟通过后自动正式发布。
+
+### 修复
+
+- **彻底去除安装与更新窗右上角原生 `□`/`×` 幽灵按钮**：将安装向导切换为与主程序一致的真正无边框 Win32 样式（`WindowStyle.None`、剥离 `WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX` 并拦截 `WM_NCCALCSIZE` 返回 0），保留 Windows 11 原生圆角、阴影与亚克力效果
+- **消除应用内更新进度窗双层套框**：`/PASSIVE_UPDATE` 紧凑更新窗（432×264）取消内层嵌套卡片壳，整体作为单一统一的液态玻璃面板呈现，优化底部圆角留白并简化目标路径为 `%LOCALAPPDATA%\Programs\GlassView`
+
+### 工程与发布
+
+- **默认自动正式发布**：GitHub Actions Release 在 `verify` 与 `build-and-smoke` 全部通过后默认直接正式发布（正式版自动标记 Latest，测试版自动更新 Beta 通道清单），无需再手动点草稿发布
+
 ## [0.3.3](https://github.com/lixiaotian1998/GlassView/compare/v0.3.2...v0.3.3) - 2026-12-28
 
 修复无图欢迎态下打开设置/更新/引导弹窗时的底层欢迎卡片透字与毛玻璃重影问题，并提升浅色模式下弹窗与顶部提示气泡的清晰度。

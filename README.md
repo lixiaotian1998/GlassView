@@ -9,14 +9,14 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.3.3-0284c7)
+![version](https://img.shields.io/badge/version-0.3.4-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.3.3%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.3/GlassViewSetup-0.3.3-x64.exe)
-[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.3.3%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.3/GlassView-0.3.3-win64-portable.zip)
+[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.3.4%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.4/GlassViewSetup-0.3.4-x64.exe)
+[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.3.4%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.4/GlassView-0.3.4-win64-portable.zip)
 
-最新版 **v0.3.3** · 安装包约 3.3 MB · 便携版约 1.4 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
+最新版 **v0.3.4** · 安装包约 3.3 MB · 便携版约 1.4 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 

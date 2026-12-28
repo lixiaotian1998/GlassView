@@ -9,14 +9,14 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.3.3-0284c7)
+![version](https://img.shields.io/badge/version-0.3.4-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.3.3%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.3/GlassViewSetup-0.3.3-x64.exe)
-[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.3.3%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.3/GlassView-0.3.3-win64-portable.zip)
+[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.3.4%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.4/GlassViewSetup-0.3.4-x64.exe)
+[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.3.4%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.4/GlassView-0.3.4-win64-portable.zip)
 
-Latest **v0.3.3** · installer ≈ 3.3 MB · portable ≈ 1.4 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
+Latest **v0.3.4** · installer ≈ 3.3 MB · portable ≈ 1.4 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 
