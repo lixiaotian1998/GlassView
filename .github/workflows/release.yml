@@ -162,12 +162,19 @@ jobs:
             )) { $assets.Add($f) }
           }
 
+          $isDraft = ($env:AUTO_PUBLISH -eq 'false')
           $ghArgs = [System.Collections.Generic.List[string]]::new()
           $ghArgs.Add('release')
           $ghArgs.Add('create')
           $ghArgs.Add($tag)
-          if ($env:AUTO_PUBLISH -ne 'true') { $ghArgs.Add('--draft') }
-          if ($env:IS_PRE -eq 'true') { $ghArgs.Add('--prerelease') }
+          if ($isDraft) {
+            $ghArgs.Add('--draft')
+            if ($env:IS_PRE -eq 'true') { $ghArgs.Add('--prerelease') }
+          } elseif ($env:IS_PRE -eq 'true') {
+            $ghArgs.Add('--prerelease')
+          } else {
+            $ghArgs.Add('--latest')
+          }
           $ghArgs.Add('--title')
           $ghArgs.Add("琉璃看图 v$env:VERSION")
           $ghArgs.Add('--notes-file')
@@ -194,7 +201,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-          if ($env:IS_PRE -eq 'true' -and $env:AUTO_PUBLISH -eq 'true') {
+          if ($env:IS_PRE -eq 'true' -and -not $isDraft) {
             pwsh -NoProfile -File ./scripts/publish_beta.ps1 -ManifestPath "dist/latest.json" -AssetName "beta.json"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             pwsh -NoProfile -File ./scripts/publish_beta.ps1 -ManifestPath "dist/latest-v2.json" -AssetName "beta-v2.json"

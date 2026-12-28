@@ -64,7 +64,7 @@ pwsh -File .\scripts\build_release.ps1 -Offline
    - **`publish`**（`release-publication` 串行队列防覆盖）：
      - 正式版：随 Release 上传安装包、便携包、`release-notes.zh-CN.json`、`latest.json`、`beta.json`、`latest-v2.json`、`beta-v2.json`、`RELEASE_NOTES.md`、`SHA256SUMS.txt`
      - 测试版：标记 `--prerelease`；正式发布后通过 `scripts/publish_beta.ps1` 原子替换最新稳定 Release 上的 `beta.json` 与 `beta-v2.json`（仅 SemVer 更高时覆盖）
-   - 默认创建 **draft** Release 供维护者复核；若在仓库 Variables 设置 `GLASSVIEW_AUTO_PUBLISH=true` 则冒烟通过后自动正式发布
+   - 默认冒烟通过后自动正式发布（正式版自动标记 `--latest`，测试版自动更新 `beta.json` / `beta-v2.json`）；如需先停在草稿复核，可在仓库 Variables 设置 `GLASSVIEW_AUTO_PUBLISH=false`
 4. `.github/workflows/release-check.yml` 在 Release 正式发布后验证 `latest.json`、`latest-v2.json` 与所有资产哈希一致
 
 ## 回滚与撤回
