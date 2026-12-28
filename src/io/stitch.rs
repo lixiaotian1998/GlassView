@@ -85,6 +85,276 @@ impl Default for StitchOptions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StitchEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl StitchEdge {
+    pub fn direction(self) -> StitchDirection {
+        match self {
+            StitchEdge::Top | StitchEdge::Bottom => StitchDirection::Vertical,
+            StitchEdge::Left | StitchEdge::Right => StitchDirection::Horizontal,
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            StitchEdge::Top => "上方",
+            StitchEdge::Bottom => "下方",
+            StitchEdge::Left => "左侧",
+            StitchEdge::Right => "右侧",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StitchEdge::Top => "top",
+            StitchEdge::Bottom => "bottom",
+            StitchEdge::Left => "left",
+            StitchEdge::Right => "right",
+        }
+    }
+}
+
+/// Exact pixel geometry of docking a pasted image onto one of the 4 edges of the base
+/// image without scaling either image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeStitchPlan {
+    pub edge: StitchEdge,
+    pub output_width: u32,
+    pub output_height: u32,
+    /// Pixel offset where the original base image sits inside the stitched output.
+    pub base_offset: (u32, u32),
+    /// Pixel offset where the newly pasted image sits inside the stitched output.
+    pub new_offset: (u32, u32),
+    /// Exact `(x, y)` of the newly pasted image in the base image's coordinate system
+    /// (where the base image occupies `[0, base.width] × [0, base.height]`).
+    pub new_pos_in_base: (f32, f32),
+}
+
+/// Plans a 2-image edge stitch on `edge` (Top / Bottom / Left / Right), keeping both
+/// images at their exact original pixel dimensions and enforcing all stitch memory limits.
+pub fn plan_edge_stitch(
+    base: StitchSource,
+    pasted: StitchSource,
+    edge: StitchEdge,
+) -> Result<EdgeStitchPlan, String> {
+    let target = layout(&[base, pasted], edge.direction())?;
+    let (base_offset, new_offset, new_pos_in_base) = match edge {
+        StitchEdge::Top => {
+            let bx = (target.width - base.width) / 2;
+            let nx = (target.width - pasted.width) / 2;
+            (
+                (bx, pasted.height),
+                (nx, 0),
+                (nx as f32 - bx as f32, -(pasted.height as f32)),
+            )
+        }
+        StitchEdge::Bottom => {
+            let bx = (target.width - base.width) / 2;
+            let nx = (target.width - pasted.width) / 2;
+            (
+                (bx, 0),
+                (nx, base.height),
+                (nx as f32 - bx as f32, base.height as f32),
+            )
+        }
+        StitchEdge::Left => {
+            let by = (target.height - base.height) / 2;
+            let ny = (target.height - pasted.height) / 2;
+            (
+                (pasted.width, by),
+                (0, ny),
+                (-(pasted.width as f32), ny as f32 - by as f32),
+            )
+        }
+        StitchEdge::Right => {
+            let by = (target.height - base.height) / 2;
+            let ny = (target.height - pasted.height) / 2;
+            (
+                (0, by),
+                (base.width, ny),
+                (base.width as f32, ny as f32 - by as f32),
+            )
+        }
+    };
+    Ok(EdgeStitchPlan {
+        edge,
+        output_width: target.width,
+        output_height: target.height,
+        base_offset,
+        new_offset,
+        new_pos_in_base,
+    })
+}
+
+/// Composes `pasted` onto `edge` of `base` at 100% original pixel resolution.
+pub fn compose_edge_stitch(
+    base: &DecodedFrame,
+    pasted: &DecodedFrame,
+    edge: StitchEdge,
+    background: StitchBackground,
+) -> Result<(DecodedFrame, EdgeStitchPlan), String> {
+    let plan = plan_edge_stitch(
+        StitchSource {
+            width: base.width,
+            height: base.height,
+        },
+        StitchSource {
+            width: pasted.width,
+            height: pasted.height,
+        },
+        edge,
+    )?;
+    let options = StitchOptions {
+        direction: edge.direction(),
+        background,
+    };
+    let ordered: [&DecodedFrame; 2] = match edge {
+        StitchEdge::Top | StitchEdge::Left => [pasted, base],
+        StitchEdge::Bottom | StitchEdge::Right => [base, pasted],
+    };
+    let frame = compose(&ordered, options)?;
+    Ok((frame, plan))
+}
+
+/// Composes arbitrarily positioned original-resolution tiles onto their tight bounding box
+/// (used when detaching one tile from a 3+ tile stitched canvas for re-stitching).
+/// Returns `(composed_frame, origin_x, origin_y)` where `(origin_x, origin_y)` is the
+/// bounding box top-left in the input coordinate system.
+pub fn compose_positioned_tiles(
+    tiles: &[(&DecodedFrame, i32, i32)],
+    background: StitchBackground,
+) -> Result<(DecodedFrame, i32, i32), String> {
+    if tiles.is_empty() {
+        return Err("没有可合成的拼接图块".to_string());
+    }
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    for (frame, x, y) in tiles {
+        let right = x
+            .checked_add(frame.width as i32)
+            .ok_or_else(|| "图块坐标溢出".to_string())?;
+        let bottom = y
+            .checked_add(frame.height as i32)
+            .ok_or_else(|| "图块坐标溢出".to_string())?;
+        min_x = min_x.min(*x);
+        min_y = min_y.min(*y);
+        max_x = max_x.max(right);
+        max_y = max_y.max(bottom);
+    }
+    let width = (max_x - min_x).max(1) as u32;
+    let height = (max_y - min_y).max(1) as u32;
+    let pixels = (width as u64)
+        .checked_mul(height as u64)
+        .ok_or_else(|| "拼接尺寸溢出".to_string())?;
+    if pixels > MAX_STITCH_PIXELS {
+        return Err("拼接画布超出像素上限".to_string());
+    }
+    let bytes = (pixels as usize)
+        .checked_mul(4)
+        .ok_or_else(|| "拼接缓冲溢出".to_string())?;
+    if bytes > MAX_STITCH_BYTES {
+        return Err("拼接结果超出内存上限".to_string());
+    }
+    let mut out = match background {
+        StitchBackground::White => vec![255u8; bytes],
+        StitchBackground::Transparent => vec![0u8; bytes],
+    };
+    let out_stride = width as usize * 4;
+    for (frame, x, y) in tiles {
+        let ox = (*x - min_x) as usize;
+        let oy = (*y - min_y) as usize;
+        let src_stride = frame.width as usize * 4;
+        for row in 0..frame.height as usize {
+            let src_row = &frame.pixels_pbgra[row * src_stride..(row + 1) * src_stride];
+            let dst_start = (oy + row) * out_stride + ox * 4;
+            let dst_row = &mut out[dst_start..dst_start + src_stride];
+            match background {
+                StitchBackground::White => {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<4>().0.iter())
+                    {
+                        *dst = blend_over_white([src[0], src[1], src[2], src[3]]);
+                    }
+                }
+                StitchBackground::Transparent => dst_row.copy_from_slice(src_row),
+            }
+        }
+    }
+    Ok((
+        DecodedFrame {
+            width,
+            height,
+            pixels_pbgra: out,
+            delay_ms: 0,
+        },
+        min_x,
+        min_y,
+    ))
+}
+
+/// Detects which of the 4 edges of the base image a dragged overlay is targeting, with
+/// hysteresis so hovering near the threshold does not flicker.
+#[allow(clippy::too_many_arguments)]
+pub fn detect_stitch_edge(
+    base_w: f32,
+    base_h: f32,
+    overlay_x: f32,
+    overlay_y: f32,
+    overlay_w: f32,
+    overlay_h: f32,
+    zoom: f32,
+    current: Option<StitchEdge>,
+) -> Option<StitchEdge> {
+    if base_w <= 0.0 || base_h <= 0.0 || overlay_w <= 0.0 || overlay_h <= 0.0 {
+        return None;
+    }
+    let dx = (overlay_x + overlay_w * 0.5) - base_w * 0.5;
+    let dy = (overlay_y + overlay_h * 0.5) - base_h * 0.5;
+    let half_w = (base_w * 0.5).max(1.0);
+    let half_h = (base_h * 0.5).max(1.0);
+    let nx = dx / half_w;
+    let ny = dy / half_h;
+    let z = zoom.max(0.05);
+    let sc_dx = dx * z;
+    let sc_dy = dy * z;
+
+    let engaged = if current.is_some() {
+        nx.abs() >= 0.14 || ny.abs() >= 0.14 || sc_dx.abs() >= 32.0 || sc_dy.abs() >= 32.0
+    } else {
+        nx.abs() >= 0.22 || ny.abs() >= 0.22 || sc_dx.abs() >= 52.0 || sc_dy.abs() >= 52.0
+    };
+    if !engaged {
+        return None;
+    }
+
+    // Choose horizontal vs vertical by comparing relative progress toward each edge,
+    // breaking ties with raw screen distance so narrow banners and tall strips both feel natural.
+    let horiz =
+        nx.abs() > ny.abs() || ((nx.abs() - ny.abs()).abs() < 1e-4 && sc_dx.abs() > sc_dy.abs());
+    if horiz {
+        if dx < 0.0 {
+            Some(StitchEdge::Left)
+        } else {
+            Some(StitchEdge::Right)
+        }
+    } else if dy < 0.0 {
+        Some(StitchEdge::Top)
+    } else {
+        Some(StitchEdge::Bottom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StitchSource {
     pub width: u32,
     pub height: u32,
@@ -923,5 +1193,115 @@ mod tests {
         assert_eq!(px(1, 3), &[40, 50, 60, 255]);
         assert_eq!(px(2, 3), &[255, 255, 255, 255]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edge_stitch_preserves_original_dimensions_for_all_four_edges() {
+        let base = solid(4, 3, [10, 20, 30, 255]);
+        let pasted = solid(2, 3, [40, 50, 60, 255]);
+
+        // Bottom: base width (4) unchanged, height becomes 3 + 3 = 6!
+        let (bottom, bp) = compose_edge_stitch(
+            &base,
+            &pasted,
+            StitchEdge::Bottom,
+            StitchBackground::Transparent,
+        )
+        .unwrap();
+        assert_eq!((bottom.width, bottom.height), (4, 6));
+        assert_eq!(bp.base_offset, (0, 0));
+        assert_eq!(bp.new_offset, (1, 3));
+        assert_eq!(bp.new_pos_in_base, (1.0, 3.0));
+        assert_eq!(&bottom.pixels_pbgra[0..4], &[10, 20, 30, 255]);
+        let p_off = (3 * 4 + 1) * 4;
+        assert_eq!(&bottom.pixels_pbgra[p_off..p_off + 4], &[40, 50, 60, 255]);
+
+        // Top: pasted sits at y=0, base shifts down to y=3.
+        let (top, tp) = compose_edge_stitch(
+            &base,
+            &pasted,
+            StitchEdge::Top,
+            StitchBackground::Transparent,
+        )
+        .unwrap();
+        assert_eq!((top.width, top.height), (4, 6));
+        assert_eq!(tp.base_offset, (0, 3));
+        assert_eq!(tp.new_offset, (1, 0));
+        assert_eq!(tp.new_pos_in_base, (1.0, -3.0));
+        assert_eq!(&top.pixels_pbgra[4..8], &[40, 50, 60, 255]);
+        let b_off = (3 * 4) * 4;
+        assert_eq!(&top.pixels_pbgra[b_off..b_off + 4], &[10, 20, 30, 255]);
+
+        // Right: base height (3) unchanged, width becomes 4 + 2 = 6.
+        let (right, rp) = compose_edge_stitch(
+            &base,
+            &pasted,
+            StitchEdge::Right,
+            StitchBackground::Transparent,
+        )
+        .unwrap();
+        assert_eq!((right.width, right.height), (6, 3));
+        assert_eq!(rp.base_offset, (0, 0));
+        assert_eq!(rp.new_offset, (4, 0));
+        assert_eq!(rp.new_pos_in_base, (4.0, 0.0));
+        assert_eq!(&right.pixels_pbgra[4 * 4..4 * 4 + 4], &[40, 50, 60, 255]);
+
+        // Left: pasted sits at x=0, base shifts right to x=2.
+        let (left, lp) = compose_edge_stitch(
+            &base,
+            &pasted,
+            StitchEdge::Left,
+            StitchBackground::Transparent,
+        )
+        .unwrap();
+        assert_eq!((left.width, left.height), (6, 3));
+        assert_eq!(lp.base_offset, (2, 0));
+        assert_eq!(lp.new_offset, (0, 0));
+        assert_eq!(lp.new_pos_in_base, (-2.0, 0.0));
+        assert_eq!(&left.pixels_pbgra[0..4], &[40, 50, 60, 255]);
+        assert_eq!(&left.pixels_pbgra[2 * 4..2 * 4 + 4], &[10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn detect_stitch_edge_identifies_all_four_edges_and_respects_center_deadzone() {
+        // Centered overlay: no edge engaged.
+        assert_eq!(
+            detect_stitch_edge(400.0, 300.0, 100.0, 75.0, 200.0, 150.0, 1.0, None),
+            None
+        );
+        // Dragged downward: Bottom.
+        assert_eq!(
+            detect_stitch_edge(400.0, 300.0, 100.0, 160.0, 200.0, 150.0, 1.0, None),
+            Some(StitchEdge::Bottom)
+        );
+        // Dragged upward: Top.
+        assert_eq!(
+            detect_stitch_edge(400.0, 300.0, 100.0, -20.0, 200.0, 150.0, 1.0, None),
+            Some(StitchEdge::Top)
+        );
+        // Dragged left: Left.
+        assert_eq!(
+            detect_stitch_edge(400.0, 300.0, -30.0, 75.0, 200.0, 150.0, 1.0, None),
+            Some(StitchEdge::Left)
+        );
+        // Dragged right: Right.
+        assert_eq!(
+            detect_stitch_edge(400.0, 300.0, 230.0, 75.0, 200.0, 150.0, 1.0, None),
+            Some(StitchEdge::Right)
+        );
+    }
+
+    #[test]
+    fn compose_positioned_tiles_computes_tight_bounds_when_detaching_from_three_tiles() {
+        let a = solid(2, 2, [10, 20, 30, 255]);
+        let c = solid(2, 2, [70, 80, 90, 255]);
+        // Imagine B at (0, 2) was detached, leaving A at (0, 0) and C at (2, 0).
+        let (out, ox, oy) =
+            compose_positioned_tiles(&[(&a, 4, 6), (&c, 6, 6)], StitchBackground::Transparent)
+                .unwrap();
+        assert_eq!((ox, oy), (4, 6));
+        assert_eq!((out.width, out.height), (4, 2));
+        assert_eq!(&out.pixels_pbgra[0..4], &[10, 20, 30, 255]);
+        assert_eq!(&out.pixels_pbgra[2 * 4..2 * 4 + 4], &[70, 80, 90, 255]);
     }
 }

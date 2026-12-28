@@ -9,14 +9,14 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.3.0-0284c7)
+![version](https://img.shields.io/badge/version-0.3.2-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.3.0%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.0/GlassViewSetup-0.3.0-x64.exe)
-[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.3.0%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.0/GlassView-0.3.0-win64-portable.zip)
+[![Download Installer](https://img.shields.io/badge/%E2%AC%87%20Download%20Installer-v0.3.2%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.2/GlassViewSetup-0.3.2-x64.exe)
+[![Download Portable](https://img.shields.io/badge/%E2%AC%87%20Download%20Portable-v0.3.2%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.2/GlassView-0.3.2-win64-portable.zip)
 
-Latest **v0.3.0** · installer ≈ 3.8 MB · portable ≈ 1.3 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
+Latest **v0.3.2** · installer ≈ 3.3 MB · portable ≈ 1.4 MB · [all releases & notes](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 
@@ -29,8 +29,8 @@ Latest **v0.3.0** · installer ≈ 3.8 MB · portable ≈ 1.3 MB · [all release
 5. **Original-size stitching** — open the stitch dialog from the welcome screen, context menu, multi-file open or by dropping several images; choose vertical/horizontal, white/transparent, reorder or remove, and append with drag-and-drop or `Ctrl+V`. Up to 20 images keep their exact pixel dimensions; animations use the first frame with an explicit label; the background composite opens straight in annotate mode without modifying sources.
 6. **Immersive viewing** — `F11` borderless fullscreen (controls fade out when the mouse rests; exiting restores the exact window rect and maximized state); `F5` slideshow (2 / 3 / 5 s intervals, `Space` pauses and resumes, auto-pauses on dialogs, editing or compare).
 7. **Broad format support** — built-in decoders for PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI and more; HEIC / AVIF / RAW through system WIC extensions; ICC color management and tiled loading for huge images.
-8. **Liquid glass UI** — real-time frosted-glass compositing inside the Direct2D canvas, dark / light themes, adjustable window opacity; the top bar, toolbar, popovers and context menu share the same translucent look.
-9. **Small and dependable** — the installer is about 3.8 MB and installs per-user with no admin rights; Windows 10 acrylic fallback, D3D11 WARP software-rendering fallback, and HTTPS-verified auto-update built in; portable installs download the matching portable ZIP.
+8. **Liquid glass UI** — real-time frosted-glass compositing inside the Direct2D canvas, dark / light themes with a one-click top-bar toggle, a 2-column settings center and 3-step first-run onboarding, and adjustable window opacity across every surface.
+9. **Small and dependable** — the installer is about 3.3 MB with a native Liquid Glass single-window wizard that installs per-user with no admin rights and detects in-place upgrades; Windows 10 acrylic fallback, D3D11 WARP software-rendering fallback, and Stable/Beta dual-channel auto-update with resumable downloads and Ed25519 + SHA-256 verification.
 
 ## Screenshots
 

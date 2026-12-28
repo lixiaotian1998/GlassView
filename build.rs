@@ -6,7 +6,9 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=assets/icons/glassview.ico");
     println!("cargo:rerun-if-changed=ui/index.html");
+    println!("cargo:rerun-if-changed=CHANGELOG.md");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-env-changed=GLASSVIEW_UPDATE_PUBLIC_KEY");
 
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
     let (major, minor, patch) = parse_version(&version);
@@ -26,9 +28,9 @@ fn main() {
             manifest_template.replace("__APP_VERSION_4__", &format!("{major}.{minor}.{patch}.0")),
         )
         .expect("write generated app.manifest");
-        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bin=glassview=/MANIFEST:EMBED");
         println!(
-            "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
+            "cargo:rustc-link-arg-bin=glassview=/MANIFESTINPUT:{}",
             manifest_path.display()
         );
 
@@ -68,7 +70,7 @@ fn main() {
                 ])
                 .status();
             if matches!(status, Ok(s) if s.success()) && res_path.exists() {
-                println!("cargo:rustc-link-arg={}", res_path.display());
+                println!("cargo:rustc-link-arg-bin=glassview={}", res_path.display());
             } else {
                 println!("cargo:warning=rc.exe failed to compile assets/app.rc");
             }

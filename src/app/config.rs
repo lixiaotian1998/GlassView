@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::app::folder_nav::SortMode;
-use crate::updater::DEFAULT_MANIFEST_URL;
+use crate::updater::{self, DEFAULT_MANIFEST_URL};
 
 /// P2-3: JPEG export quality bounds — the slider, `AppConfig::clamp` and the host parser
 /// all agree on 60..=100 with a default of 92 (the P2-3 aligned spec). WebP export is
@@ -84,6 +84,32 @@ impl BgPlate {
     }
 }
 
+/// Release channel followed by the in-app updater (Stable receives official releases only;
+/// Beta also receives prereleases such as `0.4.0-beta.1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+}
+
+impl UpdateChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UpdateChannel::Stable => "stable",
+            UpdateChannel::Beta => "beta",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        if s.trim().eq_ignore_ascii_case("beta") {
+            UpdateChannel::Beta
+        } else {
+            UpdateChannel::Stable
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     /// Window translucent canvas backdrop opacity (0.05..=1.0)
@@ -99,6 +125,16 @@ pub struct AppConfig {
     pub auto_hide_chrome: bool,
     pub auto_check_updates: bool,
     pub update_manifest_url: String,
+    /// Stable (default) or Beta update channel.
+    pub update_channel: UpdateChannel,
+    /// Show the structured "What's New" modal once on the first launch after an update.
+    pub show_notes_after_update: bool,
+    /// Last version whose post-update notes were acknowledged (or initialized on fresh install).
+    pub last_seen_version: String,
+    /// Version explicitly muted via "此版本不再提醒".
+    pub dismissed_update_version: String,
+    /// Whether the 3-step first-run onboarding guide has been finished or skipped.
+    pub onboarding_completed: bool,
     /// P2-1: bottom thumbnail filmstrip (toggled with T / the dock button / the context
     /// menu). Off by default — opt-in chrome, persisted across sessions.
     pub filmstrip_visible: bool,
@@ -129,6 +165,11 @@ impl Default for AppConfig {
             auto_hide_chrome: true,
             auto_check_updates: true,
             update_manifest_url: DEFAULT_MANIFEST_URL.to_string(),
+            update_channel: UpdateChannel::Stable,
+            show_notes_after_update: true,
+            last_seen_version: String::new(),
+            dismissed_update_version: String::new(),
+            onboarding_completed: false,
             filmstrip_visible: false,
             jpeg_quality: JPEG_QUALITY_DEFAULT,
             pixel_grid: true,
@@ -146,6 +187,9 @@ impl AppConfig {
         self.blur_radius = self.blur_radius.clamp(8, 36);
         self.jpeg_quality = self.jpeg_quality.clamp(JPEG_QUALITY_MIN, JPEG_QUALITY_MAX);
         self.slideshow_interval_ms = snap_slideshow_interval(self.slideshow_interval_ms);
+        self.update_manifest_url = updater::normalize_manifest_url(&self.update_manifest_url);
+        self.last_seen_version = sanitize_version_token(&self.last_seen_version);
+        self.dismissed_update_version = sanitize_version_token(&self.dismissed_update_version);
     }
 
     pub fn config_path() -> PathBuf {
@@ -176,7 +220,11 @@ impl AppConfig {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        Self::from_json(&raw)
+        let (cfg, repaired) = Self::from_json_with_repair(&raw);
+        if repaired {
+            cfg.save();
+        }
+        cfg
     }
 
     pub fn save(&self) {
@@ -189,12 +237,11 @@ impl AppConfig {
     }
 
     pub fn to_json(&self) -> String {
-        let escaped_url = self
-            .update_manifest_url
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
+        let escaped_url = escape_json_str(&self.update_manifest_url);
+        let escaped_seen = escape_json_str(&self.last_seen_version);
+        let escaped_dismissed = escape_json_str(&self.dismissed_update_version);
         format!(
-            "{{\n  \"window_opacity\": {:.3},\n  \"pill_opacity\": {:.3},\n  \"blur_radius\": {},\n  \"theme_mode\": \"{}\",\n  \"bg_plate\": \"{}\",\n  \"single_instance\": {},\n  \"auto_hide_chrome\": {},\n  \"auto_check_updates\": {},\n  \"update_manifest_url\": \"{}\",\n  \"filmstrip_visible\": {},\n  \"jpeg_quality\": {},\n  \"pixel_grid\": {},\n  \"sort_mode\": \"{}\",\n  \"sort_ascending\": {},\n  \"slideshow_interval_ms\": {}\n}}\n",
+            "{{\n  \"window_opacity\": {:.3},\n  \"pill_opacity\": {:.3},\n  \"blur_radius\": {},\n  \"theme_mode\": \"{}\",\n  \"bg_plate\": \"{}\",\n  \"single_instance\": {},\n  \"auto_hide_chrome\": {},\n  \"auto_check_updates\": {},\n  \"update_manifest_url\": \"{}\",\n  \"update_channel\": \"{}\",\n  \"show_notes_after_update\": {},\n  \"last_seen_version\": \"{}\",\n  \"dismissed_update_version\": \"{}\",\n  \"onboarding_completed\": {},\n  \"filmstrip_visible\": {},\n  \"jpeg_quality\": {},\n  \"pixel_grid\": {},\n  \"sort_mode\": \"{}\",\n  \"sort_ascending\": {},\n  \"slideshow_interval_ms\": {}\n}}\n",
             self.window_opacity,
             self.pill_opacity,
             self.blur_radius,
@@ -204,6 +251,11 @@ impl AppConfig {
             self.auto_hide_chrome,
             self.auto_check_updates,
             escaped_url,
+            self.update_channel.as_str(),
+            self.show_notes_after_update,
+            escaped_seen,
+            escaped_dismissed,
+            self.onboarding_completed,
             self.filmstrip_visible,
             self.jpeg_quality,
             self.pixel_grid,
@@ -213,36 +265,70 @@ impl AppConfig {
         )
     }
 
+    #[cfg(test)]
     pub fn from_json(raw: &str) -> Self {
+        Self::from_json_with_repair(raw).0
+    }
+
+    fn from_json_with_repair(raw: &str) -> (Self, bool) {
         let mut cfg = Self::default();
+        let mut parsed_url: Option<String> = None;
+        let mut had_legacy_key = false;
         if let Some(v) = extract_f32(raw, "window_opacity") {
             cfg.window_opacity = v;
+            had_legacy_key = true;
         }
         if let Some(v) = extract_f32(raw, "pill_opacity") {
             cfg.pill_opacity = v;
+            had_legacy_key = true;
         }
         if let Some(v) = extract_u32(raw, "blur_radius") {
             cfg.blur_radius = v;
+            had_legacy_key = true;
         }
         if let Some(v) = extract_str(raw, "theme_mode") {
             cfg.theme_mode = ThemeMode::from_str(&v);
+            had_legacy_key = true;
         }
         if let Some(v) = extract_str(raw, "bg_plate") {
             cfg.bg_plate = BgPlate::from_str(&v);
+            had_legacy_key = true;
         }
         if let Some(v) = extract_bool(raw, "single_instance") {
             cfg.single_instance = v;
+            had_legacy_key = true;
         }
         if let Some(v) = extract_bool(raw, "auto_hide_chrome") {
             cfg.auto_hide_chrome = v;
+            had_legacy_key = true;
         }
         if let Some(v) = extract_bool(raw, "auto_check_updates") {
             cfg.auto_check_updates = v;
+            had_legacy_key = true;
         }
         if let Some(v) = extract_str(raw, "update_manifest_url") {
-            if !v.is_empty() {
-                cfg.update_manifest_url = v;
-            }
+            parsed_url = Some(v.clone());
+            cfg.update_manifest_url = v;
+            had_legacy_key = true;
+        }
+        if let Some(v) = extract_str(raw, "update_channel") {
+            cfg.update_channel = UpdateChannel::from_str(&v);
+        }
+        if let Some(v) = extract_bool(raw, "show_notes_after_update") {
+            cfg.show_notes_after_update = v;
+        }
+        if let Some(v) = extract_str(raw, "last_seen_version") {
+            cfg.last_seen_version = v;
+        }
+        if let Some(v) = extract_str(raw, "dismissed_update_version") {
+            cfg.dismissed_update_version = v;
+        }
+        if let Some(v) = extract_bool(raw, "onboarding_completed") {
+            cfg.onboarding_completed = v;
+        } else if had_legacy_key {
+            // Existing users upgrading from an older config.json without onboarding_completed
+            // should not be forced through first-run setup; they can still reopen it in About.
+            cfg.onboarding_completed = true;
         }
         if let Some(v) = extract_bool(raw, "filmstrip_visible") {
             cfg.filmstrip_visible = v;
@@ -266,7 +352,28 @@ impl AppConfig {
             cfg.slideshow_interval_ms = v;
         }
         cfg.clamp();
-        cfg
+        let repaired = parsed_url
+            .as_deref()
+            .is_some_and(|raw_url| raw_url != cfg.update_manifest_url);
+        (cfg, repaired)
+    }
+}
+
+fn escape_json_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn sanitize_version_token(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    {
+        String::new()
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -326,6 +433,11 @@ mod tests {
             auto_hide_chrome: false,
             auto_check_updates: false,
             update_manifest_url: "https://cdn.example.com/latest.json".to_string(),
+            update_channel: UpdateChannel::Beta,
+            show_notes_after_update: false,
+            last_seen_version: "0.3.1".to_string(),
+            dismissed_update_version: "0.4.0-beta.1".to_string(),
+            onboarding_completed: true,
             filmstrip_visible: true,
             jpeg_quality: 78,
             pixel_grid: false,
@@ -341,6 +453,11 @@ mod tests {
         assert_eq!(parsed.bg_plate, BgPlate::Dark);
         assert!(parsed.single_instance);
         assert!(!parsed.auto_hide_chrome);
+        assert_eq!(parsed.update_channel, UpdateChannel::Beta);
+        assert!(!parsed.show_notes_after_update);
+        assert_eq!(parsed.last_seen_version, "0.3.1");
+        assert_eq!(parsed.dismissed_update_version, "0.4.0-beta.1");
+        assert!(parsed.onboarding_completed);
         // P2-1: the filmstrip toggle round-trips through config.json.
         assert!(parsed.filmstrip_visible);
         // P2-3: the JPEG export quality round-trips through config.json.
@@ -363,6 +480,12 @@ mod tests {
         assert_eq!(legacy.sort_mode, SortMode::Name);
         assert!(legacy.sort_ascending);
         assert_eq!(legacy.slideshow_interval_ms, 3000);
+        assert_eq!(legacy.update_channel, UpdateChannel::Stable);
+        assert!(legacy.show_notes_after_update);
+        assert!(!legacy.onboarding_completed);
+        // Existing pre-onboarding config with real user keys skips forced first-run wizard.
+        let upgraded = AppConfig::from_json(r#"{"window_opacity": 0.78, "theme_mode": "dark"}"#);
+        assert!(upgraded.onboarding_completed);
         let sorted = AppConfig::from_json(
             "{\n  \"sort_mode\": \"modified\",\n  \"sort_ascending\": false,\n  \"slideshow_interval_ms\": 5000\n}",
         );
@@ -434,5 +557,45 @@ mod tests {
             AppConfig::from_json("{\n  \"bg_plate\": \"light\"\n}").bg_plate,
             BgPlate::Light
         );
+    }
+
+    #[test]
+    fn update_source_self_heals_retired_and_invalid_urls() {
+        let retired = AppConfig::from_json(
+            r#"{"update_manifest_url":"https://github.com/glassview-app/GlassView/releases/latest/download/latest.json"}"#,
+        );
+        assert_eq!(retired.update_manifest_url, DEFAULT_MANIFEST_URL);
+
+        let (repaired, changed) = AppConfig::from_json_with_repair(
+            r#"{"update_manifest_url":"https://github.com/glassview-app/GlassView/releases/latest/download/latest.json"}"#,
+        );
+        assert!(changed);
+        assert_eq!(repaired.update_manifest_url, DEFAULT_MANIFEST_URL);
+
+        let custom = "https://cdn.example.com/latest.json";
+        let (custom_cfg, custom_changed) =
+            AppConfig::from_json_with_repair(&format!(r#"{{"update_manifest_url":"{custom}"}}"#));
+        assert!(!custom_changed);
+        assert_eq!(custom_cfg.update_manifest_url, custom);
+
+        let (trimmed_cfg, trimmed_changed) = AppConfig::from_json_with_repair(&format!(
+            r#"{{"update_manifest_url":"  {custom}  "}}"#
+        ));
+        assert!(trimmed_changed);
+        assert_eq!(trimmed_cfg.update_manifest_url, custom);
+
+        assert_eq!(
+            AppConfig::from_json(r#"{"update_manifest_url":"http://cdn.example.com/latest.json"}"#)
+                .update_manifest_url,
+            DEFAULT_MANIFEST_URL
+        );
+        assert_eq!(
+            AppConfig::from_json(r#"{"update_manifest_url":""}"#).update_manifest_url,
+            DEFAULT_MANIFEST_URL
+        );
+        let (_, unchanged) = AppConfig::from_json_with_repair(&format!(
+            r#"{{"update_manifest_url":"{DEFAULT_MANIFEST_URL}"}}"#
+        ));
+        assert!(!unchanged);
     }
 }

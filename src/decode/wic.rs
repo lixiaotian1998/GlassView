@@ -795,7 +795,7 @@ mod tests {
             let start = HEADER_LEN + table_len + payload.len();
             entries.push((**sig, start as u32, data.len() as u32));
             payload.extend_from_slice(data);
-            while payload.len() % 4 != 0 {
+            while !payload.len().is_multiple_of(4) {
                 payload.push(0);
             }
         }

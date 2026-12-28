@@ -488,6 +488,18 @@ impl AnnotationItem {
                         x2 = pt.x;
                         y2 = pt.y;
                     }
+                    HandleKind::Top => {
+                        y1 = pt.y;
+                    }
+                    HandleKind::Bottom => {
+                        y2 = pt.y;
+                    }
+                    HandleKind::Left => {
+                        x1 = pt.x;
+                    }
+                    HandleKind::Right => {
+                        x2 = pt.x;
+                    }
                     _ => {}
                 }
                 *rect = RectF::from_points(PointF { x: x1, y: y1 }, PointF { x: x2, y: y2 });
@@ -502,36 +514,56 @@ impl AnnotationItem {
                 (HandleKind::ArrowStart, *start),
                 (HandleKind::ArrowEnd, *end),
             ],
-            AnnotationKind::RectBox { rect, .. } | AnnotationKind::Mosaic { rect, .. } => vec![
-                (
-                    HandleKind::TopLeft,
-                    PointF {
-                        x: rect.x,
-                        y: rect.y,
-                    },
-                ),
-                (
-                    HandleKind::TopRight,
-                    PointF {
-                        x: rect.right(),
-                        y: rect.y,
-                    },
-                ),
-                (
-                    HandleKind::BottomLeft,
-                    PointF {
-                        x: rect.x,
-                        y: rect.bottom(),
-                    },
-                ),
-                (
-                    HandleKind::BottomRight,
-                    PointF {
-                        x: rect.right(),
-                        y: rect.bottom(),
-                    },
-                ),
-            ],
+            AnnotationKind::RectBox { rect, .. } | AnnotationKind::Mosaic { rect, .. } => {
+                let mx = rect.x + rect.w * 0.5;
+                let my = rect.y + rect.h * 0.5;
+                vec![
+                    (
+                        HandleKind::TopLeft,
+                        PointF {
+                            x: rect.x,
+                            y: rect.y,
+                        },
+                    ),
+                    (
+                        HandleKind::TopRight,
+                        PointF {
+                            x: rect.right(),
+                            y: rect.y,
+                        },
+                    ),
+                    (
+                        HandleKind::BottomLeft,
+                        PointF {
+                            x: rect.x,
+                            y: rect.bottom(),
+                        },
+                    ),
+                    (
+                        HandleKind::BottomRight,
+                        PointF {
+                            x: rect.right(),
+                            y: rect.bottom(),
+                        },
+                    ),
+                    (HandleKind::Top, PointF { x: mx, y: rect.y }),
+                    (
+                        HandleKind::Bottom,
+                        PointF {
+                            x: mx,
+                            y: rect.bottom(),
+                        },
+                    ),
+                    (HandleKind::Left, PointF { x: rect.x, y: my }),
+                    (
+                        HandleKind::Right,
+                        PointF {
+                            x: rect.right(),
+                            y: my,
+                        },
+                    ),
+                ]
+            }
             AnnotationKind::Callout { .. } => {
                 let bb = self.bounding_box();
                 vec![
@@ -632,6 +664,10 @@ pub enum HandleKind {
     TopRight,
     BottomLeft,
     BottomRight,
+    Top,
+    Bottom,
+    Left,
+    Right,
     ArrowStart,
     ArrowEnd,
 }
@@ -659,6 +695,8 @@ pub struct AnnotationDocument {
     pub crop: Option<RectF>,
     pub flip_h: bool,
     pub rotation_quarter: u8,
+    /// True when the document has unsaved pixel composition (e.g. interactive drag-stitch).
+    pub unsaved_canvas: bool,
     pub dirty: bool,
     saved: SavedCheckpoint,
     next_id: u64,
@@ -674,6 +712,7 @@ impl Default for AnnotationDocument {
             crop: None,
             flip_h: false,
             rotation_quarter: 0,
+            unsaved_canvas: false,
             dirty: false,
             saved: SavedCheckpoint {
                 items: Vec::new(),
@@ -695,10 +734,44 @@ impl AnnotationDocument {
 
     /// True when the document differs from its last saved checkpoint.
     pub fn has_unsaved_edits(&self) -> bool {
-        self.items != self.saved.items
+        self.unsaved_canvas
+            || self.items != self.saved.items
             || self.crop != self.saved.crop
             || self.flip_h != self.saved.flip_h
             || self.rotation_quarter != self.saved.rotation_quarter
+    }
+
+    /// Translates all existing annotations (and undo/redo snapshots) by `(dx, dy)` when the
+    /// underlying canvas expands on the top or left during an edge stitch.
+    pub fn shift_for_canvas_offset(&mut self, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        for item in &mut self.items {
+            item.translate(dx, dy);
+        }
+        if let Some(c) = &mut self.crop {
+            c.x += dx;
+            c.y += dy;
+        }
+        for snap in &mut self.undo_stack {
+            for item in &mut snap.items {
+                item.translate(dx, dy);
+            }
+            if let Some(c) = &mut snap.crop {
+                c.x += dx;
+                c.y += dy;
+            }
+        }
+        for snap in &mut self.redo_stack {
+            for item in &mut snap.items {
+                item.translate(dx, dy);
+            }
+            if let Some(c) = &mut snap.crop {
+                c.x += dx;
+                c.y += dy;
+            }
+        }
     }
 
     /// True when an annotation, crop or transform needs to be composed.
@@ -746,6 +819,7 @@ impl AnnotationDocument {
             flip_h: self.flip_h,
             rotation_quarter: self.rotation_quarter,
         };
+        self.unsaved_canvas = false;
         self.dirty = false;
     }
 

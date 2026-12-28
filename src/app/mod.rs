@@ -1,5 +1,6 @@
 pub mod compare;
 pub mod config;
+pub mod default_apps;
 pub mod eyedropper;
 pub mod folder_nav;
 pub mod preload;

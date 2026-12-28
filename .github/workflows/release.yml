@@ -3,30 +3,30 @@ name: Release
 on:
   push:
     tags:
-      - "v*.*.*"
+      - "v*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without leading v (e.g. 0.3.0)"
+        description: "Version without leading v (e.g. 0.4.0 or 0.4.0-beta.1)"
         required: true
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build-and-draft:
-    runs-on: windows-latest
-    timeout-minutes: 45
+  verify:
+    name: Verify tag and metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ". -> target"
-      - name: Format check
-        shell: pwsh
-        run: cargo fmt --all -- --check
-      - name: Verify tag and version metadata
+          fetch-depth: 0
+      - name: Verify tag, Cargo.toml, CHANGELOG and main ancestry
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
@@ -37,29 +37,31 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($tag) -and -not [string]::IsNullOrWhiteSpace($inputVersion)) {
             $tag = "v$($inputVersion.TrimStart('v'))"
           }
-          $requireTag = if ($env:GITHUB_REF_TYPE -eq 'tag') { '-RequireTag' } else { '' }
-          if ($requireTag) {
-            pwsh -NoProfile -File .\scripts\check_version.ps1 -Tag $tag -RequireTag
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            pwsh -NoProfile -File .\scripts\check_version.ps1 -Tag $tag -RequireTag -RequireOnMain
           } elseif ($tag) {
             pwsh -NoProfile -File .\scripts\check_version.ps1 -Tag $tag
           } else {
             pwsh -NoProfile -File .\scripts\check_version.ps1
           }
-      - name: Clippy
-        shell: pwsh
-        run: cargo clippy --all-targets --locked -- -D warnings
+
+  build-and-smoke:
+    name: Build, sign and smoke test (x64)
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
       - name: Install Inno Setup 6
         shell: pwsh
         run: choco install innosetup --no-progress -y
-      - name: Build release assets
-        shell: pwsh
-        run: |
-          $version = "${{ github.event.inputs.version }}"
-          if ([string]::IsNullOrWhiteSpace($version)) {
-            $version = "${{ github.ref_name }}".TrimStart('v')
-          }
-          pwsh -NoProfile -File .\scripts\build_release.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Resolve version
         id: version
         shell: pwsh
@@ -68,23 +70,103 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($version)) {
             $version = "${{ github.ref_name }}".TrimStart('v')
           }
+          $isPre = if ($version.Contains('-')) { 'true' } else { 'false' }
           "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Create draft GitHub Release
+          "is_prerelease=$isPre" >> $env:GITHUB_OUTPUT
+      - name: Build, test, package and sign release assets
+        shell: pwsh
+        env:
+          GLASSVIEW_SIGNING_PRIVATE_KEY: ${{ secrets.GLASSVIEW_SIGNING_PRIVATE_KEY }}
+          GLASSVIEW_UPDATE_PUBLIC_KEY: ${{ vars.GLASSVIEW_UPDATE_PUBLIC_KEY }}
+        run: |
+          pwsh -NoProfile -File .\scripts\build_release.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Silent install & uninstall smoke test
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Resolve-Path "dist\GlassViewSetup-$env:VERSION-x64.exe").Path
+          $dir = Join-Path $env:RUNNER_TEMP 'glassview-smoke'
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Silent install failed with exit code $($p.ExitCode)" }
+          $exe = Join-Path $dir 'glassview.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Installed binary missing: $exe" }
+          $shown = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+          if (-not $shown.StartsWith(($env:VERSION -split '-')[0])) {
+            throw "Installed ProductVersion mismatch: expected $env:VERSION, got $shown"
+          }
+          $unins = Join-Path $dir 'unins000.exe'
+          if (-not (Test-Path -LiteralPath $unins)) { throw "Uninstaller missing: $unins" }
+          $u = Start-Process $unins -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($u.ExitCode)" }
+          if (Test-Path -LiteralPath $exe) { throw "Binary remained after uninstall: $exe" }
+          Write-Host "[smoke] PASS: silent install + version + uninstall verified for v$env:VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glassview-release-dist
+          path: dist/
+          retention-days: 3
+
+  publish:
+    name: Publish GitHub Release
+    needs: build-and-smoke
+    concurrency:
+      group: release-publication
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: glassview-release-dist
+          path: dist
+      - name: Create or update GitHub Release and channel feeds
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.build-and-smoke.outputs.version }}
+          IS_PRE: ${{ needs.build-and-smoke.outputs.is_prerelease }}
+          AUTO_PUBLISH: ${{ vars.GLASSVIEW_AUTO_PUBLISH }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $tag = "v$env:VERSION"
-          $assets = @(
-            "dist\GlassViewSetup-$env:VERSION-x64.exe",
-            "dist\GlassView-$env:VERSION-win64-portable.zip",
-            "dist\latest.json",
-            "dist\RELEASE_NOTES.md",
-            "dist\SHA256SUMS.txt"
+          $baseAssets = @(
+            "dist/GlassViewSetup-$env:VERSION-x64.exe",
+            "dist/GlassView-$env:VERSION-win64-portable.zip",
+            "dist/release-notes.zh-CN.json",
+            "dist/RELEASE_NOTES.md",
+            "dist/SHA256SUMS.txt"
           )
-          if (gh release view $tag 2>$null) {
-            gh release upload $tag @assets --clobber
+          $draftFlag = if ($env:AUTO_PUBLISH -eq 'true') { @() } else { @('--draft') }
+
+          if ($env:IS_PRE -eq 'true') {
+            if (gh release view $tag 2>$null) {
+              gh release upload $tag @baseAssets --clobber
+            } else {
+              gh release create $tag @baseAssets @draftFlag --prerelease --title "琉璃看图 v$env:VERSION" --notes-file "dist/RELEASE_NOTES.md"
+            }
+            if ($env:AUTO_PUBLISH -eq 'true') {
+              pwsh -NoProfile -File ./scripts/publish_beta.ps1 -ManifestPath "dist/latest.json" -AssetName "beta.json"
+              pwsh -NoProfile -File ./scripts/publish_beta.ps1 -ManifestPath "dist/latest-v2.json" -AssetName "beta-v2.json"
+            }
           } else {
-            gh release create $tag @assets --draft --title "琉璃看图 v$env:VERSION" --notes-file "dist\RELEASE_NOTES.md"
+            Copy-Item "dist/latest.json" "dist/beta.json" -Force
+            Copy-Item "dist/latest-v2.json" "dist/beta-v2.json" -Force
+            $stableAssets = $baseAssets + @(
+              "dist/latest.json",
+              "dist/beta.json",
+              "dist/latest-v2.json",
+              "dist/beta-v2.json"
+            )
+            if (gh release view $tag 2>$null) {
+              gh release upload $tag @stableAssets --clobber
+            } else {
+              gh release create $tag @stableAssets @draftFlag --title "琉璃看图 v$env:VERSION" --notes-file "dist/RELEASE_NOTES.md"
+            }
           }

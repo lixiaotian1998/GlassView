@@ -5,17 +5,19 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_COPY,
-    D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
     ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_WRAP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_WRAP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
@@ -43,6 +45,7 @@ use crate::app::compare::{self, CompareMode, CompareSpec};
 use crate::app::config::BgPlate;
 use crate::decode::DecodedFrame;
 use crate::editor::document::{AnnotationDocument, AnnotationItem, EditorMode, PointF, RectF};
+use crate::io::stitch::StitchEdge;
 use crate::render::annotations::{
     create_dwrite_factory, draw_annotation_item, draw_crop_overlay, draw_selection_handles,
     rgb_to_d2d,
@@ -883,11 +886,45 @@ unsafe fn draw_image_upload(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct ViewTransform {
     pub zoom: f32,
     pub fit_mode: bool,
     pub pan_x: f32,
     pub pan_y: f32,
+}
+
+/// Live visual parameters for the interactive drag-to-stitch pasted image overlay.
+#[derive(Clone, Copy, Debug)]
+pub struct PasteOverlayRender {
+    /// Current top-left position of the floating pasted image in base image coordinates.
+    pub x: f32,
+    pub y: f32,
+    /// Visual elevation in `[0.0, 1.0]`: `1.0` while floating above the canvas, eases to
+    /// `0.0` as the pasted image locks into place along an edge.
+    pub elevation: f32,
+    /// Currently engaged stitch edge (`Top / Bottom / Left / Right`), if any.
+    pub hovered_edge: Option<StitchEdge>,
+    /// Target dock rectangle in base image coordinates when `hovered_edge` is `Some`.
+    pub dock_rect: Option<RectF>,
+    /// Smoothly animated visibility `[0.0, 1.0]` of the magnetic dock zone preview.
+    pub dock_alpha: f32,
+    /// Seam merge highlight progress `[0.0, 1.0]` during snap-in commit.
+    pub merge_pulse: f32,
+    /// Elapsed seconds driving the animated dashed dock outline.
+    pub phase_sec: f32,
+    /// True while the user is actively dragging the floating pasted image.
+    pub dragging: bool,
+}
+
+/// Screen-space circular progress ring shown during a long-press on a stitched tile before
+/// it detaches into floating re-stitch mode.
+#[derive(Clone, Copy, Debug)]
+pub struct LongPressRingRender {
+    pub screen_x: f32,
+    pub screen_y: f32,
+    /// Progress in `(0.0, 1.0]`.
+    pub progress: f32,
 }
 
 impl Default for ViewTransform {
@@ -1032,6 +1069,12 @@ pub struct Renderer {
     image_b_has_alpha: bool,
     /// P3-3: compare layout (split-wipe / side-by-side); `None` = normal single picture.
     compare: Option<CompareSpec>,
+    /// Floating pasted image texture for interactive 4-edge drag-to-stitch.
+    paste_image: ImageUpload,
+    paste_image_size: (u32, u32),
+    paste_image_has_alpha: bool,
+    paste_overlay: Option<PasteOverlayRender>,
+    long_press_ring: Option<LongPressRingRender>,
     /// Cached 2×2-cell checkerboard tile: `(light_theme, bitmap)`.
     checker_tile: Option<(bool, ID2D1Bitmap1)>,
     viewport: (u32, u32),
@@ -1271,6 +1314,11 @@ impl Renderer {
                 image_b_size: (0, 0),
                 image_b_has_alpha: false,
                 compare: None,
+                paste_image: ImageUpload::default(),
+                paste_image_size: (0, 0),
+                paste_image_has_alpha: false,
+                paste_overlay: None,
+                long_press_ring: None,
                 checker_tile: None,
                 viewport: (width, height),
                 light_theme,
@@ -1479,6 +1527,67 @@ impl Renderer {
     /// uploaded (`has_compare`), so a layout alone never blanks the canvas.
     pub fn set_compare(&mut self, spec: Option<CompareSpec>) {
         self.compare = spec;
+    }
+
+    /// Uploads a floating pasted image for interactive 4-edge drag-to-stitch.
+    pub fn upload_paste_overlay(&mut self, img: &DecodedFrame) -> Result<(), String> {
+        unsafe {
+            let upload = match create_image_upload(
+                &self.d2d_ctx,
+                img.width,
+                img.height,
+                &img.pixels_pbgra,
+                self.max_bitmap_size,
+                TILE_OVERLAP,
+            ) {
+                Ok(upload) => upload,
+                Err((err, loss)) => {
+                    if let Some(kind) = loss {
+                        self.pending_device_loss = Some(kind);
+                    }
+                    return Err(err);
+                }
+            };
+            self.paste_image = upload;
+            self.paste_image_size = (img.width, img.height);
+            self.paste_image_has_alpha = frame_has_transparency(&img.pixels_pbgra);
+            Ok(())
+        }
+    }
+
+    /// Drops the uploaded floating pasted image and clears its overlay state.
+    pub fn clear_paste_overlay(&mut self) {
+        self.paste_image = ImageUpload::default();
+        self.paste_image_size = (0, 0);
+        self.paste_image_has_alpha = false;
+        self.paste_overlay = None;
+    }
+
+    /// Updates the floating paste overlay's animation and position parameters.
+    pub fn set_paste_overlay(&mut self, spec: Option<PasteOverlayRender>) {
+        self.paste_overlay = spec;
+    }
+
+    /// Updates the long-press hold progress ring drawn in screen space.
+    pub fn set_long_press_ring(&mut self, ring: Option<LongPressRingRender>) {
+        self.long_press_ring = ring;
+    }
+
+    /// Computes `(zoom, pan_x, pan_y)` that fits `bounds` (in base image space, upright)
+    /// centred inside the viewport with scale factor `pad` (`1.0` matches `compute_fit_zoom`).
+    pub fn compute_camera_for_bounds(&self, bounds: RectF, pad: f32) -> (f32, f32, f32) {
+        let bw = bounds.w.max(1.0);
+        let bh = bounds.h.max(1.0);
+        let vw = self.viewport.0 as f32 * pad.clamp(0.1, 1.0);
+        let vh = self.viewport.1 as f32 * pad.clamp(0.1, 1.0);
+        let zoom = (vw / bw).min(vh / bh).clamp(0.05, 1.0);
+        let base_cx = self.image_size.0 as f32 * 0.5;
+        let base_cy = self.image_size.1 as f32 * 0.5;
+        let bounds_cx = bounds.x + bw * 0.5;
+        let bounds_cy = bounds.y + bh * 0.5;
+        let pan_x = (base_cx - bounds_cx) * zoom;
+        let pan_y = (base_cy - bounds_cy) * zoom;
+        (zoom, pan_x, pan_y)
     }
 
     /// P3-3: true when a compare scene can be drawn: layout set and both pictures uploaded.
@@ -1929,6 +2038,34 @@ impl Renderer {
                         self.d2d_ctx.PopAxisAlignedClip();
                     }
 
+                    // Interactive floating paste overlay & 4-edge stitch animation
+                    if let Some(overlay_spec) = self.paste_overlay {
+                        if !self.paste_image.is_empty() {
+                            let overlay_checker = if self.paste_image_has_alpha
+                                && self.bg_plate == BgPlate::Checker
+                            {
+                                self.ensure_checker_tile(self.light_theme)
+                            } else {
+                                None
+                            };
+                            draw_paste_overlay(
+                                &self.d2d_ctx,
+                                &self.d2d_factory,
+                                self.image_size,
+                                &self.paste_image,
+                                self.paste_image_size,
+                                self.paste_image_has_alpha,
+                                overlay_checker.as_ref(),
+                                self.bg_plate,
+                                self.light_theme,
+                                &mat,
+                                view.zoom,
+                                interp,
+                                &overlay_spec,
+                            );
+                        }
+                    }
+
                     if mode == EditorMode::Crop {
                         let crop_rect = crop_draft.unwrap_or(RectF {
                             x: 0.0,
@@ -1946,6 +2083,14 @@ impl Renderer {
                     }
                 } else if clip_active {
                     self.d2d_ctx.PopAxisAlignedClip();
+                }
+
+                // Screen-space radial hold ring while long-pressing a stitched tile to detach.
+                if let Some(ring) = self.long_press_ring {
+                    if ring.progress > 0.01 {
+                        self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+                        draw_long_press_ring(&self.d2d_ctx, &self.d2d_factory, ring);
+                    }
                 }
             }
         }
@@ -2059,6 +2204,401 @@ unsafe fn draw_image_content(
         draw_image_mip(ctx, mip, size, mat, interp);
     } else {
         draw_image_upload(ctx, upload, size, interp);
+    }
+}
+
+/// Renders the interactive floating pasted image overlay, 4-edge magnetic dock guides,
+/// animated dock preview zone, ghost image, drop shadow and seam merge glow.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_paste_overlay(
+    ctx: &ID2D1DeviceContext,
+    d2d_factory: &ID2D1Factory1,
+    base_size: (u32, u32),
+    overlay_upload: &ImageUpload,
+    overlay_size: (u32, u32),
+    overlay_has_alpha: bool,
+    checker: Option<&ID2D1Bitmap1>,
+    bg_plate: BgPlate,
+    light_theme: bool,
+    base_mat: &Matrix3x2,
+    zoom: f32,
+    interp: D2D1_INTERPOLATION_MODE,
+    spec: &PasteOverlayRender,
+) {
+    let bw = base_size.0 as f32;
+    let bh = base_size.1 as f32;
+    let ow = overlay_size.0 as f32;
+    let oh = overlay_size.1 as f32;
+    if bw <= 0.0 || bh <= 0.0 || ow <= 0.0 || oh <= 0.0 {
+        return;
+    }
+    let inv_zoom = (1.0 / zoom.max(0.05)).clamp(1.0 / 16.0, 20.0);
+    let rt = ctx.cast::<ID2D1RenderTarget>().ok();
+
+    // 1. Subtle 4-edge dock hints on the base image border while floating/dragging.
+    if let Some(rt) = &rt {
+        if spec.elevation > 0.05 && spec.merge_pulse <= 0.0 {
+            let base_alpha = if spec.dragging { 0.36 } else { 0.20 } * spec.elevation;
+            let bar_thick = 4.0 * inv_zoom;
+            let gap = 7.0 * inv_zoom;
+            let h_span = (bw * 0.32).clamp(24.0 * inv_zoom, bw * 0.7);
+            let v_span = (bh * 0.32).clamp(24.0 * inv_zoom, bh * 0.7);
+            let guides = [
+                (
+                    StitchEdge::Top,
+                    D2D_RECT_F {
+                        left: (bw - h_span) * 0.5,
+                        top: -gap - bar_thick,
+                        right: (bw + h_span) * 0.5,
+                        bottom: -gap,
+                    },
+                ),
+                (
+                    StitchEdge::Bottom,
+                    D2D_RECT_F {
+                        left: (bw - h_span) * 0.5,
+                        top: bh + gap,
+                        right: (bw + h_span) * 0.5,
+                        bottom: bh + gap + bar_thick,
+                    },
+                ),
+                (
+                    StitchEdge::Left,
+                    D2D_RECT_F {
+                        left: -gap - bar_thick,
+                        top: (bh - v_span) * 0.5,
+                        right: -gap,
+                        bottom: (bh + v_span) * 0.5,
+                    },
+                ),
+                (
+                    StitchEdge::Right,
+                    D2D_RECT_F {
+                        left: bw + gap,
+                        top: (bh - v_span) * 0.5,
+                        right: bw + gap + bar_thick,
+                        bottom: (bh + v_span) * 0.5,
+                    },
+                ),
+            ];
+            for (edge, rect) in guides {
+                let active = spec.hovered_edge == Some(edge);
+                let alpha = if active {
+                    (0.88 * spec.dock_alpha.max(0.45)).min(0.95)
+                } else {
+                    base_alpha
+                };
+                if let Ok(brush) = rt.CreateSolidColorBrush(&rgb_to_d2d(0x38BDF8, alpha), None) {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect,
+                        radiusX: bar_thick * 0.5,
+                        radiusY: bar_thick * 0.5,
+                    };
+                    rt.FillRoundedRectangle(&rr, &brush);
+                }
+            }
+        }
+    }
+
+    // 2. Animated magnetic dock target zone & ghost preview when an edge is engaged.
+    if let (Some(edge), Some(dock)) = (spec.hovered_edge, spec.dock_rect) {
+        if spec.dock_alpha > 0.01 {
+            let da = spec.dock_alpha.clamp(0.0, 1.0);
+            let pulse = 0.5 + 0.5 * (spec.phase_sec * 5.2).sin();
+            if let Some(rt) = &rt {
+                let dock_d2d = D2D_RECT_F {
+                    left: dock.x,
+                    top: dock.y,
+                    right: dock.right(),
+                    bottom: dock.bottom(),
+                };
+                if let Ok(fill) = rt
+                    .CreateSolidColorBrush(&rgb_to_d2d(0x38BDF8, (0.10 + 0.06 * pulse) * da), None)
+                {
+                    rt.FillRectangle(&dock_d2d, &fill);
+                }
+            }
+
+            // Ghost preview of the pasted image snapped cleanly inside the target dock zone.
+            let ghost_opacity = 0.28 * da * spec.elevation;
+            if ghost_opacity > 0.01 {
+                let ghost_mat = Matrix3x2::translation(dock.x, dock.y) * *base_mat;
+                ctx.SetTransform(&ghost_mat);
+                let layer_params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: ow,
+                        bottom: oh,
+                    },
+                    geometricMask: std::mem::ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: ghost_opacity,
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                ctx.PushLayer(&layer_params, None);
+                if let Some(mip) = overlay_upload.mip_for_zoom(zoom) {
+                    draw_image_mip(ctx, mip, overlay_size, &ghost_mat, interp);
+                } else {
+                    draw_image_upload(ctx, overlay_upload, overlay_size, interp);
+                }
+                ctx.PopLayer();
+                ctx.SetTransform(base_mat);
+            }
+
+            // Marching dashed border + luminous joining seam bar.
+            if let Some(rt) = &rt {
+                let dock_d2d = D2D_RECT_F {
+                    left: dock.x,
+                    top: dock.y,
+                    right: dock.right(),
+                    bottom: dock.bottom(),
+                };
+                let dash_props = D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    dashStyle: D2D1_DASH_STYLE_DASH,
+                    dashOffset: -spec.phase_sec * 4.5,
+                    ..Default::default()
+                };
+                let dash_style =
+                    ID2D1Factory::CreateStrokeStyle(d2d_factory, &dash_props, None).ok();
+                if let Ok(stroke) = rt.CreateSolidColorBrush(&rgb_to_d2d(0x38BDF8, 0.88 * da), None)
+                {
+                    rt.DrawRectangle(&dock_d2d, &stroke, 2.2 * inv_zoom, dash_style.as_ref());
+                }
+
+                // Glowing joining seam right between base image and target dock.
+                let (p1, p2) = seam_segment(bw, bh, dock, edge);
+                if let Ok(glow) = rt
+                    .CreateSolidColorBrush(&rgb_to_d2d(0x38BDF8, (0.24 + 0.14 * pulse) * da), None)
+                {
+                    rt.DrawLine(p1, p2, &glow, 12.0 * inv_zoom, None);
+                }
+                if let Ok(core) = rt.CreateSolidColorBrush(&rgb_to_d2d(0xE0F2FE, 0.94 * da), None) {
+                    rt.DrawLine(p1, p2, &core, 2.6 * inv_zoom, None);
+                }
+            }
+        }
+    }
+
+    // 3. Elevated drop shadow beneath the floating pasted image card.
+    let elev = spec.elevation.clamp(0.0, 1.0);
+    if let Some(rt) = &rt {
+        if elev > 0.01 {
+            let layers = [
+                (14.0 * inv_zoom * elev, 8.0 * inv_zoom * elev, 0.09 * elev),
+                (7.0 * inv_zoom * elev, 4.0 * inv_zoom * elev, 0.14 * elev),
+                (3.0 * inv_zoom * elev, 2.0 * inv_zoom * elev, 0.18 * elev),
+            ];
+            for (spread, dy, alpha) in layers {
+                if let Ok(sh) = rt.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: alpha,
+                    },
+                    None,
+                ) {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: spec.x - spread,
+                            top: spec.y - spread + dy,
+                            right: spec.x + ow + spread,
+                            bottom: spec.y + oh + spread + dy,
+                        },
+                        radiusX: spread.max(2.0 * inv_zoom),
+                        radiusY: spread.max(2.0 * inv_zoom),
+                    };
+                    rt.FillRoundedRectangle(&rr, &sh);
+                }
+            }
+        }
+    }
+
+    // 4. The floating pasted image itself at 100% original pixel dimensions.
+    let overlay_mat = Matrix3x2::translation(spec.x, spec.y) * *base_mat;
+    ctx.SetTransform(&overlay_mat);
+    draw_image_content(
+        ctx,
+        overlay_upload,
+        overlay_size,
+        overlay_has_alpha,
+        checker,
+        bg_plate,
+        light_theme,
+        &overlay_mat,
+        zoom,
+        interp,
+    );
+
+    // Crisp floating accent rim (fades smoothly to 0 as elevation reaches 0 on commit).
+    if elev > 0.01 {
+        if let Some(rt) = &rt {
+            let card_rect = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: ow,
+                bottom: oh,
+            };
+            if let Ok(halo) = rt.CreateSolidColorBrush(&rgb_to_d2d(0xFFFFFF, 0.72 * elev), None) {
+                rt.DrawRectangle(&card_rect, &halo, 4.0 * inv_zoom, None);
+            }
+            if let Ok(accent) = rt.CreateSolidColorBrush(&rgb_to_d2d(0x0EA5E9, 0.96 * elev), None) {
+                rt.DrawRectangle(&card_rect, &accent, 2.0 * inv_zoom, None);
+            }
+        }
+    }
+    ctx.SetTransform(base_mat);
+
+    // 5. Snap-in seam merge highlight sweep as the two images fuse together.
+    if spec.merge_pulse > 0.0 {
+        if let (Some(rt), Some(edge), Some(dock)) = (&rt, spec.hovered_edge, spec.dock_rect) {
+            let wave = (spec.merge_pulse.clamp(0.0, 1.0) * std::f32::consts::PI).sin();
+            if wave > 0.01 {
+                let (p1, p2) = seam_segment(bw, bh, dock, edge);
+                let wide = (6.0 + 18.0 * spec.merge_pulse) * inv_zoom;
+                if let Ok(glow) = rt.CreateSolidColorBrush(&rgb_to_d2d(0x38BDF8, 0.55 * wave), None)
+                {
+                    rt.DrawLine(p1, p2, &glow, wide, None);
+                }
+                if let Ok(core) = rt.CreateSolidColorBrush(&rgb_to_d2d(0xFFFFFF, 0.92 * wave), None)
+                {
+                    rt.DrawLine(p1, p2, &core, 3.2 * inv_zoom, None);
+                }
+            }
+        }
+    }
+}
+
+fn seam_segment(bw: f32, bh: f32, dock: RectF, edge: StitchEdge) -> (D2D_POINT_2F, D2D_POINT_2F) {
+    match edge {
+        StitchEdge::Top => (
+            D2D_POINT_2F {
+                x: dock.x.min(0.0),
+                y: 0.0,
+            },
+            D2D_POINT_2F {
+                x: dock.right().max(bw),
+                y: 0.0,
+            },
+        ),
+        StitchEdge::Bottom => (
+            D2D_POINT_2F {
+                x: dock.x.min(0.0),
+                y: bh,
+            },
+            D2D_POINT_2F {
+                x: dock.right().max(bw),
+                y: bh,
+            },
+        ),
+        StitchEdge::Left => (
+            D2D_POINT_2F {
+                x: 0.0,
+                y: dock.y.min(0.0),
+            },
+            D2D_POINT_2F {
+                x: 0.0,
+                y: dock.bottom().max(bh),
+            },
+        ),
+        StitchEdge::Right => (
+            D2D_POINT_2F {
+                x: bw,
+                y: dock.y.min(0.0),
+            },
+            D2D_POINT_2F {
+                x: bw,
+                y: dock.bottom().max(bh),
+            },
+        ),
+    }
+}
+
+/// Draws a crisp circular hold-progress ring around `(screen_x, screen_y)` in device pixels.
+unsafe fn draw_long_press_ring(
+    ctx: &ID2D1DeviceContext,
+    d2d_factory: &ID2D1Factory1,
+    ring: LongPressRingRender,
+) {
+    let Ok(rt) = ctx.cast::<ID2D1RenderTarget>() else {
+        return;
+    };
+    let p = ring.progress.clamp(0.0, 1.0);
+    let r = 20.0f32;
+    let center = D2D_POINT_2F {
+        x: ring.screen_x,
+        y: ring.screen_y,
+    };
+    if let Ok(bg) = rt.CreateSolidColorBrush(
+        &D2D1_COLOR_F {
+            r: 0.06,
+            g: 0.09,
+            b: 0.16,
+            a: 0.34,
+        },
+        None,
+    ) {
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: center,
+                radiusX: r + 3.0,
+                radiusY: r + 3.0,
+            },
+            &bg,
+        );
+    }
+    if let Ok(track) = rt.CreateSolidColorBrush(&rgb_to_d2d(0xFFFFFF, 0.32), None) {
+        rt.DrawEllipse(
+            &D2D1_ELLIPSE {
+                point: center,
+                radiusX: r,
+                radiusY: r,
+            },
+            &track,
+            3.0,
+            None,
+        );
+    }
+    let steps = ((p * 36.0).ceil() as usize).max(2);
+    let start_angle = -std::f32::consts::FRAC_PI_2;
+    let sweep = p * std::f32::consts::TAU;
+    if let Ok(path) = d2d_factory.CreatePathGeometry() {
+        if let Ok(sink) = path.Open() {
+            let p0 = D2D_POINT_2F {
+                x: center.x + r * start_angle.cos(),
+                y: center.y + r * start_angle.sin(),
+            };
+            sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+            let mut pts = Vec::with_capacity(steps);
+            for i in 1..=steps {
+                let a = start_angle + sweep * (i as f32 / steps as f32);
+                pts.push(D2D_POINT_2F {
+                    x: center.x + r * a.cos(),
+                    y: center.y + r * a.sin(),
+                });
+            }
+            sink.AddLines(&pts);
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            let _ = sink.Close();
+            let round_props = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                ..Default::default()
+            };
+            let stroke_style =
+                ID2D1Factory::CreateStrokeStyle(d2d_factory, &round_props, None).ok();
+            if let Ok(accent) = rt.CreateSolidColorBrush(&rgb_to_d2d(0x38BDF8, 0.98), None) {
+                rt.DrawGeometry(&path, &accent, 3.6, stroke_style.as_ref());
+            }
+        }
     }
 }
 

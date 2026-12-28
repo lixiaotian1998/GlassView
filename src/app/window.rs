@@ -55,27 +55,31 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
     GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS,
-    IDC_SIZEWE, MSG, NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SIZE_RESTORED, SM_CXFRAME,
-    SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WINDOWPLACEMENT, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_ACCEPTFILES, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE,
-    WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND,
+    IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG,
+    NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SIZE_RESTORED, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME,
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, WINDOWPLACEMENT, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_ACCEPTFILES,
+    WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_MINIMIZEBOX, WS_POPUP,
+    WS_THICKFRAME,
 };
+
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::app::compare::{self, CompareMode, CompareSpec};
 use crate::app::config::{
-    snap_slideshow_interval, AppConfig, BgPlate, ThemeMode, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
-    SLIDESHOW_INTERVAL_DEFAULT,
+    snap_slideshow_interval, AppConfig, BgPlate, ThemeMode, UpdateChannel, JPEG_QUALITY_MAX,
+    JPEG_QUALITY_MIN, SLIDESHOW_INTERVAL_DEFAULT,
 };
+use crate::app::default_apps;
 use crate::app::eyedropper;
 use crate::app::folder_nav::{self, FolderNav, SortMode, SortSpec};
 use crate::app::preload::{PreloadCache, MAX_SINGLE_BYTES};
 use crate::app::single_instance;
-use crate::app::update_flow::{self, UpdateEvent, UpdateJob};
+use crate::app::update_flow::{self, UpdateEvent, UpdateJob, VerifiedUpdateInfo};
 use crate::app::workers::TaskScheduler;
 use crate::decode::exif::{self, ImageExif};
 use crate::decode::thumbs;
@@ -88,11 +92,16 @@ use crate::io::clipboard::{self, ClipboardError, ClipboardImage, CLIPBOARD_IMAGE
 use crate::io::export;
 use crate::io::print::{self, PrintOutcome};
 use crate::io::recycle;
-use crate::io::stitch::{self, StitchBackground, StitchDirection, StitchOptions, StitchSource};
+use crate::io::stitch::{
+    self, EdgeStitchPlan, StitchBackground, StitchDirection, StitchEdge, StitchOptions,
+    StitchSource,
+};
 use crate::render::annotations::text_pad;
-use crate::render::device::{DeviceLossKind, Renderer, ViewTransform};
+use crate::render::device::{
+    DeviceLossKind, LongPressRingRender, PasteOverlayRender, Renderer, ViewTransform,
+};
 use crate::render::glass::{scale_glass_rects_css, GlassRect};
-use crate::updater::manifest::{is_newer_version, UpdateManifest};
+use crate::updater::manifest::is_newer_version;
 use crate::updater::{self, APP_VERSION};
 use crate::webview::host::{escape_js_string, UiAction, WebViewHost};
 
@@ -116,10 +125,15 @@ const WM_APP_DROP_PATHS: u32 = WM_APP + 14;
 const WM_APP_STITCH_DONE: u32 = WM_APP + 15;
 /// Clipboard/file-list stitch append finished on a worker thread.
 const WM_APP_STITCH_ADDED: u32 = WM_APP + 16;
+/// Interactive floating paste edge-stitch pixel composition finished on a worker thread.
+const WM_APP_PASTE_STITCH_DONE: u32 = WM_APP + 17;
 
 const ANIM_TIMER_ID: usize = 1001;
 const SVG_DEBOUNCE_TIMER_ID: usize = 1002;
 const UPDATE_DELAY_TIMER_ID: usize = 1003;
+const UPDATE_STARTUP_DELAY_MS: u32 = 60_000;
+const UPDATE_DAILY_INTERVAL_MS: u32 = 24 * 60 * 60 * 1000;
+const UPDATE_RETRY_INTERVAL_MS: u32 = 6 * 60 * 60 * 1000;
 /// P1-2: retries building a renderer after a device loss when even the WARP rebuild failed
 /// (e.g. the graphics stack is mid-restart). Fires every 800 ms until a renderer is back.
 const RENDER_RETRY_TIMER_ID: usize = 1004;
@@ -132,6 +146,19 @@ const LOAD_HINT_TIMER_ID: usize = 1005;
 const LOAD_HINT_DELAY_MS: u64 = 120;
 /// P3-2: one-shot slideshow auto-advance timer (re-armed after every advance / manual step).
 const SLIDESHOW_TIMER_ID: usize = 1006;
+/// Poll the Settings associations only after the user returns from the OS page.
+const DEFAULT_APPS_RECHECK_TIMER_ID: usize = 1007;
+const DEFAULT_APPS_RECHECK_INTERVAL_MS: u32 = 900;
+const DEFAULT_APPS_AWAIT_MAX_MS: u64 = 120_000;
+/// 60fps animation timer for interactive floating paste drag-to-stitch & camera framing.
+const PASTE_ANIM_TIMER_ID: usize = 1008;
+const PASTE_ANIM_INTERVAL_MS: u32 = 16;
+/// Delay before showing the circular long-press ring (keeps normal clicks invisible).
+const LONG_PRESS_RING_DELAY_MS: f32 = 100.0;
+/// Hold duration to detach a stitched tile into interactive re-stitch drag mode.
+const LONG_PRESS_DETACH_MS: f32 = 380.0;
+/// Pointer movement tolerance (device px) during a long-press hold before falling back to pan/drag.
+const LONG_PRESS_MOVE_SLOP_PX: f32 = 6.0;
 /// P2-1: filmstrip thumbnail LRU capacity (keyed by file path).
 const MAX_THUMB_CACHE: usize = 120;
 /// P2-1: upper bound on the thumbnails a single `filmstrip_thumbs` request may decode.
@@ -386,10 +413,45 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CropHandle {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CanvasCursor {
+    Arrow,
+    Hand,
+    Move,
+    Cross,
+    IBeam,
+    SizeNWSE,
+    SizeNESW,
+    SizeNS,
+    SizeWE,
+}
+
 #[derive(Clone, Debug)]
 enum CanvasDrag {
     None,
     Pan,
+    /// Dragging the interactive floating pasted image to stitch onto one of the 4 edges.
+    PasteDrag {
+        grab_offset: PointF,
+    },
+    /// Long-pressing a tile on a stitched canvas to lift and re-stitch it.
+    StitchHold {
+        tile_index: usize,
+        start_screen: (i32, i32),
+        started_at: Instant,
+    },
     DrawNew {
         start: PointF,
     },
@@ -405,7 +467,7 @@ enum CanvasDrag {
         last: PointF,
     },
     CropResize {
-        corner: u8,
+        handle: CropHandle,
     },
     CropNew {
         start: PointF,
@@ -665,8 +727,17 @@ struct AppState {
     update_rx: Receiver<UpdateEvent>,
     /// The update job currently in flight, if any. Used to discard stale completion events.
     update_job: Option<UpdateJob>,
-    available_update: Option<UpdateManifest>,
+    available_update: Option<VerifiedUpdateInfo>,
     update_busy: bool,
+    update_cancel: Arc<AtomicBool>,
+    update_status_line: String,
+    /// When the user just upgraded from an older version, carries the previous version so
+    /// the post-update "What's New" modal pops once after `UiReady`.
+    pending_post_update_from: Option<String>,
+    /// Fresh install waiting to display the 3-step onboarding modal once `UiReady` fires.
+    pending_onboarding: bool,
+    /// True while the onboarding modal is on screen (defers automatic update checks).
+    onboarding_active: bool,
     pinned: bool,
     ui_mouse_captured: bool,
     last_mouse: POINT,
@@ -724,6 +795,14 @@ struct AppState {
     after_save_nav: Option<PendingNav>,
     /// P3-3: dual-image compare state (None = normal single-picture viewing).
     compare: Option<CompareState>,
+    /// Unix ms until which the Default Apps URI owns foreground focus. Kept as
+    /// a deadline instead of a modal wait: Settings is a separate process and
+    /// often takes >2s to arrive, but the editor stays usable immediately.
+    default_apps_await_until_ms: u64,
+    /// Set only after Settings (or another window) has actually taken focus.
+    /// This prevents an early timer tick from mistaking our own launch delay
+    /// for the user returning from Windows Settings.
+    default_apps_saw_other_focus: bool,
     /// P3-3: sequence of the latest picture-B decode request (stale results are dropped).
     compare_seq: u64,
     compare_tx: Sender<CompareResultMsg>,
@@ -745,6 +824,85 @@ struct AppState {
     stitch_rx: Receiver<StitchResultMsg>,
     stitch_add_tx: Sender<StitchAddMsg>,
     stitch_add_rx: Receiver<StitchAddMsg>,
+    /// Interactive floating paste overlay for 4-edge drag-to-stitch.
+    paste_overlay: Option<PasteOverlayState>,
+    paste_stitch_seq: u64,
+    paste_stitch_tx: Sender<PasteStitchResultMsg>,
+    paste_stitch_rx: Receiver<PasteStitchResultMsg>,
+    /// Tracks individual source tiles of the current interactively stitched canvas so any
+    /// stitched piece can be detached via long-press or right-click and re-stitched.
+    stitched_session: Option<StitchedSession>,
+    /// Stitched tile under the pointer when the right-click context menu opened.
+    context_menu_tile: Option<usize>,
+}
+
+#[derive(Clone)]
+struct StitchedTile {
+    rect: RectF,
+    frame: Arc<DecodedFrame>,
+    source_path: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+struct StitchedSession {
+    tiles: Vec<StitchedTile>,
+    background: StitchBackground,
+}
+
+impl StitchedSession {
+    fn total_tile_bytes(&self) -> usize {
+        self.tiles.iter().fold(0usize, |acc, t| {
+            acc.saturating_add(t.frame.pixels_pbgra.len())
+        })
+    }
+}
+
+struct ReStitchRestore {
+    canvas_asset: DecodedAsset,
+    session: StitchedSession,
+    doc: AnnotationDocument,
+    view: ViewTransform,
+}
+
+struct PasteOverlayState {
+    asset: DecodedAsset,
+    source_path: Option<PathBuf>,
+    x: f32,
+    y: f32,
+    hovered_edge: Option<StitchEdge>,
+    visual_edge: Option<StitchEdge>,
+    dock_alpha: f32,
+    started_at: Instant,
+    last_tick: Instant,
+    target_camera: (f32, f32, f32),
+    saved_view: ViewTransform,
+    /// Present when this overlay was detached from an already-stitched image so Cancel / Esc
+    /// restores the stitched canvas untouched.
+    restore: Option<ReStitchRestore>,
+    commit: Option<PasteCommitAnim>,
+}
+
+struct PasteCommitAnim {
+    edge: StitchEdge,
+    plan: EdgeStitchPlan,
+    base_frame: Arc<DecodedFrame>,
+    pasted_frame: Arc<DecodedFrame>,
+    pasted_source_path: Option<PathBuf>,
+    background: StitchBackground,
+    start_pos: (f32, f32),
+    target_pos: (f32, f32),
+    start_camera: (f32, f32, f32),
+    target_camera: (f32, f32, f32),
+    started_at: Instant,
+    duration_ms: f32,
+    seq: u64,
+    composed_frame: Option<DecodedFrame>,
+    error: Option<String>,
+}
+
+struct PasteStitchResultMsg {
+    seq: u64,
+    result: Result<DecodedFrame, String>,
 }
 
 struct StitchState {
@@ -997,6 +1155,14 @@ impl AppState {
                 split: c.split,
             }));
         }
+        if let Some(ov) = self.paste_overlay.as_ref() {
+            if let Err(err) = renderer.upload_paste_overlay(ov.asset.primary_frame()) {
+                eprintln!("[GlassView] re-uploading floating paste image failed: {err}");
+                if renderer.take_pending_device_loss().is_some() {
+                    return false;
+                }
+            }
+        }
         let backend = renderer.backend();
         let visual = renderer.webview_visual.clone();
         self.renderer = Some(renderer);
@@ -1066,6 +1232,7 @@ impl AppState {
                 folder_index,
             } => {
                 self.close_stitch();
+                self.cancel_paste_overlay(false);
                 if let Some(index) = folder_index {
                     let from = self.folder_nav.index as isize;
                     let to = index as isize;
@@ -1088,6 +1255,7 @@ impl AppState {
                 }
                 if let Some(p) = self.folder_nav.step(delta) {
                     self.close_stitch();
+                    self.cancel_paste_overlay(false);
                     self.doc.reset();
                     self.mode = EditorMode::View;
                     self.crop_draft = None;
@@ -1106,6 +1274,7 @@ impl AppState {
                     self.update_busy = false;
                     self.push_update_ui(
                         false,
+                        false,
                         0,
                         "",
                         Some("检测到其他窗口有未保存修改或未响应，已中止更新"),
@@ -1123,13 +1292,14 @@ impl AppState {
                     },
                     Err(e) => {
                         self.update_busy = false;
-                        self.push_update_ui(false, 0, "", Some(&e), false);
+                        self.push_update_ui(false, false, 0, "", Some(&e), false);
                     }
                 }
             }
             PendingNav::PasteClipboard(img) => {
                 let ClipboardImage { asset, source_path } = *img;
                 self.close_stitch();
+                self.cancel_paste_overlay(false);
                 if let Some(path) = source_path {
                     // Files copied in Explorer (CF_HDROP) open exactly like a dropped file.
                     self.doc.reset();
@@ -1147,23 +1317,53 @@ impl AppState {
     fn push_update_ui(
         &self,
         busy: bool,
+        bg_downloading: bool,
         progress: u32,
         status_text: &str,
         toast: Option<&str>,
         open_card: bool,
     ) {
-        let (avail, ver, notes, size_mb) = match &self.available_update {
-            Some(m) => (
-                true,
-                m.version.as_str(),
-                m.notes.as_str(),
-                if m.size_bytes > 0 {
-                    format!("{:.1}", m.size_bytes as f64 / (1024.0 * 1024.0))
-                } else {
-                    String::new()
-                },
+        let (
+            avail,
+            ver,
+            notes,
+            size_mb,
+            releases_json,
+            cached_ready,
+            sig_ok,
+            notes_sig_ok,
+            dismissed,
+        ) = match &self.available_update {
+            Some(info) => {
+                let m = &info.manifest;
+                (
+                    true,
+                    m.version.as_str(),
+                    m.notes.as_str(),
+                    if m.size_bytes > 0 {
+                        format!("{:.1}", m.size_bytes as f64 / (1024.0 * 1024.0))
+                    } else {
+                        String::new()
+                    },
+                    updater::notes::serialize_releases_json(&info.releases),
+                    info.cached_installer.is_some(),
+                    info.installer_signature_verified,
+                    info.notes_signature_ok,
+                    !self.config.dismissed_update_version.is_empty()
+                        && self.config.dismissed_update_version == m.version,
+                )
+            }
+            None => (
+                false,
+                "",
+                "",
+                String::new(),
+                "[]".to_string(),
+                false,
+                false,
+                false,
+                false,
             ),
-            None => (false, "", "", String::new()),
         };
         let toast_js = match toast {
             Some(t) => format!("\"{}\"", escape_js_string(t)),
@@ -1171,41 +1371,108 @@ impl AppState {
         };
         let portable_mode = AppConfig::is_portable_mode();
         let script = format!(
-            "if(window.__glassview_update_status){{window.__glassview_update_status({{available:{},version:\"{}\",notes:\"{}\",size_mb:\"{}\",portable_mode:{},has_portable:{},busy:{},progress:{},status_text:\"{}\",open_card:{},toast:{}}});}}",
+            "if(window.__glassview_update_status){{window.__glassview_update_status({{available:{},version:\"{}\",notes:\"{}\",releases:{},size_mb:\"{}\",cached_ready:{},signature_verified:{},notes_signature_ok:{},dismissed:{},portable_mode:{},has_portable:{},busy:{},bg_downloading:{},progress:{},status_text:\"{}\",status_line:\"{}\",open_card:{},toast:{}}});}}",
             avail,
             escape_js_string(ver),
             escape_js_string(notes),
+            releases_json,
             size_mb,
+            cached_ready,
+            sig_ok,
+            notes_sig_ok,
+            dismissed,
             portable_mode,
             self.available_update
                 .as_ref()
-                .and_then(|m| m.portable_url.as_ref())
+                .and_then(|u| u.manifest.portable_url.as_ref())
                 .is_some(),
             busy,
+            bg_downloading,
             progress,
             escape_js_string(status_text),
+            escape_js_string(&self.update_status_line),
             open_card,
             toast_js
         );
         self.webview.borrow_mut().exec_script(&script);
     }
 
+    fn push_release_notes_modal(
+        &self,
+        mode: &str,
+        from_version: Option<&str>,
+        version: &str,
+        releases: &[updater::notes::VersionNotes],
+    ) {
+        let releases_json = updater::notes::serialize_releases_json(releases);
+        let script = format!(
+            "if(window.__glassview_release_notes_modal){{window.__glassview_release_notes_modal({{mode:\"{}\",from_version:\"{}\",version:\"{}\",releases:{}}});}}",
+            escape_js_string(mode),
+            escape_js_string(from_version.unwrap_or("")),
+            escape_js_string(version),
+            releases_json
+        );
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    fn push_default_apps_to_ui(&self) {
+        let portable = AppConfig::is_portable_mode();
+        let mut rows_json = String::from("[");
+        if !portable {
+            for (i, entry) in default_apps::read_common_associations().iter().enumerate() {
+                if i > 0 {
+                    rows_json.push(',');
+                }
+                rows_json.push_str(&format!(
+                    "{{\"ext\":\"{}\",\"handler\":\"{}\",\"matched\":{}}}",
+                    escape_js_string(entry.ext),
+                    escape_js_string(&entry.handler),
+                    entry.matched
+                ));
+            }
+        }
+        rows_json.push(']');
+        let script = format!(
+            "if(window.__glassview_default_apps){{window.__glassview_default_apps({{portable:{portable},rows:{rows_json}}});}}"
+        );
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    fn arm_update_timer(&self, delay_ms: u32) {
+        if self.bench_mode || !self.config.auto_check_updates || self.onboarding_active {
+            return;
+        }
+        unsafe {
+            let _ = KillTimer(self.hwnd, UPDATE_DELAY_TIMER_ID);
+            let _ = SetTimer(self.hwnd, UPDATE_DELAY_TIMER_ID, delay_ms, None);
+        }
+    }
+
     fn trigger_check_update(&mut self, silent: bool) {
         if self.update_busy {
             return;
         }
-        if self.update_job.is_some() {
+        if self.update_job == Some(UpdateJob::Check) || self.update_job == Some(UpdateJob::Install)
+        {
             return;
         }
-        let url = self.config.update_manifest_url.clone();
-        if !updater::manifest::is_https_url(&url) {
+        if silent && self.onboarding_active {
+            return;
+        }
+        if self.update_job == Some(UpdateJob::BackgroundDownload) {
             if !silent {
-                self.push_ui_state(Some("更新清单地址需以 https:// 开头"));
+                self.push_update_ui(true, true, 50, "正在后台下载更新包...", None, true);
             }
             return;
         }
+        let url = updater::normalize_manifest_url(&self.config.update_manifest_url);
+        if self.config.update_manifest_url != url {
+            self.config.update_manifest_url = url.clone();
+            self.config.save();
+        }
         if !silent {
-            self.push_ui_state(Some("正在检查更新..."));
+            self.update_status_line = "正在连接 GitHub 检查更新...".to_string();
+            self.push_update_ui(false, false, 0, "", Some("正在检查更新..."), false);
         }
         let tx = self.update_tx.clone();
         self.update_job = Some(UpdateJob::Check);
@@ -1215,6 +1482,7 @@ impl AppState {
             self.hwnd,
             WM_APP_UPDATE_EVENT,
             url,
+            self.config.update_channel,
             silent,
         );
     }
@@ -1223,14 +1491,14 @@ impl AppState {
         if self.update_busy {
             return;
         }
-        let Some(manifest) = self.available_update.clone() else {
+        let Some(info) = self.available_update.clone() else {
             return;
         };
+        let manifest = info.manifest;
         if AppConfig::is_portable_mode() {
             let Some(url) = manifest.portable_url.clone() else {
-                self.push_ui_state(Some(
-                    "此版本未提供便携包下载地址，请前往 GitHub Releases 手动下载",
-                ));
+                open_external_uri(self.hwnd, updater::RELEASES_PAGE_URL);
+                self.push_ui_state(Some("已打开 GitHub Releases 页面"));
                 return;
             };
             if !updater::manifest::is_https_url(&url) {
@@ -1241,68 +1509,205 @@ impl AppState {
             self.push_ui_state(Some("已在浏览器打开对应版本的便携版 ZIP 下载"));
             return;
         }
-        if let Err(e) = manifest.validate(updater::windows_build_number()) {
+        if let Err(e) = manifest
+            .validate_for_channel(updater::windows_build_number(), self.config.update_channel)
+        {
             self.push_ui_state(Some(&format!("更新包校验失败: {e}")));
             return;
         }
+        // Cancel any background worker before promoting to foreground install.
+        self.update_cancel.store(true, AtomicOrdering::Relaxed);
+        self.update_cancel = Arc::new(AtomicBool::new(false));
         self.update_busy = true;
         self.update_job = Some(UpdateJob::Install);
-        self.push_update_ui(true, 2, "正在连接更新服务器...", None, true);
+        let init_text = if info.cached_installer.is_some() {
+            "正在复核已缓存安装包与签名..."
+        } else {
+            "正在连接更新服务器..."
+        };
+        self.push_update_ui(true, false, 2, init_text, None, true);
 
         let tx = self.update_tx.clone();
-        update_flow::spawn_install(
+        update_flow::spawn_download(
             &self.io_scheduler,
             tx,
             self.hwnd,
             WM_APP_UPDATE_EVENT,
             manifest,
+            self.config.update_channel,
+            false,
+            self.update_cancel.clone(),
         );
     }
 
     fn process_update_event(&mut self, ev: UpdateEvent) {
         match ev {
-            UpdateEvent::CheckDone { silent, result } => {
-                if self.update_job != Some(UpdateJob::Check) {
+            UpdateEvent::CheckDone {
+                silent,
+                channel,
+                outcome,
+            } => {
+                if self.update_job != Some(UpdateJob::Check)
+                    || channel != self.config.update_channel
+                {
                     return;
                 }
                 self.update_job = None;
-                match result {
+                match outcome.result {
                     Ok(manifest) => {
+                        self.arm_update_timer(UPDATE_DAILY_INTERVAL_MS);
+                        let fallback_note = outcome
+                            .used_fallback
+                            .then_some("自定义更新源不可用，已自动回退官方源");
                         if is_newer_version(APP_VERSION, &manifest.version) {
-                            self.available_update = Some(manifest);
-                            self.push_update_ui(false, 0, "", None, !silent);
-                        } else if !silent {
-                            self.push_ui_state(Some(&format!("当前已是最新版本 (v{APP_VERSION})")));
+                            let info = VerifiedUpdateInfo {
+                                manifest: manifest.clone(),
+                                releases: outcome.releases,
+                                notes_signature_ok: outcome.notes_signature_ok,
+                                cached_installer: outcome.cached_installer,
+                                installer_signature_verified: outcome.installer_signature_verified,
+                            };
+                            let should_bg_download = !AppConfig::is_portable_mode()
+                                && info.cached_installer.is_none()
+                                && self.config.auto_check_updates;
+                            self.update_status_line = if info.cached_installer.is_some() {
+                                format!("发现新版本 v{}（已后台校验就绪）", manifest.version)
+                            } else {
+                                format!("发现新版本 v{}", manifest.version)
+                            };
+                            self.available_update = Some(info);
+                            self.push_update_ui(
+                                should_bg_download,
+                                should_bg_download,
+                                if should_bg_download { 3 } else { 0 },
+                                if should_bg_download {
+                                    "正在后台断点续传下载更新包..."
+                                } else {
+                                    ""
+                                },
+                                if silent { None } else { fallback_note },
+                                !silent,
+                            );
+                            if should_bg_download {
+                                self.update_cancel.store(true, AtomicOrdering::Relaxed);
+                                self.update_cancel = Arc::new(AtomicBool::new(false));
+                                self.update_job = Some(UpdateJob::BackgroundDownload);
+                                update_flow::spawn_download(
+                                    &self.io_scheduler,
+                                    self.update_tx.clone(),
+                                    self.hwnd,
+                                    WM_APP_UPDATE_EVENT,
+                                    manifest,
+                                    self.config.update_channel,
+                                    true,
+                                    self.update_cancel.clone(),
+                                );
+                            }
+                        } else {
+                            // Clear any previously offered (or withdrawn) update immediately.
+                            self.available_update = None;
+                            self.update_status_line =
+                                format!("已是最新版本 (v{APP_VERSION}) · GitHub Releases");
+                            let msg = match fallback_note {
+                                Some(note) => {
+                                    format!("当前已是最新版本 (v{APP_VERSION})，{note}")
+                                }
+                                None => format!("当前已是最新版本 (v{APP_VERSION})"),
+                            };
+                            self.push_update_ui(
+                                false,
+                                false,
+                                0,
+                                "",
+                                (!silent).then_some(msg.as_str()),
+                                false,
+                            );
                         }
                     }
                     Err(e) => {
-                        if !silent {
-                            self.push_ui_state(Some(&format!("检查更新失败: {e}")));
-                        }
+                        self.arm_update_timer(UPDATE_RETRY_INTERVAL_MS);
+                        self.update_status_line = format!("上次检查失败：{e}");
+                        let msg = format!("检查更新失败: {e}");
+                        self.push_update_ui(
+                            false,
+                            false,
+                            0,
+                            "",
+                            (!silent).then_some(msg.as_str()),
+                            false,
+                        );
                     }
                 }
             }
-            UpdateEvent::Progress { pct, text } => {
-                if self.update_job != Some(UpdateJob::Install) {
+            UpdateEvent::Progress {
+                pct,
+                text,
+                background,
+            } => {
+                let expected = if background {
+                    UpdateJob::BackgroundDownload
+                } else {
+                    UpdateJob::Install
+                };
+                if self.update_job != Some(expected) {
                     return;
                 }
-                self.push_update_ui(true, pct, &text, None, false);
+                self.push_update_ui(true, background, pct, &text, None, false);
             }
-            UpdateEvent::ReadyToInstall(installer_path) => {
+            UpdateEvent::CachedReady {
+                version,
+                installer_path,
+                signature_verified,
+            } => {
+                if self.update_job != Some(UpdateJob::BackgroundDownload) {
+                    return;
+                }
+                self.update_job = None;
+                if let Some(info) = self.available_update.as_mut() {
+                    if info.manifest.version == version {
+                        info.cached_installer = Some(installer_path);
+                        info.installer_signature_verified = signature_verified;
+                        self.update_status_line =
+                            format!("发现新版本 v{version}（已后台校验就绪）");
+                    }
+                }
+                self.push_update_ui(false, false, 100, "", None, false);
+            }
+            UpdateEvent::ReadyToInstall {
+                installer_path,
+                signature_verified,
+            } => {
                 if self.update_job != Some(UpdateJob::Install) {
                     return;
                 }
                 self.update_job = None;
                 self.update_busy = false;
+                if let Some(info) = self.available_update.as_mut() {
+                    info.cached_installer = Some(installer_path.clone());
+                    info.installer_signature_verified = signature_verified;
+                }
                 self.guard_dirty_or_run(PendingNav::ApplyUpdate(installer_path));
             }
-            UpdateEvent::Failed(msg) => {
-                if self.update_job != Some(UpdateJob::Install) {
+            UpdateEvent::Failed {
+                message,
+                background,
+            } => {
+                let expected = if background {
+                    UpdateJob::BackgroundDownload
+                } else {
+                    UpdateJob::Install
+                };
+                if self.update_job != Some(expected) {
                     return;
                 }
                 self.update_job = None;
                 self.update_busy = false;
-                self.push_update_ui(false, 0, "", Some(&msg), false);
+                if background {
+                    self.update_status_line = format!("后台下载暂停（可续传）：{message}");
+                    self.push_update_ui(false, false, 0, "", None, false);
+                } else {
+                    self.push_update_ui(false, false, 0, "", Some(&message), false);
+                }
             }
         }
     }
@@ -2843,6 +3248,9 @@ impl AppState {
     /// P2-1: back to the welcome card once the last image of a folder is gone.
     fn show_welcome(&mut self) {
         self.close_stitch();
+        self.cancel_paste_overlay(false);
+        self.stitched_session = None;
+        self.context_menu_tile = None;
         self.stop_anim_timer();
         // Invalidate any decode still in flight so it cannot reopen a picture behind the
         // welcome card.
@@ -2968,6 +3376,100 @@ impl AppState {
             adding: false,
         });
         self.push_stitch_ui(message);
+    }
+
+    /// Opens the multi-image stitch dialog with the currently displayed image pinned as #1,
+    /// followed by `extra_paths`, so starting stitch from an open picture never drops it.
+    fn open_stitch_including_current(&mut self, extra_paths: Vec<PathBuf>) {
+        let probes = match stitch::probe_stitch_paths(&extra_paths) {
+            Ok(probes) => probes,
+            Err(err) => {
+                self.push_ui_state(Some(&format!("未找到可拼接的图片: {err}")));
+                return;
+            }
+        };
+        let mut entries: Vec<StitchSourceEntry> = Vec::with_capacity(extra_paths.len() + 1);
+        if let Some(asset) = self.current_asset.as_ref() {
+            let use_inline = self.current_path.is_none() || self.doc.has_edits();
+            if use_inline {
+                let frame = if self.doc.has_edits() {
+                    export::composite_document(asset.primary_frame(), &self.doc)
+                        .unwrap_or_else(|_| asset.primary_frame().clone())
+                } else {
+                    asset.primary_frame().clone()
+                };
+                entries.push(StitchSourceEntry {
+                    path: PathBuf::new(),
+                    width: frame.width,
+                    height: frame.height,
+                    is_animated: false,
+                    frame: Some(Arc::new(frame)),
+                });
+            } else if let Some(path) = self.current_path.clone() {
+                entries.push(StitchSourceEntry {
+                    path,
+                    width: asset.width,
+                    height: asset.height,
+                    is_animated: asset.is_animated(),
+                    frame: None,
+                });
+            }
+        }
+        let room = stitch::MAX_STITCH_IMAGES.saturating_sub(entries.len());
+        let overflow = extra_paths.len().saturating_sub(room);
+        for (path, probe) in extra_paths.into_iter().zip(probes).take(room) {
+            entries.push(StitchSourceEntry {
+                path,
+                width: probe.width,
+                height: probe.height,
+                is_animated: probe.animated,
+                frame: None,
+            });
+        }
+        if entries.is_empty() {
+            self.push_ui_state(Some("未找到可拼接的图片"));
+            return;
+        }
+        self.stitch = Some(StitchState {
+            sources: entries,
+            options: StitchOptions::default(),
+            busy: false,
+            adding: false,
+        });
+        let msg = if overflow > 0 {
+            Some(format!(
+                "已包含当前原图并加入新图（另有 {overflow} 张超出上限未加入）"
+            ))
+        } else {
+            Some("已包含当前原图与所选图片".to_string())
+        };
+        self.push_stitch_ui(msg.as_deref());
+    }
+
+    /// Decodes a single picked image file and floats it over the currently open image so
+    /// the user can drag it directly to any of the 4 edges to stitch.
+    fn start_paste_overlay_from_path(&mut self, path: PathBuf) {
+        let frame = match decode::decode_image_first_frame(&path) {
+            Ok(frame) => frame,
+            Err(err) => {
+                self.push_ui_state(Some(&format!("打开拼接图片失败: {err}")));
+                return;
+            }
+        };
+        let label = format_label_for_path(&path);
+        let asset = DecodedAsset {
+            width: frame.width,
+            height: frame.height,
+            frames: vec![frame],
+            format_label: label,
+            decode_ms: 0,
+            svg_tree: None,
+            svg_raster_scale: 1.0,
+        };
+        self.start_paste_overlay(ClipboardImage {
+            asset,
+            source_path: Some(path),
+        });
     }
 
     fn append_stitch_paths(&mut self, paths: Vec<PathBuf>) {
@@ -3189,6 +3691,8 @@ impl AppState {
                 self.clear_static_save_prompt();
                 self.exit_eyedropper(None);
                 self.cancel_ime_silently();
+                self.cancel_paste_overlay(false);
+                self.stitched_session = None;
                 self.stitch = None;
                 self.stitch_seq = self.stitch_seq.wrapping_add(1);
                 self.webview.borrow_mut().exec_script(
@@ -3412,6 +3916,8 @@ impl AppState {
                     self.mode = EditorMode::View;
                     self.crop_draft = None;
                     self.draft_item = None;
+                    self.stitched_session = None;
+                    self.context_menu_tile = None;
                     self.current_frame_idx = 0;
                     self.anim_playing = asset.is_animated();
                     self.current_path = Some(msg.path.clone());
@@ -3471,6 +3977,8 @@ impl AppState {
     fn apply_clipboard_image(&mut self, asset: DecodedAsset) {
         self.stop_anim_timer();
         self.codec_missing = None;
+        self.stitched_session = None;
+        self.context_menu_tile = None;
         // P2-3: a pasted picture supersedes any pending static-rasterization dialog.
         self.clear_static_save_prompt();
         // Invalidate any in-flight file decode so a slow background decode can't overwrite
@@ -3520,18 +4028,1031 @@ impl AppState {
     }
 
     /// P1-1: Ctrl+V entry point (native WM_KEYDOWN and the WebView's own keydown bridge).
-    /// An empty / non-image clipboard only raises a light toast and leaves the current
-    /// picture untouched; a real image goes through the unsaved-changes guard first.
+    /// When a picture is already open on the canvas, Ctrl+V floats the newly pasted image
+    /// on top so the user can drag it to any of the 4 edges to stitch at original resolution
+    /// (or click "替换为新图" to replace). On the welcome screen, Ctrl+V opens the pasted
+    /// image directly as before.
     fn paste_from_clipboard(&mut self) {
         if self.stitch.is_some() {
             self.paste_stitch_from_clipboard();
             return;
         }
         match clipboard::paste_image_from_clipboard(self.hwnd) {
-            Ok(img) => self.guard_dirty_or_run(PendingNav::PasteClipboard(Box::new(img))),
+            Ok(img) => {
+                if self.current_asset.is_some() {
+                    self.start_paste_overlay(img);
+                } else {
+                    self.guard_dirty_or_run(PendingNav::PasteClipboard(Box::new(img)));
+                }
+            }
             Err(ClipboardError::Empty) => self.push_ui_state(Some("剪贴板中没有图片")),
             Err(ClipboardError::Failed(e)) => self.push_ui_state(Some(&format!("粘贴失败: {e}"))),
         }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Interactive floating paste overlay & 4-edge drag-to-stitch animation
+    // -----------------------------------------------------------------------------------
+
+    fn paste_overlay_bounds(&self, ov: &PasteOverlayState) -> (RectF, RectF) {
+        let (bw, bh) = self
+            .current_asset
+            .as_ref()
+            .map(|a| (a.width as f32, a.height as f32))
+            .unwrap_or((1.0, 1.0));
+        let base = RectF {
+            x: 0.0,
+            y: 0.0,
+            w: bw,
+            h: bh,
+        };
+        let ow = ov.asset.width as f32;
+        let oh = ov.asset.height as f32;
+        let overlay_rect = RectF {
+            x: ov.x,
+            y: ov.y,
+            w: ow,
+            h: oh,
+        };
+        (base, overlay_rect)
+    }
+
+    fn paste_overlay_target_camera(
+        &self,
+        base_w: f32,
+        base_h: f32,
+        ov_w: f32,
+        ov_h: f32,
+        edge: Option<StitchEdge>,
+        commit_fit: bool,
+    ) -> (f32, f32, f32) {
+        let base = RectF {
+            x: 0.0,
+            y: 0.0,
+            w: base_w,
+            h: base_h,
+        };
+        let bounds = if let Some(edge) = edge {
+            if let Ok(plan) = stitch::plan_edge_stitch(
+                StitchSource {
+                    width: base_w.round().max(1.0) as u32,
+                    height: base_h.round().max(1.0) as u32,
+                },
+                StitchSource {
+                    width: ov_w.round().max(1.0) as u32,
+                    height: ov_h.round().max(1.0) as u32,
+                },
+                edge,
+            ) {
+                let dock = RectF {
+                    x: plan.new_pos_in_base.0,
+                    y: plan.new_pos_in_base.1,
+                    w: ov_w,
+                    h: ov_h,
+                };
+                union_rect(base, dock)
+            } else {
+                base
+            }
+        } else {
+            let (ox, oy) = initial_paste_overlay_pos(base_w, base_h, ov_w, ov_h);
+            let floated = RectF {
+                x: ox,
+                y: oy,
+                w: ov_w,
+                h: ov_h,
+            };
+            union_rect(base, floated)
+        };
+        let pad = if commit_fit {
+            1.0
+        } else if edge.is_some() {
+            0.84
+        } else {
+            0.70
+        };
+        self.renderer
+            .as_ref()
+            .map(|r| r.compute_camera_for_bounds(bounds, pad))
+            .unwrap_or((self.view.zoom, self.view.pan_x, self.view.pan_y))
+    }
+
+    fn start_paste_overlay(&mut self, img: ClipboardImage) {
+        if self.current_asset.is_none() {
+            self.guard_dirty_or_run(PendingNav::PasteClipboard(Box::new(img)));
+            return;
+        }
+        // Leave transient view tools so the pasted overlay interacts cleanly on the canvas.
+        self.exit_eyedropper(None);
+        if self.compare.is_some() {
+            self.exit_compare(false);
+        }
+        self.stop_slideshow(false);
+        self.cancel_ime_silently();
+        if self.mode == EditorMode::Crop {
+            self.crop_draft = None;
+            self.mode = EditorMode::View;
+        }
+
+        // If the current image has a non-identity rotation, flip, or non-destructive crop,
+        // bake that visible geometry into the base frame first so the newly pasted upright
+        // image stitches cleanly onto what the user actually sees on screen.
+        if self.doc.rotation_quarter != 0 || self.doc.flip_h || self.doc.crop.is_some() {
+            let base_frame = self.current_frame().cloned();
+            if let Some(frame) = base_frame {
+                let mut geom_doc = AnnotationDocument::default();
+                geom_doc.crop = self.doc.crop;
+                geom_doc.flip_h = self.doc.flip_h;
+                geom_doc.rotation_quarter = self.doc.rotation_quarter;
+                if let Ok(baked) = export::composite_document(&frame, &geom_doc) {
+                    if self.upload_frame_recovering(&baked).is_ok() {
+                        let (bw, bh) = (baked.width, baked.height);
+                        self.current_asset = Some(DecodedAsset {
+                            width: bw,
+                            height: bh,
+                            frames: vec![baked],
+                            format_label: "PNG".to_string(),
+                            decode_ms: 0,
+                            svg_tree: None,
+                            svg_raster_scale: 1.0,
+                        });
+                        self.doc.crop = None;
+                        self.doc.flip_h = false;
+                        self.doc.rotation_quarter = 0;
+                        self.doc.items.clear();
+                        self.doc.selected_id = None;
+                        self.doc.unsaved_canvas = true;
+                        self.doc.dirty = true;
+                        self.current_path = None;
+                        self.folder_nav = FolderNav::empty();
+                        self.stitched_session = None;
+                    }
+                }
+            }
+        }
+
+        let Some(base_asset) = self.current_asset.as_ref() else {
+            return;
+        };
+        let bw = base_asset.width as f32;
+        let bh = base_asset.height as f32;
+        let ow = img.asset.width as f32;
+        let oh = img.asset.height as f32;
+
+        // Upload floating image texture to the GPU (with device-loss recovery).
+        let upload_ok = match self.renderer.as_mut() {
+            Some(renderer) => match renderer.upload_paste_overlay(img.asset.primary_frame()) {
+                Ok(()) => true,
+                Err(_) => {
+                    if let Some(kind) = renderer.take_pending_device_loss() {
+                        self.rebuild_renderer(kind)
+                            && self
+                                .renderer
+                                .as_mut()
+                                .map(|r| r.upload_paste_overlay(img.asset.primary_frame()).is_ok())
+                                .unwrap_or(false)
+                    } else {
+                        false
+                    }
+                }
+            },
+            None => false,
+        };
+        if !upload_ok {
+            self.push_ui_state(Some("粘贴失败: 无法上传悬浮图片到画布"));
+            return;
+        }
+
+        // Capture resolved starting camera so zoom-out eases smoothly from the current view.
+        let saved_view = self.view;
+        if self.view.fit_mode {
+            if let Some(r) = self.renderer.as_ref() {
+                self.view.zoom = r.compute_fit_zoom(&self.doc, self.mode);
+                self.view.pan_x = 0.0;
+                self.view.pan_y = 0.0;
+            }
+        }
+        self.view.fit_mode = false;
+
+        let target_camera = self.paste_overlay_target_camera(bw, bh, ow, oh, None, false);
+        let (init_x, init_y) = initial_paste_overlay_pos(bw, bh, ow, oh);
+        let now = Instant::now();
+        self.paste_stitch_seq = self.paste_stitch_seq.wrapping_add(1);
+        self.paste_overlay = Some(PasteOverlayState {
+            asset: img.asset,
+            source_path: img.source_path,
+            x: init_x,
+            y: init_y,
+            hovered_edge: None,
+            visual_edge: None,
+            dock_alpha: 0.0,
+            started_at: now,
+            last_tick: now,
+            target_camera,
+            saved_view,
+            restore: None,
+            commit: None,
+        });
+        self.canvas_drag = CanvasDrag::None;
+        unsafe {
+            let _ = SetTimer(self.hwnd, PASTE_ANIM_TIMER_ID, PASTE_ANIM_INTERVAL_MS, None);
+        }
+        self.sync_paste_overlay_renderer();
+        self.render_now();
+        self.push_paste_overlay_ui();
+        self.push_ui_state(None);
+        self.refresh_cursor_at_pointer();
+    }
+
+    fn cancel_paste_overlay(&mut self, restore_view: bool) {
+        let Some(ov) = self.paste_overlay.take() else {
+            return;
+        };
+        self.paste_stitch_seq = self.paste_stitch_seq.wrapping_add(1);
+        unsafe {
+            let _ = KillTimer(self.hwnd, PASTE_ANIM_TIMER_ID);
+        }
+        if matches!(self.canvas_drag, CanvasDrag::PasteDrag { .. }) {
+            self.canvas_drag = CanvasDrag::None;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.clear_paste_overlay();
+        }
+        if restore_view {
+            if let Some(restore) = ov.restore {
+                let _ = self.upload_frame_recovering(restore.canvas_asset.primary_frame());
+                self.current_asset = Some(restore.canvas_asset);
+                self.stitched_session = Some(restore.session);
+                self.doc = restore.doc;
+                self.view = restore.view;
+            } else {
+                self.view = ov.saved_view;
+            }
+        }
+        self.webview.borrow_mut().exec_script(
+            "if(window.__glassview_paste_overlay)window.__glassview_paste_overlay({active:false});",
+        );
+        if restore_view {
+            self.render_now();
+            self.push_ui_state(None);
+            self.refresh_cursor_at_pointer();
+        }
+    }
+
+    fn replace_with_paste_overlay(&mut self) {
+        let Some(ov) = self.paste_overlay.take() else {
+            return;
+        };
+        self.paste_stitch_seq = self.paste_stitch_seq.wrapping_add(1);
+        unsafe {
+            let _ = KillTimer(self.hwnd, PASTE_ANIM_TIMER_ID);
+        }
+        if matches!(self.canvas_drag, CanvasDrag::PasteDrag { .. }) {
+            self.canvas_drag = CanvasDrag::None;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.clear_paste_overlay();
+        }
+        self.webview.borrow_mut().exec_script(
+            "if(window.__glassview_paste_overlay)window.__glassview_paste_overlay({active:false});",
+        );
+        let img = ClipboardImage {
+            asset: ov.asset,
+            source_path: ov.source_path,
+        };
+        self.guard_dirty_or_run(PendingNav::PasteClipboard(Box::new(img)));
+    }
+
+    fn sync_paste_overlay_renderer(&mut self) {
+        let Some(base_asset) = self.current_asset.as_ref() else {
+            return;
+        };
+        let bw = base_asset.width;
+        let bh = base_asset.height;
+        let dragging = matches!(self.canvas_drag, CanvasDrag::PasteDrag { .. });
+        let spec = self.paste_overlay.as_ref().map(|ov| {
+            let active_edge = ov
+                .commit
+                .as_ref()
+                .map(|c| c.edge)
+                .or(ov.hovered_edge)
+                .or(ov.visual_edge);
+            let dock_rect = active_edge.and_then(|edge| {
+                stitch::plan_edge_stitch(
+                    StitchSource {
+                        width: bw,
+                        height: bh,
+                    },
+                    StitchSource {
+                        width: ov.asset.width,
+                        height: ov.asset.height,
+                    },
+                    edge,
+                )
+                .ok()
+                .map(|plan| RectF {
+                    x: plan.new_pos_in_base.0,
+                    y: plan.new_pos_in_base.1,
+                    w: ov.asset.width as f32,
+                    h: ov.asset.height as f32,
+                })
+            });
+            let (elevation, merge_pulse) = if let Some(commit) = &ov.commit {
+                let t = (commit.started_at.elapsed().as_secs_f32() * 1000.0 / commit.duration_ms)
+                    .clamp(0.0, 1.0);
+                let ease = 1.0 - (1.0 - t).powi(3);
+                let pulse = if t > 0.30 {
+                    ((t - 0.30) / 0.70).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                ((1.0 - ease).max(0.0), pulse)
+            } else {
+                let intro = (ov.started_at.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+                let elev = 1.0 - (1.0 - intro).powi(3);
+                (elev, 0.0)
+            };
+            PasteOverlayRender {
+                x: ov.x,
+                y: ov.y,
+                elevation,
+                hovered_edge: active_edge,
+                dock_rect,
+                dock_alpha: if ov.commit.is_some() {
+                    (1.0 - merge_pulse).max(0.0)
+                } else {
+                    ov.dock_alpha
+                },
+                merge_pulse,
+                phase_sec: ov.started_at.elapsed().as_secs_f32(),
+                dragging,
+            }
+        });
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_paste_overlay(spec);
+        }
+    }
+
+    fn push_paste_overlay_ui(&mut self) {
+        let Some(ov) = self.paste_overlay.as_ref() else {
+            self.webview.borrow_mut().exec_script(
+                "if(window.__glassview_paste_overlay)window.__glassview_paste_overlay({active:false});",
+            );
+            return;
+        };
+        let (bw, bh) = self
+            .current_asset
+            .as_ref()
+            .map(|a| (a.width, a.height))
+            .unwrap_or((0, 0));
+        let edge = ov.commit.as_ref().map(|c| c.edge).or(ov.hovered_edge);
+        let (edge_str, text) = if let Some(edge) = edge {
+            let dims = stitch::plan_edge_stitch(
+                StitchSource {
+                    width: bw,
+                    height: bh,
+                },
+                StitchSource {
+                    width: ov.asset.width,
+                    height: ov.asset.height,
+                },
+                edge,
+            )
+            .map(|p| format!(" · {} × {}", p.output_width, p.output_height))
+            .unwrap_or_default();
+            let verb = if ov.commit.is_some() {
+                "正在拼接到"
+            } else {
+                "松开拼接到"
+            };
+            (edge.as_str(), format!("{verb}{}{dims}", edge.label_zh()))
+        } else {
+            ("", "拖动新图到原图上下左右边缘拼接".to_string())
+        };
+        let script = format!(
+            "if(window.__glassview_paste_overlay)window.__glassview_paste_overlay({{active:true,edge:\"{}\",text:\"{}\"}});",
+            edge_str,
+            escape_js_string(&text)
+        );
+        self.webview.borrow_mut().exec_script(&script);
+    }
+
+    fn update_paste_overlay_hover(&mut self) {
+        let Some(base_asset) = self.current_asset.as_ref() else {
+            return;
+        };
+        let bw = base_asset.width as f32;
+        let bh = base_asset.height as f32;
+        let zoom = self.view.zoom;
+        let (changed, new_edge, ow, oh) = {
+            let Some(ov) = self.paste_overlay.as_mut() else {
+                return;
+            };
+            if ov.commit.is_some() {
+                return;
+            }
+            let ow = ov.asset.width as f32;
+            let oh = ov.asset.height as f32;
+            let next_edge =
+                stitch::detect_stitch_edge(bw, bh, ov.x, ov.y, ow, oh, zoom, ov.hovered_edge);
+            let changed = next_edge != ov.hovered_edge;
+            ov.hovered_edge = next_edge;
+            if let Some(e) = next_edge {
+                ov.visual_edge = Some(e);
+            }
+            (changed, next_edge, ow, oh)
+        };
+        if changed {
+            let target_cam = self.paste_overlay_target_camera(bw, bh, ow, oh, new_edge, false);
+            if let Some(ov) = self.paste_overlay.as_mut() {
+                ov.target_camera = target_cam;
+            }
+            self.push_paste_overlay_ui();
+        }
+    }
+
+    fn begin_paste_stitch_commit(&mut self, edge: StitchEdge) {
+        let Some(base_frame) = self.current_frame().cloned() else {
+            return;
+        };
+        let Some(ov) = self.paste_overlay.as_ref() else {
+            return;
+        };
+        if ov.commit.is_some() {
+            return;
+        }
+        let pasted_frame = ov.asset.primary_frame().clone();
+        let plan = match stitch::plan_edge_stitch(
+            StitchSource {
+                width: base_frame.width,
+                height: base_frame.height,
+            },
+            StitchSource {
+                width: pasted_frame.width,
+                height: pasted_frame.height,
+            },
+            edge,
+        ) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.push_ui_state(Some(&format!("无法拼接: {err}")));
+                return;
+            }
+        };
+        let target_camera = self.paste_overlay_target_camera(
+            base_frame.width as f32,
+            base_frame.height as f32,
+            pasted_frame.width as f32,
+            pasted_frame.height as f32,
+            Some(edge),
+            true,
+        );
+        self.paste_stitch_seq = self.paste_stitch_seq.wrapping_add(1);
+        let seq = self.paste_stitch_seq;
+        let bg = if frame_has_any_alpha(&base_frame) || frame_has_any_alpha(&pasted_frame) {
+            StitchBackground::Transparent
+        } else {
+            StitchBackground::White
+        };
+        let base_arc = Arc::new(base_frame);
+        let pasted_arc = Arc::new(pasted_frame);
+        let base_for_worker = base_arc.clone();
+        let pasted_for_worker = pasted_arc.clone();
+        let pasted_source_path = ov.source_path.clone();
+        let tx = self.paste_stitch_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        let outcome = self.stitch_scheduler.submit(move || {
+            let result =
+                stitch::compose_edge_stitch(&base_for_worker, &pasted_for_worker, edge, bg)
+                    .map(|(f, _)| f);
+            let _ = tx.send(PasteStitchResultMsg { seq, result });
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_PASTE_STITCH_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+        if outcome == crate::app::workers::SubmitOutcome::Closed {
+            self.push_ui_state(Some("拼接失败: 后台任务队列已关闭"));
+            return;
+        }
+        if let Some(ov) = self.paste_overlay.as_mut() {
+            ov.hovered_edge = Some(edge);
+            ov.visual_edge = Some(edge);
+            ov.target_camera = target_camera;
+            ov.commit = Some(PasteCommitAnim {
+                edge,
+                plan,
+                base_frame: base_arc,
+                pasted_frame: pasted_arc,
+                pasted_source_path,
+                background: bg,
+                start_pos: (ov.x, ov.y),
+                target_pos: plan.new_pos_in_base,
+                start_camera: (self.view.zoom, self.view.pan_x, self.view.pan_y),
+                target_camera,
+                started_at: Instant::now(),
+                duration_ms: 260.0,
+                seq,
+                composed_frame: None,
+                error: None,
+            });
+        }
+        self.push_paste_overlay_ui();
+        self.sync_paste_overlay_renderer();
+        self.render_now();
+    }
+
+    fn apply_paste_stitch_result(&mut self, msg: PasteStitchResultMsg) {
+        let mut ready_to_finish = false;
+        let mut failed_err: Option<String> = None;
+        if let Some(ov) = self.paste_overlay.as_mut() {
+            if let Some(commit) = ov.commit.as_mut() {
+                if commit.seq != msg.seq {
+                    return;
+                }
+                match msg.result {
+                    Ok(frame) => {
+                        commit.composed_frame = Some(frame);
+                        let elapsed = commit.started_at.elapsed().as_secs_f32() * 1000.0;
+                        if elapsed >= commit.duration_ms {
+                            ready_to_finish = true;
+                        }
+                    }
+                    Err(err) => {
+                        commit.error = Some(err.clone());
+                        failed_err = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = failed_err {
+            if let Some(ov) = self.paste_overlay.as_mut() {
+                ov.commit = None;
+            }
+            self.push_paste_overlay_ui();
+            self.push_ui_state(Some(&format!("拼接失败: {err}")));
+            return;
+        }
+        if ready_to_finish {
+            self.finish_paste_stitch_commit();
+        }
+    }
+
+    fn clear_long_press_ring(&mut self) {
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_long_press_ring(None);
+        }
+    }
+
+    fn hit_test_stitched_tile(&self, screen_x: i32, screen_y: i32) -> Option<usize> {
+        let session = self.stitched_session.as_ref()?;
+        if session.tiles.len() < 2
+            || self.paste_overlay.is_some()
+            || self.compare.is_some()
+            || self.eyedropper
+            || self.doc.rotation_quarter != 0
+            || self.doc.flip_h
+            || self.doc.crop.is_some()
+        {
+            return None;
+        }
+        let pt = self.renderer.as_ref()?.screen_to_image(
+            screen_x as f32,
+            screen_y as f32,
+            &self.view,
+            &self.doc,
+            self.mode,
+        );
+        session
+            .tiles
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, tile)| tile.rect.contains(pt, 0.0))
+            .map(|(idx, _)| idx)
+    }
+
+    /// Detaches tile `tile_index` from the current stitched canvas back into an interactive
+    /// floating paste overlay at its exact previous screen position (0px jump), so the user
+    /// can drag it onto any other edge to re-stitch — or press Esc/Cancel to restore.
+    fn detach_stitched_tile(&mut self, tile_index: usize, hold_drag_screen: Option<(i32, i32)>) {
+        let Some(session) = self.stitched_session.clone() else {
+            return;
+        };
+        if session.tiles.len() < 2 || tile_index >= session.tiles.len() {
+            return;
+        }
+        let Some(old_asset) = self.current_asset.clone() else {
+            return;
+        };
+        self.clear_long_press_ring();
+
+        // Capture resolved camera before modifying the canvas so we can preserve screen coords.
+        let mut resolved_view = self.view;
+        if resolved_view.fit_mode {
+            if let Some(r) = self.renderer.as_ref() {
+                resolved_view.zoom = r.compute_fit_zoom(&self.doc, self.mode);
+                resolved_view.pan_x = 0.0;
+                resolved_view.pan_y = 0.0;
+            }
+        }
+        let restore = ReStitchRestore {
+            canvas_asset: old_asset.clone(),
+            session: session.clone(),
+            doc: self.doc.clone(),
+            view: self.view,
+        };
+
+        let mut remaining_tiles = session.tiles.clone();
+        let lifted = remaining_tiles.remove(tile_index);
+
+        let (rem_frame, origin_x, origin_y, next_session) = if remaining_tiles.len() == 1 {
+            let only = &remaining_tiles[0];
+            (only.frame.as_ref().clone(), only.rect.x, only.rect.y, None)
+        } else {
+            let specs: Vec<(&DecodedFrame, i32, i32)> = remaining_tiles
+                .iter()
+                .map(|t| {
+                    (
+                        t.frame.as_ref(),
+                        t.rect.x.round() as i32,
+                        t.rect.y.round() as i32,
+                    )
+                })
+                .collect();
+            let Ok((composed, ox, oy)) =
+                stitch::compose_positioned_tiles(&specs, session.background)
+            else {
+                self.push_ui_state(Some("拆分图块失败"));
+                return;
+            };
+            for t in &mut remaining_tiles {
+                t.rect.x -= ox as f32;
+                t.rect.y -= oy as f32;
+            }
+            (
+                composed,
+                ox as f32,
+                oy as f32,
+                Some(StitchedSession {
+                    tiles: remaining_tiles,
+                    background: session.background,
+                }),
+            )
+        };
+
+        let rem_w = rem_frame.width;
+        let rem_h = rem_frame.height;
+        if self.upload_frame_recovering(&rem_frame).is_err() {
+            self.push_ui_state(Some("重新拼接失败: 无法更新画布"));
+            return;
+        }
+        let lifted_frame = lifted.frame.as_ref().clone();
+        let upload_ok = match self.renderer.as_mut() {
+            Some(renderer) => renderer.upload_paste_overlay(&lifted_frame).is_ok(),
+            None => false,
+        };
+        if !upload_ok {
+            let _ = self.upload_frame_recovering(old_asset.primary_frame());
+            self.push_ui_state(Some("重新拼接失败: 无法上传悬浮图块"));
+            return;
+        }
+
+        // Exact zero-jump camera handoff: shift pan so the remaining base stays at the
+        // identical screen coordinates it occupied inside the stitched canvas.
+        let (new_pan_x, new_pan_y) = restitch_zero_jump_pan(
+            old_asset.width as f32,
+            old_asset.height as f32,
+            origin_x,
+            origin_y,
+            rem_w as f32,
+            rem_h as f32,
+            resolved_view.zoom,
+            resolved_view.pan_x,
+            resolved_view.pan_y,
+        );
+        self.view = ViewTransform {
+            zoom: resolved_view.zoom,
+            fit_mode: false,
+            pan_x: new_pan_x,
+            pan_y: new_pan_y,
+        };
+        self.doc.shift_for_canvas_offset(-origin_x, -origin_y);
+        self.stitched_session = next_session;
+        self.current_asset = Some(DecodedAsset {
+            width: rem_w,
+            height: rem_h,
+            frames: vec![rem_frame],
+            format_label: "PNG".to_string(),
+            decode_ms: 0,
+            svg_tree: None,
+            svg_raster_scale: 1.0,
+        });
+
+        let lifted_w = lifted_frame.width;
+        let lifted_h = lifted_frame.height;
+        let lifted_x = lifted.rect.x - origin_x;
+        let lifted_y = lifted.rect.y - origin_y;
+        let lifted_asset = DecodedAsset {
+            width: lifted_w,
+            height: lifted_h,
+            frames: vec![lifted_frame],
+            format_label: "PNG".to_string(),
+            decode_ms: 0,
+            svg_tree: None,
+            svg_raster_scale: 1.0,
+        };
+        let bounds = union_rect(
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: rem_w as f32,
+                h: rem_h as f32,
+            },
+            RectF {
+                x: lifted_x,
+                y: lifted_y,
+                w: lifted_w as f32,
+                h: lifted_h as f32,
+            },
+        );
+        let target_camera = self
+            .renderer
+            .as_ref()
+            .map(|r| r.compute_camera_for_bounds(bounds, 0.78))
+            .unwrap_or((self.view.zoom, self.view.pan_x, self.view.pan_y));
+        let now = Instant::now();
+        self.paste_stitch_seq = self.paste_stitch_seq.wrapping_add(1);
+        self.paste_overlay = Some(PasteOverlayState {
+            asset: lifted_asset,
+            source_path: lifted.source_path,
+            x: lifted_x,
+            y: lifted_y,
+            hovered_edge: None,
+            visual_edge: None,
+            dock_alpha: 0.0,
+            started_at: now,
+            last_tick: now,
+            target_camera,
+            saved_view: resolved_view,
+            restore: Some(restore),
+            commit: None,
+        });
+
+        if let Some((sx, sy)) = hold_drag_screen {
+            if let Some(pt) = self
+                .renderer
+                .as_ref()
+                .map(|r| r.screen_to_image(sx as f32, sy as f32, &self.view, &self.doc, self.mode))
+            {
+                self.last_mouse = POINT { x: sx, y: sy };
+                self.canvas_drag = CanvasDrag::PasteDrag {
+                    grab_offset: PointF {
+                        x: pt.x - lifted_x,
+                        y: pt.y - lifted_y,
+                    },
+                };
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+            }
+        } else {
+            self.canvas_drag = CanvasDrag::None;
+        }
+
+        unsafe {
+            let _ = SetTimer(self.hwnd, PASTE_ANIM_TIMER_ID, PASTE_ANIM_INTERVAL_MS, None);
+        }
+        self.sync_paste_overlay_renderer();
+        self.render_now();
+        self.push_paste_overlay_ui();
+        self.push_ui_state(None);
+        self.refresh_cursor_at_pointer();
+    }
+
+    fn on_paste_anim_tick(&mut self) {
+        if let CanvasDrag::StitchHold {
+            tile_index,
+            start_screen,
+            started_at,
+        } = self.canvas_drag
+        {
+            let elapsed_ms = started_at.elapsed().as_secs_f32() * 1000.0;
+            if elapsed_ms >= LONG_PRESS_DETACH_MS {
+                self.detach_stitched_tile(tile_index, Some(start_screen));
+            } else if elapsed_ms >= LONG_PRESS_RING_DELAY_MS {
+                let progress = ((elapsed_ms - LONG_PRESS_RING_DELAY_MS)
+                    / (LONG_PRESS_DETACH_MS - LONG_PRESS_RING_DELAY_MS))
+                    .clamp(0.0, 1.0);
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_long_press_ring(Some(LongPressRingRender {
+                        screen_x: start_screen.0 as f32,
+                        screen_y: start_screen.1 as f32,
+                        progress,
+                    }));
+                }
+                self.render_now();
+            }
+            return;
+        }
+        let Some(ov) = self.paste_overlay.as_mut() else {
+            unsafe {
+                let _ = KillTimer(self.hwnd, PASTE_ANIM_TIMER_ID);
+            }
+            return;
+        };
+        let now = Instant::now();
+        let dt = (now.duration_since(ov.last_tick).as_secs_f32()).clamp(0.001, 0.05);
+        ov.last_tick = now;
+
+        let mut finish_commit = false;
+        if let Some(commit) = ov.commit.as_ref() {
+            let t = (commit.started_at.elapsed().as_secs_f32() * 1000.0 / commit.duration_ms)
+                .clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            ov.x = commit.start_pos.0 + (commit.target_pos.0 - commit.start_pos.0) * ease;
+            ov.y = commit.start_pos.1 + (commit.target_pos.1 - commit.start_pos.1) * ease;
+            self.view.fit_mode = false;
+            self.view.zoom =
+                commit.start_camera.0 + (commit.target_camera.0 - commit.start_camera.0) * ease;
+            self.view.pan_x =
+                commit.start_camera.1 + (commit.target_camera.1 - commit.start_camera.1) * ease;
+            self.view.pan_y =
+                commit.start_camera.2 + (commit.target_camera.2 - commit.start_camera.2) * ease;
+            if t >= 1.0 && commit.composed_frame.is_some() {
+                finish_commit = true;
+            }
+        } else {
+            // Smooth exponential damping for camera zoom/pan and dock zone alpha.
+            let k = 1.0 - (-12.0 * dt).exp();
+            let target = ov.target_camera;
+            self.view.fit_mode = false;
+            self.view.zoom += (target.0 - self.view.zoom) * k;
+            self.view.pan_x += (target.1 - self.view.pan_x) * k;
+            self.view.pan_y += (target.2 - self.view.pan_y) * k;
+
+            let target_alpha = if ov.hovered_edge.is_some() { 1.0 } else { 0.0 };
+            ov.dock_alpha += (target_alpha - ov.dock_alpha) * (1.0 - (-16.0 * dt).exp());
+            if ov.hovered_edge.is_none() && ov.dock_alpha < 0.01 {
+                ov.dock_alpha = 0.0;
+                ov.visual_edge = None;
+            }
+        }
+
+        if finish_commit {
+            self.finish_paste_stitch_commit();
+            return;
+        }
+
+        // While dragging during a live camera zoom/pan ease, keep the dragged floating
+        // image locked right under the pointer so it never drifts away from the cursor.
+        if let CanvasDrag::PasteDrag { grab_offset } = self.canvas_drag {
+            if let Some(pt) = self.renderer.as_ref().map(|r| {
+                r.screen_to_image(
+                    self.last_mouse.x as f32,
+                    self.last_mouse.y as f32,
+                    &self.view,
+                    &self.doc,
+                    self.mode,
+                )
+            }) {
+                if let Some(ov) = self.paste_overlay.as_mut() {
+                    if ov.commit.is_none() {
+                        ov.x = pt.x - grab_offset.x;
+                        ov.y = pt.y - grab_offset.y;
+                    }
+                }
+                self.update_paste_overlay_hover();
+            }
+        }
+
+        self.sync_paste_overlay_renderer();
+        self.render_now();
+    }
+
+    fn finish_paste_stitch_commit(&mut self) {
+        let Some(mut ov) = self.paste_overlay.take() else {
+            return;
+        };
+        unsafe {
+            let _ = KillTimer(self.hwnd, PASTE_ANIM_TIMER_ID);
+        }
+        let Some(mut commit) = ov.commit.take() else {
+            return;
+        };
+        let Some(frame) = commit.composed_frame.take() else {
+            return;
+        };
+        let out_w = frame.width;
+        let out_h = frame.height;
+        let edge = commit.edge;
+        let plan = commit.plan;
+        let base_frame_arc = commit.base_frame;
+        let pasted_frame_arc = commit.pasted_frame;
+        let pasted_source_path = commit.pasted_source_path;
+        let bg = commit.background;
+
+        // Maintain individual tile records so any tile on the stitched canvas can be
+        // detached later via long-press or right-click "重新拼接此图" and re-docked!
+        let new_tile = StitchedTile {
+            rect: RectF {
+                x: plan.new_offset.0 as f32,
+                y: plan.new_offset.1 as f32,
+                w: pasted_frame_arc.width as f32,
+                h: pasted_frame_arc.height as f32,
+            },
+            frame: pasted_frame_arc,
+            source_path: pasted_source_path,
+        };
+        let next_session = if let Some(mut prev) = self.stitched_session.take() {
+            for t in &mut prev.tiles {
+                t.rect.x += plan.base_offset.0 as f32;
+                t.rect.y += plan.base_offset.1 as f32;
+            }
+            prev.tiles.push(new_tile);
+            prev.background = bg;
+            prev
+        } else {
+            let base_tile = StitchedTile {
+                rect: RectF {
+                    x: plan.base_offset.0 as f32,
+                    y: plan.base_offset.1 as f32,
+                    w: base_frame_arc.width as f32,
+                    h: base_frame_arc.height as f32,
+                },
+                frame: base_frame_arc,
+                source_path: self.current_path.clone(),
+            };
+            StitchedSession {
+                tiles: vec![base_tile, new_tile],
+                background: bg,
+            }
+        };
+        self.stitched_session = if next_session.total_tile_bytes() <= stitch::MAX_STITCH_BYTES {
+            Some(next_session)
+        } else {
+            None
+        };
+
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.clear_paste_overlay();
+        }
+        self.webview.borrow_mut().exec_script(
+            "if(window.__glassview_paste_overlay)window.__glassview_paste_overlay({active:false});",
+        );
+
+        self.stop_anim_timer();
+        self.codec_missing = None;
+        self.clear_static_save_prompt();
+        self.load_seq.bump();
+        self.cancel_load_hint();
+        self.preload.clear();
+        self.order_epoch = self.order_epoch.wrapping_add(1);
+
+        let upload = self.sync_uploaded_frame(&frame);
+        self.doc
+            .shift_for_canvas_offset(plan.base_offset.0 as f32, plan.base_offset.1 as f32);
+        self.doc.unsaved_canvas = true;
+        self.doc.dirty = true;
+        self.current_asset = Some(DecodedAsset {
+            width: out_w,
+            height: out_h,
+            frames: vec![frame],
+            format_label: "PNG".to_string(),
+            decode_ms: 0,
+            svg_tree: None,
+            svg_raster_scale: 1.0,
+        });
+        self.current_frame_idx = 0;
+        self.anim_playing = false;
+        self.current_path = None;
+        self.folder_nav = FolderNav::empty();
+        // Snap-in animation landed on the exact fit camera of the stitched canvas, so
+        // enabling `fit_mode = true` is a 0px seamless handoff!
+        self.view = ViewTransform::default();
+        self.canvas_drag = CanvasDrag::None;
+        if let Err(err) = upload {
+            self.push_ui_state(Some(&format!("拼接完成，但画布上传失败: {err}")));
+            return;
+        }
+        self.render_now();
+        self.push_ui_state(Some(&format!(
+            "已拼接到{} · {} × {}（可继续粘贴或保存）",
+            edge.label_zh(),
+            out_w,
+            out_h
+        )));
+        self.refresh_cursor_at_pointer();
     }
 
     fn paste_stitch_from_clipboard(&mut self) {
@@ -3661,6 +5182,59 @@ impl AppState {
         }
     }
 
+    /// Open Windows' own Default Apps page without trying to forge `UserChoice`.
+    /// After Settings actually takes foreground and the user returns, query the
+    /// effective handlers and report them instead of claiming success.
+    fn open_default_apps_settings(&mut self) {
+        let uri = default_apps::default_apps_uri();
+        if !open_external_uri(self.hwnd, uri) {
+            self.push_ui_state(Some(default_apps::settings_launch_failed()));
+            return;
+        }
+        self.default_apps_saw_other_focus = false;
+        self.default_apps_await_until_ms =
+            current_unix_ms().saturating_add(DEFAULT_APPS_AWAIT_MAX_MS);
+        unsafe {
+            let _ = SetTimer(
+                self.hwnd,
+                DEFAULT_APPS_RECHECK_TIMER_ID,
+                DEFAULT_APPS_RECHECK_INTERVAL_MS,
+                None,
+            );
+        }
+        self.push_ui_state(Some(default_apps::settings_guidance()));
+    }
+
+    fn on_default_apps_focus_check(&mut self) {
+        let now = current_unix_ms();
+        if now >= self.default_apps_await_until_ms {
+            self.default_apps_await_until_ms = 0;
+            self.default_apps_saw_other_focus = false;
+            unsafe {
+                let _ = KillTimer(self.hwnd, DEFAULT_APPS_RECHECK_TIMER_ID);
+            }
+            return;
+        }
+        // Initially our editor is foreground while Settings is launching. Once
+        // another window has had focus and GlassView is foreground again, the
+        // user has come back from Settings; read the real result at that point.
+        let foreground = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if foreground != self.hwnd {
+            self.default_apps_saw_other_focus = true;
+            return;
+        }
+        if self.default_apps_saw_other_focus {
+            self.default_apps_await_until_ms = 0;
+            self.default_apps_saw_other_focus = false;
+            unsafe {
+                let _ = KillTimer(self.hwnd, DEFAULT_APPS_RECHECK_TIMER_ID);
+            }
+            let summary = default_apps_summary();
+            self.push_default_apps_to_ui();
+            self.push_ui_state(Some(&summary));
+        }
+    }
+
     fn push_ui_state(&self, toast: Option<&str>) {
         let has_image = self.current_asset.is_some();
         let file_name = match self.current_path.as_ref() {
@@ -3776,8 +5350,10 @@ impl AppState {
         let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
         let folder_index = self.folder_index_1based();
         let file_size = self.current_file_size();
+        let portable_mode = AppConfig::is_portable_mode();
+        let edition_label = updater::build_kind_label(APP_VERSION, portable_mode);
         let script = format!(
-            "if(window.__glassview_update){{window.__glassview_update({{has_image:{},file_name:\"{}\",format_label:\"{}\",width:{},height:{},decode_ms:{},zoom:{:.4},folder_count:{},folder_index:{},file_size:{},is_clipboard:{},maximized:{},is_maximized:{},light_theme:{},theme_mode:\"{}\",bg_plate:\"{}\",window_opacity:{:.3},pill_opacity:{:.3},blur_radius:{},auto_hide_chrome:{},single_instance:{},auto_check_updates:{},app_version:\"{}\",update_url:\"{}\",pinned:{},is_animated:{},anim_playing:{},mode:\"{}\",tool:\"{}\",color_rgb:{},stroke_width:{:.1},box_shape:\"{}\",mosaic_mode:\"{}\",stroke_variant:\"{}\",text_bg_rgb:{},font_size:{:.1},callout_radius:{:.1},selected_kind:\"{}\",crop_aspect:\"{}\",dirty:{},can_undo:{},can_redo:{},has_selection:{},codec_missing_msg:{},codec_missing_uri:{},filmstrip_visible:{},folder_token:\"{}\",recycle_confirm:{},jpeg_quality:{},static_save_confirm:{},static_save_kind:\"{}\",static_save_frames:{},static_save_overwrites:{},pixel_grid:{},eyedropper:{},fullscreen:{},slideshow:{},slideshow_paused:{},slideshow_interval_ms:{},sort_mode:\"{}\",sort_ascending:{},compare_active:{},compare_mode:\"{}\",compare_b:\"{}\",toast:{}}});}}",
+            "if(window.__glassview_update){{window.__glassview_update({{has_image:{},file_name:\"{}\",format_label:\"{}\",width:{},height:{},decode_ms:{},zoom:{:.4},folder_count:{},folder_index:{},file_size:{},is_clipboard:{},maximized:{},is_maximized:{},light_theme:{},theme_mode:\"{}\",bg_plate:\"{}\",window_opacity:{:.3},pill_opacity:{:.3},blur_radius:{},auto_hide_chrome:{},single_instance:{},auto_check_updates:{},update_channel:\"{}\",show_notes_after_update:{},portable_mode:{},edition_label:\"{}\",app_version:\"{}\",update_url:\"{}\",pinned:{},is_animated:{},anim_playing:{},mode:\"{}\",tool:\"{}\",color_rgb:{},stroke_width:{:.1},box_shape:\"{}\",mosaic_mode:\"{}\",stroke_variant:\"{}\",text_bg_rgb:{},font_size:{:.1},callout_radius:{:.1},selected_kind:\"{}\",crop_aspect:\"{}\",dirty:{},can_undo:{},can_redo:{},has_selection:{},codec_missing_msg:{},codec_missing_uri:{},filmstrip_visible:{},folder_token:\"{}\",recycle_confirm:{},jpeg_quality:{},static_save_confirm:{},static_save_kind:\"{}\",static_save_frames:{},static_save_overwrites:{},pixel_grid:{},eyedropper:{},fullscreen:{},slideshow:{},slideshow_paused:{},slideshow_interval_ms:{},sort_mode:\"{}\",sort_ascending:{},compare_active:{},compare_mode:\"{}\",compare_b:\"{}\",toast:{}}});}}",
             has_image,
             escape_js_string(file_name),
             escape_js_string(fmt_label),
@@ -3800,6 +5376,10 @@ impl AppState {
             self.config.auto_hide_chrome,
             self.config.single_instance,
             self.config.auto_check_updates,
+            self.config.update_channel.as_str(),
+            self.config.show_notes_after_update,
+            portable_mode,
+            edition_label,
             APP_VERSION,
             escape_js_string(&self.config.update_manifest_url),
             self.pinned,
@@ -4389,6 +5969,27 @@ impl AppState {
             UiAction::UiReady => {
                 self.webview.borrow_mut().flush_pending_script();
                 self.push_ui_state(None);
+                self.push_default_apps_to_ui();
+                if self.pending_onboarding {
+                    self.pending_onboarding = false;
+                    self.onboarding_active = true;
+                    self.webview.borrow_mut().exec_script(
+                        "if(window.__glassview_onboarding)window.__glassview_onboarding(true);",
+                    );
+                } else if let Some(prev_ver) = self.pending_post_update_from.take() {
+                    if self.config.show_notes_after_update {
+                        let notes =
+                            updater::notes::embedded_notes_for_range(Some(&prev_ver), APP_VERSION);
+                        self.push_release_notes_modal(
+                            "whats_new",
+                            Some(&prev_ver),
+                            APP_VERSION,
+                            &notes,
+                        );
+                    } else {
+                        self.push_ui_state(Some(&format!("已更新到琉璃看图 v{APP_VERSION}")));
+                    }
+                }
                 if let Some(renderer) = self.renderer.as_ref() {
                     renderer.commit_composition();
                 }
@@ -4462,7 +6063,11 @@ impl AppState {
                 }));
             }
             UiAction::ResetSettings => {
+                let keep_onboarding = self.config.onboarding_completed;
+                let keep_seen = self.config.last_seen_version.clone();
                 self.config = AppConfig::default();
+                self.config.onboarding_completed = keep_onboarding;
+                self.config.last_seen_version = keep_seen;
                 self.config.save();
                 self.apply_visual_settings();
                 self.push_ui_state(Some("已恢复默认琉璃外观设置"));
@@ -4524,6 +6129,7 @@ impl AppState {
                     } else {
                         self.doc.rotate_edit_cw();
                     }
+                    self.stitched_session = None;
                     self.view.fit_mode = true;
                     self.render_now();
                     self.push_ui_state(None);
@@ -4539,6 +6145,7 @@ impl AppState {
                     } else {
                         self.doc.flip_edit_h();
                     }
+                    self.stitched_session = None;
                     self.render_now();
                     self.push_ui_state(None);
                 }
@@ -4558,13 +6165,22 @@ impl AppState {
                     }
                     return;
                 }
-                if self.doc.dirty {
-                    self.push_ui_state(Some("当前图片有未保存修改，请先保存或放弃后再拼接"));
-                    return;
-                }
                 let hwnd = self.hwnd;
                 if let Some(paths) = self.with_native_modal(|| open_file_dialog_multi(hwnd)) {
-                    self.open_stitch_with_paths(paths, None);
+                    let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+                    if files.is_empty() {
+                        return;
+                    }
+                    if self.current_asset.is_some() {
+                        if files.len() == 1 {
+                            let path = files.into_iter().next().unwrap();
+                            self.start_paste_overlay_from_path(path);
+                        } else {
+                            self.open_stitch_including_current(files);
+                        }
+                    } else {
+                        self.open_stitch_with_paths(files, None);
+                    }
                 }
             }
             UiAction::StitchRemove(index) => self.stitch_remove(index),
@@ -4590,6 +6206,13 @@ impl AppState {
             UiAction::StitchPaste => self.paste_stitch_from_clipboard(),
             UiAction::CopyImage => self.perform_copy(),
             UiAction::PasteImage => self.paste_from_clipboard(),
+            UiAction::PasteOverlayReplace => self.replace_with_paste_overlay(),
+            UiAction::PasteOverlayCancel => self.cancel_paste_overlay(true),
+            UiAction::RestitchTile => {
+                if let Some(tile_idx) = self.context_menu_tile.take() {
+                    self.detach_stitched_tile(tile_idx, None);
+                }
+            }
             UiAction::ToggleAnim => {
                 if self
                     .current_asset
@@ -4602,9 +6225,17 @@ impl AppState {
                     self.push_ui_state(None);
                 }
             }
-            UiAction::OpenUri(uri) => open_external_uri(self.hwnd, &uri),
+            UiAction::OpenUri(uri) => {
+                open_external_uri(self.hwnd, &uri);
+            }
             // Phase 3 Editor Actions
-            UiAction::SetMode(m) => self.enter_mode(m),
+            UiAction::SetMode(m) => {
+                if self.paste_overlay.is_some() && m == EditorMode::Crop {
+                    self.cancel_paste_overlay(true);
+                }
+                self.enter_mode(m);
+                self.refresh_cursor_at_pointer();
+            }
             UiAction::SetTool(t) => {
                 self.tool = t;
                 if t != ToolKind::Select {
@@ -4612,6 +6243,7 @@ impl AppState {
                 }
                 self.render_now();
                 self.push_ui_state(None);
+                self.refresh_cursor_at_pointer();
             }
             UiAction::SetColor(rgb) => {
                 // P2-2: any 24-bit RGB from the preset swatches or the custom color picker
@@ -4735,6 +6367,7 @@ impl AppState {
                         self.doc.push_undo_snapshot();
                         self.doc.crop = Some(clamped);
                         self.doc.dirty = self.doc.has_unsaved_edits();
+                        self.stitched_session = None;
                     }
                 }
                 self.mode = EditorMode::Annotate;
@@ -4828,23 +6461,123 @@ impl AppState {
             UiAction::SetAutoCheckUpdates(val) => {
                 self.config.auto_check_updates = val;
                 self.config.save();
+                if val {
+                    self.arm_update_timer(UPDATE_STARTUP_DELAY_MS);
+                } else {
+                    unsafe {
+                        let _ = KillTimer(self.hwnd, UPDATE_DELAY_TIMER_ID);
+                    }
+                }
                 self.push_ui_state(Some(if val {
-                    "已开启启动静默检查更新"
+                    "已开启自动检查并后台下载更新"
                 } else {
                     "已关闭自动检查更新"
                 }));
             }
-            UiAction::SetUpdateUrl(url) => {
-                self.config.update_manifest_url = url;
-                self.config.save();
-                self.push_ui_state(Some("已保存自定义更新源地址"));
+            UiAction::SetUpdateChannel(ch) => {
+                if self.config.update_channel != ch {
+                    self.config.update_channel = ch;
+                    self.config.dismissed_update_version.clear();
+                    self.config.save();
+                    self.update_cancel.store(true, AtomicOrdering::Relaxed);
+                    self.update_cancel = Arc::new(AtomicBool::new(false));
+                    if self.update_job == Some(UpdateJob::BackgroundDownload) {
+                        self.update_job = None;
+                    }
+                    self.available_update = None;
+                    update_flow::cleanup_update_cache(None);
+                    self.update_status_line = format!(
+                        "已切换至{}通道 · GitHub Releases",
+                        if ch == UpdateChannel::Beta {
+                            "测试版"
+                        } else {
+                            "稳定版"
+                        }
+                    );
+                    self.push_update_ui(false, false, 0, "", None, false);
+                    self.push_ui_state(Some(if ch == UpdateChannel::Beta {
+                        "已切换到测试版更新通道"
+                    } else {
+                        "已切换到稳定版更新通道"
+                    }));
+                    // Only check immediately when outside onboarding and auto-check is enabled.
+                    if !self.onboarding_active && self.config.auto_check_updates {
+                        self.trigger_check_update(true);
+                    }
+                }
             }
-            UiAction::OpenDefaultApps => {
-                open_external_uri(
-                    self.hwnd,
-                    "ms-settings:defaultapps?registeredAppUser=GlassView",
+            UiAction::SetShowNotesAfterUpdate(val) => {
+                self.config.show_notes_after_update = val;
+                self.config.save();
+                self.push_ui_state(Some(if val {
+                    "更新完成后首次打开将展示更新内容"
+                } else {
+                    "已关闭更新后自动弹出更新内容"
+                }));
+            }
+            UiAction::DismissUpdateVersion(ver) => {
+                self.config.dismissed_update_version =
+                    ver.trim().trim_start_matches(['v', 'V']).to_string();
+                self.config.save();
+                self.push_update_ui(
+                    false,
+                    false,
+                    0,
+                    "",
+                    Some("已忽略此版本提示，可在设置中随时更新"),
+                    false,
                 );
-                self.push_ui_state(Some("已打开系统默认应用页，点击顶部「设为默认值」即可"));
+            }
+            UiAction::OpenCurrentReleaseNotes => {
+                let notes = updater::notes::embedded_notes_for_version(APP_VERSION);
+                self.push_release_notes_modal("current", None, APP_VERSION, &notes);
+            }
+            UiAction::SetUpdateUrl(url) => {
+                let trimmed = url.trim();
+                let retired = updater::is_retired_manifest_url(trimmed);
+                if !trimmed.is_empty() && !retired && !updater::manifest::is_https_url(trimmed) {
+                    self.push_ui_state(Some("更新源地址需为有效的 https:// 地址"));
+                    return;
+                }
+                let next = updater::normalize_manifest_url(trimmed);
+                self.config.update_manifest_url = next;
+                self.config.save();
+                self.push_ui_state(Some(if retired {
+                    "已自动修正为官方更新源"
+                } else if self.config.update_manifest_url == updater::DEFAULT_MANIFEST_URL {
+                    "已使用官方更新源"
+                } else {
+                    "已保存自定义更新源地址"
+                }));
+            }
+            UiAction::ResetUpdateUrl => {
+                self.config.update_manifest_url = updater::DEFAULT_MANIFEST_URL.to_string();
+                self.config.save();
+                self.push_ui_state(Some("已恢复官方更新源"));
+            }
+            UiAction::OpenDefaultApps => self.open_default_apps_settings(),
+            UiAction::RefreshDefaultApps => self.push_default_apps_to_ui(),
+            UiAction::CompleteOnboarding => {
+                self.onboarding_active = false;
+                self.config.onboarding_completed = true;
+                if self.config.last_seen_version.is_empty() {
+                    self.config.last_seen_version = APP_VERSION.to_string();
+                }
+                self.config.save();
+                self.arm_update_timer(UPDATE_STARTUP_DELAY_MS);
+                self.push_ui_state(None);
+            }
+            UiAction::ReopenOnboarding => {
+                self.onboarding_active = true;
+                self.push_default_apps_to_ui();
+                self.webview.borrow_mut().exec_script(
+                    "if(window.__glassview_onboarding)window.__glassview_onboarding(true);",
+                );
+            }
+            UiAction::OpenDataDir => {
+                let dir = updater::app_data_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = open_external_uri(self.hwnd, &dir.to_string_lossy());
             }
             // P2-1: filmstrip, info overlay, Recycle Bin & canvas context menu
             UiAction::ToggleFilmstrip => {
@@ -4941,6 +6674,39 @@ impl AppState {
         };
         let tol = (12.0 / self.view.zoom.max(0.1)).clamp(4.0, 48.0);
 
+        // Interactive floating pasted image intercepts canvas clicks first so it can be
+        // dragged straight to any of the 4 edges of the original image to stitch.
+        if let Some(ov) = self.paste_overlay.as_ref() {
+            if ov.commit.is_some() {
+                return;
+            }
+            let (_, ov_rect) = self.paste_overlay_bounds(ov);
+            if ov_rect.contains(pt, tol * 0.5) {
+                let grab_offset = PointF {
+                    x: pt.x - ov.x,
+                    y: pt.y - ov.y,
+                };
+                self.last_mouse = POINT { x, y };
+                self.canvas_drag = CanvasDrag::PasteDrag { grab_offset };
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                self.sync_paste_overlay_renderer();
+                self.render_now();
+                self.apply_canvas_cursor(x, y);
+                return;
+            }
+            // Clicking outside the floating pasted image pans the canvas so the user can
+            // inspect or reach any edge comfortably.
+            self.canvas_drag = CanvasDrag::Pan;
+            self.last_mouse = POINT { x, y };
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            self.apply_canvas_cursor(x, y);
+            return;
+        }
+
         match self.mode {
             EditorMode::View => {
                 // P3-3: the split-wipe divider handle grabs the drag first — pressing within
@@ -4958,9 +6724,28 @@ impl AppState {
                             unsafe {
                                 SetCapture(self.hwnd);
                             }
+                            self.apply_canvas_cursor(x, y);
                             return;
                         }
                     }
+                }
+                // On a stitched canvas, arm a short long-press hold on the clicked tile so
+                // holding ~380ms lifts that tile directly into re-stitch drag mode; moving
+                // earlier smoothly falls back to normal pan or window drag.
+                if let Some(tile_index) = self.hit_test_stitched_tile(x, y) {
+                    self.canvas_drag = CanvasDrag::StitchHold {
+                        tile_index,
+                        start_screen: (x, y),
+                        started_at: Instant::now(),
+                    };
+                    self.last_mouse = POINT { x, y };
+                    unsafe {
+                        SetCapture(self.hwnd);
+                        let _ =
+                            SetTimer(self.hwnd, PASTE_ANIM_TIMER_ID, PASTE_ANIM_INTERVAL_MS, None);
+                    }
+                    self.apply_canvas_cursor(x, y);
+                    return;
                 }
                 if !self.view.fit_mode || !can_begin_native_window_drag(self.fullscreen.is_some()) {
                     // P3-4 fix: in borderless fullscreen a canvas drag never becomes a
@@ -4971,6 +6756,7 @@ impl AppState {
                     unsafe {
                         SetCapture(self.hwnd);
                     }
+                    self.apply_canvas_cursor(x, y);
                 } else {
                     begin_native_window_drag(self.hwnd);
                 }
@@ -4982,34 +6768,8 @@ impl AppState {
                     w: iw,
                     h: ih,
                 });
-                let corners = [
-                    (0u8, PointF { x: c.x, y: c.y }),
-                    (
-                        1u8,
-                        PointF {
-                            x: c.right(),
-                            y: c.y,
-                        },
-                    ),
-                    (
-                        2u8,
-                        PointF {
-                            x: c.x,
-                            y: c.bottom(),
-                        },
-                    ),
-                    (
-                        3u8,
-                        PointF {
-                            x: c.right(),
-                            y: c.bottom(),
-                        },
-                    ),
-                ];
-                if let Some((corner, _)) = corners.into_iter().find(|(_, cp)| {
-                    ((pt.x - cp.x).powi(2) + (pt.y - cp.y).powi(2)).sqrt() <= tol * 1.6
-                }) {
-                    self.canvas_drag = CanvasDrag::CropResize { corner };
+                if let Some(handle) = hit_test_crop_handle(c, pt, tol) {
+                    self.canvas_drag = CanvasDrag::CropResize { handle };
                 } else if c.contains(pt, 0.0) {
                     self.canvas_drag = CanvasDrag::CropMove { last: pt };
                 } else {
@@ -5024,6 +6784,7 @@ impl AppState {
                 unsafe {
                     SetCapture(self.hwnd);
                 }
+                self.apply_canvas_cursor(x, y);
             }
             EditorMode::Annotate => {
                 // 1. Always check active selection handles first so resizing works seamlessly
@@ -5033,6 +6794,7 @@ impl AppState {
                     unsafe {
                         SetCapture(self.hwnd);
                     }
+                    self.apply_canvas_cursor(x, y);
                     return;
                 }
 
@@ -5050,9 +6812,27 @@ impl AppState {
                         }
                     } else {
                         self.doc.selected_id = None;
+                        if let Some(tile_index) = self.hit_test_stitched_tile(x, y) {
+                            self.canvas_drag = CanvasDrag::StitchHold {
+                                tile_index,
+                                start_screen: (x, y),
+                                started_at: Instant::now(),
+                            };
+                            self.last_mouse = POINT { x, y };
+                            unsafe {
+                                SetCapture(self.hwnd);
+                                let _ = SetTimer(
+                                    self.hwnd,
+                                    PASTE_ANIM_TIMER_ID,
+                                    PASTE_ANIM_INTERVAL_MS,
+                                    None,
+                                );
+                            }
+                        }
                     }
                     self.render_now();
                     self.push_ui_state(None);
+                    self.apply_canvas_cursor(x, y);
                     return;
                 }
 
@@ -5121,6 +6901,7 @@ impl AppState {
                     SetCapture(self.hwnd);
                 }
                 self.render_now();
+                self.apply_canvas_cursor(x, y);
             }
         }
     }
@@ -5146,7 +6927,60 @@ impl AppState {
                 self.view.fit_mode = false;
                 self.view.pan_x += dx;
                 self.view.pan_y += dy;
+                if let Some(ov) = self.paste_overlay.as_mut() {
+                    if ov.commit.is_none() {
+                        ov.target_camera = (self.view.zoom, self.view.pan_x, self.view.pan_y);
+                    }
+                }
                 self.render_now();
+            }
+            CanvasDrag::PasteDrag { grab_offset } => {
+                self.last_mouse = POINT { x, y };
+                if let Some(ov) = self.paste_overlay.as_mut() {
+                    if ov.commit.is_none() {
+                        ov.x = pt.x - grab_offset.x;
+                        ov.y = pt.y - grab_offset.y;
+                    }
+                }
+                self.update_paste_overlay_hover();
+                self.sync_paste_overlay_renderer();
+                self.render_now();
+            }
+            CanvasDrag::StitchHold { start_screen, .. } => {
+                let dist = (((x - start_screen.0) as f32).powi(2)
+                    + ((y - start_screen.1) as f32).powi(2))
+                .sqrt();
+                if dist > LONG_PRESS_MOVE_SLOP_PX {
+                    self.clear_long_press_ring();
+                    unsafe {
+                        let _ = KillTimer(self.hwnd, PASTE_ANIM_TIMER_ID);
+                    }
+                    if self.mode == EditorMode::View {
+                        if !self.view.fit_mode
+                            || !can_begin_native_window_drag(self.fullscreen.is_some())
+                        {
+                            self.canvas_drag = CanvasDrag::Pan;
+                            let dx = (x - self.last_mouse.x) as f32;
+                            let dy = (y - self.last_mouse.y) as f32;
+                            self.last_mouse = POINT { x, y };
+                            self.view.fit_mode = false;
+                            self.view.pan_x += dx;
+                            self.view.pan_y += dy;
+                            self.render_now();
+                        } else {
+                            self.canvas_drag = CanvasDrag::None;
+                            self.render_now();
+                            begin_native_window_drag(self.hwnd);
+                            return;
+                        }
+                    } else {
+                        self.canvas_drag = CanvasDrag::None;
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                        self.render_now();
+                    }
+                }
             }
             CanvasDrag::DrawNew { start } => {
                 if let Some(draft) = &mut self.draft_item {
@@ -5209,30 +7043,14 @@ impl AppState {
                     self.render_now();
                 }
             }
-            CanvasDrag::CropResize { corner } => {
+            CanvasDrag::CropResize { handle } => {
                 if let (Some(c), Some(asset)) = (self.crop_draft, &self.current_asset) {
                     let iw = asset.width as f32;
                     let ih = asset.height as f32;
-                    let px = pt.x.clamp(0.0, iw);
-                    let py = pt.y.clamp(0.0, ih);
-                    let anchor = match corner {
-                        0 => PointF {
-                            x: c.right(),
-                            y: c.bottom(),
-                        },
-                        1 => PointF {
-                            x: c.x,
-                            y: c.bottom(),
-                        },
-                        2 => PointF {
-                            x: c.right(),
-                            y: c.y,
-                        },
-                        _ => PointF { x: c.x, y: c.y },
-                    };
-                    self.crop_draft = Some(constrain_crop_rect(
-                        anchor,
-                        PointF { x: px, y: py },
+                    self.crop_draft = Some(resize_crop_handle(
+                        c,
+                        handle,
+                        pt,
                         self.crop_aspect.ratio(),
                         iw,
                         ih,
@@ -5281,6 +7099,7 @@ impl AppState {
             }
             CanvasDrag::None => {}
         }
+        self.apply_canvas_cursor(x, y);
     }
 
     fn handle_canvas_mouseup(&mut self) {
@@ -5290,6 +7109,28 @@ impl AppState {
         }
         unsafe {
             let _ = ReleaseCapture();
+        }
+        if let CanvasDrag::StitchHold { .. } = drag {
+            self.clear_long_press_ring();
+            if self.paste_overlay.is_none() {
+                unsafe {
+                    let _ = KillTimer(self.hwnd, PASTE_ANIM_TIMER_ID);
+                }
+            }
+            self.render_now();
+            self.refresh_cursor_at_pointer();
+            return;
+        }
+        if let CanvasDrag::PasteDrag { .. } = drag {
+            let snap_edge = self.paste_overlay.as_ref().and_then(|ov| ov.hovered_edge);
+            if let Some(edge) = snap_edge {
+                self.begin_paste_stitch_commit(edge);
+            } else {
+                self.sync_paste_overlay_renderer();
+                self.render_now();
+            }
+            self.refresh_cursor_at_pointer();
+            return;
         }
         if let CanvasDrag::DrawNew { .. } = drag {
             if let Some(draft) = self.draft_item.take() {
@@ -5311,6 +7152,411 @@ impl AppState {
             }
         } else {
             self.push_ui_state(None);
+        }
+        self.refresh_cursor_at_pointer();
+    }
+
+    /// Resolves the appropriate canvas cursor for the current drag or hover state at client
+    /// pixel `(x, y)` (caller guarantees `(x, y)` is outside WebView UI hit regions when
+    /// not actively dragging).
+    fn resolve_canvas_cursor(&self, x: i32, y: i32) -> CanvasCursor {
+        let rot = self.doc.rotation_quarter;
+        let flip = self.doc.flip_h;
+        match &self.canvas_drag {
+            CanvasDrag::Pan | CanvasDrag::PasteDrag { .. } | CanvasDrag::MoveItem { .. } => {
+                return CanvasCursor::Move;
+            }
+            CanvasDrag::StitchHold { .. } => return CanvasCursor::Hand,
+            CanvasDrag::CropMove { .. } => return CanvasCursor::Move,
+            CanvasDrag::CropResize { handle } => return crop_handle_cursor(*handle, rot, flip),
+            CanvasDrag::CropNew { .. } | CanvasDrag::DrawNew { .. } => return CanvasCursor::Cross,
+            CanvasDrag::DragHandle { handle, .. } => return handle_kind_cursor(*handle, rot, flip),
+            CanvasDrag::CompareSplit => return CanvasCursor::SizeWE,
+            CanvasDrag::None => {}
+        }
+
+        if let Some(c) = self.compare.as_ref() {
+            if c.mode == CompareMode::Split {
+                let (vw, _) = self.canvas_size();
+                if compare::split_hit(x as f32, vw, c.split, compare::SPLIT_HANDLE_HIT_RADIUS) {
+                    return CanvasCursor::SizeWE;
+                }
+            }
+        }
+        if self.eyedropper {
+            return CanvasCursor::Cross;
+        }
+        let dpi = self.webview.borrow().dpi_scale();
+        if (y as f32 / dpi) <= 56.0 || self.current_asset.is_none() {
+            return CanvasCursor::Arrow;
+        }
+        let Some(asset) = self.current_asset.as_ref() else {
+            return CanvasCursor::Arrow;
+        };
+        let Some(pt) = self.renderer.as_ref().map(|renderer| {
+            renderer.screen_to_image(x as f32, y as f32, &self.view, &self.doc, self.mode)
+        }) else {
+            return CanvasCursor::Arrow;
+        };
+        let tol = (12.0 / self.view.zoom.max(0.1)).clamp(4.0, 48.0);
+
+        if let Some(ov) = self.paste_overlay.as_ref() {
+            if ov.commit.is_some() {
+                return CanvasCursor::Arrow;
+            }
+            let (_, ov_rect) = self.paste_overlay_bounds(ov);
+            if ov_rect.contains(pt, tol * 0.5) {
+                return CanvasCursor::Move;
+            }
+            return CanvasCursor::Hand;
+        }
+
+        match self.mode {
+            EditorMode::View => {
+                if !self.view.fit_mode
+                    || !can_begin_native_window_drag(self.fullscreen.is_some())
+                    || self.hit_test_stitched_tile(x, y).is_some()
+                {
+                    CanvasCursor::Hand
+                } else {
+                    CanvasCursor::Arrow
+                }
+            }
+            EditorMode::Crop => {
+                let c = self.crop_draft.unwrap_or(RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: asset.width as f32,
+                    h: asset.height as f32,
+                });
+                if let Some(handle) = hit_test_crop_handle(c, pt, tol) {
+                    crop_handle_cursor(handle, rot, flip)
+                } else if c.contains(pt, 0.0) {
+                    CanvasCursor::Move
+                } else {
+                    CanvasCursor::Cross
+                }
+            }
+            EditorMode::Annotate => {
+                if let Some((_, handle)) = self.doc.hit_test_handle(pt, tol * 1.2) {
+                    return handle_kind_cursor(handle, rot, flip);
+                }
+                match self.tool {
+                    ToolKind::Select => {
+                        if self.doc.hit_test_item(pt, tol).is_some() {
+                            CanvasCursor::Move
+                        } else {
+                            CanvasCursor::Arrow
+                        }
+                    }
+                    ToolKind::Text => CanvasCursor::IBeam,
+                    ToolKind::RectBox
+                    | ToolKind::Arrow
+                    | ToolKind::Mosaic
+                    | ToolKind::Stroke
+                    | ToolKind::Callout => CanvasCursor::Cross,
+                }
+            }
+        }
+    }
+
+    fn apply_canvas_cursor(&self, x: i32, y: i32) {
+        let cursor = self.resolve_canvas_cursor(x, y);
+        set_native_cursor(cursor);
+    }
+
+    fn refresh_cursor_at_pointer(&self) {
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut pt);
+                let mut rc = RECT::default();
+                if GetClientRect(self.hwnd, &mut rc).is_ok()
+                    && pt.x >= rc.left
+                    && pt.x < rc.right
+                    && pt.y >= rc.top
+                    && pt.y < rc.bottom
+                {
+                    if matches!(self.canvas_drag, CanvasDrag::None)
+                        && self.webview.borrow().is_point_in_ui(pt.x, pt.y)
+                    {
+                        if let Some(hcur) = self.webview.borrow().cursor() {
+                            SetCursor(hcur);
+                        }
+                    } else {
+                        self.apply_canvas_cursor(pt.x, pt.y);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn union_rect(a: RectF, b: RectF) -> RectF {
+    let x1 = a.x.min(b.x);
+    let y1 = a.y.min(b.y);
+    let x2 = a.right().max(b.right());
+    let y2 = a.bottom().max(b.bottom());
+    RectF {
+        x: x1,
+        y: y1,
+        w: (x2 - x1).max(1.0),
+        h: (y2 - y1).max(1.0),
+    }
+}
+
+/// Computes the initial floating position for a pasted image over the base image.
+/// Uses a gentle diagonal cascade offset so even two identical-size screenshots immediately
+/// reveal the original image underneath, while staying safely inside the edge-snap deadzone.
+fn initial_paste_overlay_pos(base_w: f32, base_h: f32, ov_w: f32, ov_h: f32) -> (f32, f32) {
+    let cascade_x = (base_w * 0.08).min(88.0);
+    let cascade_y = (base_h * 0.08).min(88.0);
+    (
+        (base_w - ov_w) * 0.5 + cascade_x,
+        (base_h - ov_h) * 0.5 + cascade_y,
+    )
+}
+
+/// Computes the pan offset `(pan_x, pan_y)` for the remaining base canvas after detaching
+/// a tile from a stitched canvas so every pixel stays at the exact same screen coordinates.
+#[allow(clippy::too_many_arguments)]
+fn restitch_zero_jump_pan(
+    old_w: f32,
+    old_h: f32,
+    rem_origin_x: f32,
+    rem_origin_y: f32,
+    rem_w: f32,
+    rem_h: f32,
+    zoom: f32,
+    old_pan_x: f32,
+    old_pan_y: f32,
+) -> (f32, f32) {
+    let old_cx = old_w * 0.5;
+    let old_cy = old_h * 0.5;
+    let rem_cx = rem_origin_x + rem_w * 0.5;
+    let rem_cy = rem_origin_y + rem_h * 0.5;
+    (
+        old_pan_x + (rem_cx - old_cx) * zoom,
+        old_pan_y + (rem_cy - old_cy) * zoom,
+    )
+}
+
+fn frame_has_any_alpha(frame: &DecodedFrame) -> bool {
+    frame
+        .pixels_pbgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[3] < 255)
+}
+
+fn orient_resize_cursor(
+    mut cursor: CanvasCursor,
+    rotation_quarter: u8,
+    flip_h: bool,
+) -> CanvasCursor {
+    if flip_h {
+        cursor = match cursor {
+            CanvasCursor::SizeNWSE => CanvasCursor::SizeNESW,
+            CanvasCursor::SizeNESW => CanvasCursor::SizeNWSE,
+            other => other,
+        };
+    }
+    if rotation_quarter % 2 == 1 {
+        cursor = match cursor {
+            CanvasCursor::SizeNWSE => CanvasCursor::SizeNESW,
+            CanvasCursor::SizeNESW => CanvasCursor::SizeNWSE,
+            CanvasCursor::SizeNS => CanvasCursor::SizeWE,
+            CanvasCursor::SizeWE => CanvasCursor::SizeNS,
+            other => other,
+        };
+    }
+    cursor
+}
+
+fn handle_kind_cursor(handle: HandleKind, rotation_quarter: u8, flip_h: bool) -> CanvasCursor {
+    let base = match handle {
+        HandleKind::TopLeft | HandleKind::BottomRight => CanvasCursor::SizeNWSE,
+        HandleKind::TopRight | HandleKind::BottomLeft => CanvasCursor::SizeNESW,
+        HandleKind::Top | HandleKind::Bottom => CanvasCursor::SizeNS,
+        HandleKind::Left | HandleKind::Right => CanvasCursor::SizeWE,
+        HandleKind::ArrowStart | HandleKind::ArrowEnd => CanvasCursor::Move,
+    };
+    orient_resize_cursor(base, rotation_quarter, flip_h)
+}
+
+fn crop_handle_cursor(handle: CropHandle, rotation_quarter: u8, flip_h: bool) -> CanvasCursor {
+    let base = match handle {
+        CropHandle::TopLeft | CropHandle::BottomRight => CanvasCursor::SizeNWSE,
+        CropHandle::TopRight | CropHandle::BottomLeft => CanvasCursor::SizeNESW,
+        CropHandle::Top | CropHandle::Bottom => CanvasCursor::SizeNS,
+        CropHandle::Left | CropHandle::Right => CanvasCursor::SizeWE,
+    };
+    orient_resize_cursor(base, rotation_quarter, flip_h)
+}
+
+fn set_native_cursor(cursor: CanvasCursor) {
+    let id = match cursor {
+        CanvasCursor::Arrow => IDC_ARROW,
+        CanvasCursor::Hand => IDC_HAND,
+        CanvasCursor::Move => IDC_SIZEALL,
+        CanvasCursor::Cross => IDC_CROSS,
+        CanvasCursor::IBeam => IDC_IBEAM,
+        CanvasCursor::SizeNWSE => IDC_SIZENWSE,
+        CanvasCursor::SizeNESW => IDC_SIZENESW,
+        CanvasCursor::SizeNS => IDC_SIZENS,
+        CanvasCursor::SizeWE => IDC_SIZEWE,
+    };
+    unsafe {
+        let cur = LoadCursorW(None, id).unwrap_or_default();
+        SetCursor(cur);
+    }
+}
+
+fn hit_test_crop_handle(c: RectF, pt: PointF, tol: f32) -> Option<CropHandle> {
+    let corners = [
+        (CropHandle::TopLeft, PointF { x: c.x, y: c.y }),
+        (
+            CropHandle::TopRight,
+            PointF {
+                x: c.right(),
+                y: c.y,
+            },
+        ),
+        (
+            CropHandle::BottomLeft,
+            PointF {
+                x: c.x,
+                y: c.bottom(),
+            },
+        ),
+        (
+            CropHandle::BottomRight,
+            PointF {
+                x: c.right(),
+                y: c.bottom(),
+            },
+        ),
+    ];
+    let corner_r = tol * 1.6;
+    for (handle, cp) in corners {
+        if ((pt.x - cp.x).powi(2) + (pt.y - cp.y).powi(2)).sqrt() <= corner_r {
+            return Some(handle);
+        }
+    }
+    let edge_tol = tol * 1.1;
+    if (pt.y - c.y).abs() <= edge_tol && pt.x >= c.x && pt.x <= c.right() {
+        return Some(CropHandle::Top);
+    }
+    if (pt.y - c.bottom()).abs() <= edge_tol && pt.x >= c.x && pt.x <= c.right() {
+        return Some(CropHandle::Bottom);
+    }
+    if (pt.x - c.x).abs() <= edge_tol && pt.y >= c.y && pt.y <= c.bottom() {
+        return Some(CropHandle::Left);
+    }
+    if (pt.x - c.right()).abs() <= edge_tol && pt.y >= c.y && pt.y <= c.bottom() {
+        return Some(CropHandle::Right);
+    }
+    None
+}
+
+fn resize_crop_handle(
+    c: RectF,
+    handle: CropHandle,
+    pt: PointF,
+    aspect: Option<f32>,
+    img_w: f32,
+    img_h: f32,
+) -> RectF {
+    let px = pt.x.clamp(0.0, img_w);
+    let py = pt.y.clamp(0.0, img_h);
+    match handle {
+        CropHandle::TopLeft
+        | CropHandle::TopRight
+        | CropHandle::BottomLeft
+        | CropHandle::BottomRight => {
+            let anchor = match handle {
+                CropHandle::TopLeft => PointF {
+                    x: c.right(),
+                    y: c.bottom(),
+                },
+                CropHandle::TopRight => PointF {
+                    x: c.x,
+                    y: c.bottom(),
+                },
+                CropHandle::BottomLeft => PointF {
+                    x: c.right(),
+                    y: c.y,
+                },
+                _ => PointF { x: c.x, y: c.y },
+            };
+            constrain_crop_rect(anchor, PointF { x: px, y: py }, aspect, img_w, img_h)
+        }
+        CropHandle::Top | CropHandle::Bottom => {
+            let (y1, y2) = if handle == CropHandle::Top {
+                (py.min(c.bottom() - 4.0), c.bottom())
+            } else {
+                (c.y, py.max(c.y + 4.0))
+            };
+            let h = (y2 - y1).max(4.0);
+            if let Some(ratio) = aspect {
+                let cx = c.x + c.w * 0.5;
+                let w = (h * ratio).clamp(4.0, img_w);
+                let actual_h = (w / ratio).clamp(4.0, img_h);
+                let top = if handle == CropHandle::Top {
+                    (c.bottom() - actual_h).clamp(0.0, img_h)
+                } else {
+                    c.y.clamp(0.0, (img_h - actual_h).max(0.0))
+                };
+                RectF {
+                    x: (cx - w * 0.5).clamp(0.0, (img_w - w).max(0.0)),
+                    y: top,
+                    w,
+                    h: actual_h,
+                }
+                .clamp_to_image(img_w, img_h)
+            } else {
+                RectF {
+                    x: c.x,
+                    y: y1,
+                    w: c.w,
+                    h,
+                }
+                .clamp_to_image(img_w, img_h)
+            }
+        }
+        CropHandle::Left | CropHandle::Right => {
+            let (x1, x2) = if handle == CropHandle::Left {
+                (px.min(c.right() - 4.0), c.right())
+            } else {
+                (c.x, px.max(c.x + 4.0))
+            };
+            let w = (x2 - x1).max(4.0);
+            if let Some(ratio) = aspect {
+                let cy = c.y + c.h * 0.5;
+                let h = (w / ratio).clamp(4.0, img_h);
+                let actual_w = (h * ratio).clamp(4.0, img_w);
+                let left = if handle == CropHandle::Left {
+                    (c.right() - actual_w).clamp(0.0, img_w)
+                } else {
+                    c.x.clamp(0.0, (img_w - actual_w).max(0.0))
+                };
+                RectF {
+                    x: left,
+                    y: (cy - h * 0.5).clamp(0.0, (img_h - h).max(0.0)),
+                    w: actual_w,
+                    h,
+                }
+                .clamp_to_image(img_w, img_h)
+            } else {
+                RectF {
+                    x: x1,
+                    y: c.y,
+                    w,
+                    h: c.h,
+                }
+                .clamp_to_image(img_w, img_h)
+            }
         }
     }
 }
@@ -5426,6 +7672,7 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
     let (compare_tx, compare_rx) = mpsc::channel::<CompareResultMsg>();
     let (stitch_tx, stitch_rx) = mpsc::channel::<StitchResultMsg>();
     let (stitch_add_tx, stitch_add_rx) = mpsc::channel::<StitchAddMsg>();
+    let (paste_stitch_tx, paste_stitch_rx) = mpsc::channel::<PasteStitchResultMsg>();
     // P3-1: the startup decode is stamped with the first load sequence number.
     let load_seq = LoadSeq::default();
 
@@ -5524,6 +7771,25 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
     single_instance::spawn_pipe_listener(hwnd, external_tx, WM_APP_EXTERNAL_OPEN);
     updater::apply::spawn_graceful_shutdown_listener(hwnd, WM_APP_GRACEFUL_SHUTDOWN);
 
+    let mut config = config;
+    let pending_onboarding = !config.onboarding_completed && !bench_mode;
+    let mut pending_post_update_from: Option<String> = None;
+    if !bench_mode {
+        if !config.last_seen_version.is_empty()
+            && is_newer_version(&config.last_seen_version, APP_VERSION)
+        {
+            pending_post_update_from = Some(config.last_seen_version.clone());
+            config.last_seen_version = APP_VERSION.to_string();
+            config.dismissed_update_version.clear();
+            config.save();
+            // Clean up cached installer files left over from the completed upgrade.
+            update_flow::cleanup_update_cache(None);
+        } else if config.last_seen_version.is_empty() && config.onboarding_completed {
+            config.last_seen_version = APP_VERSION.to_string();
+            config.save();
+        }
+    }
+
     let auto_check_updates = config.auto_check_updates;
     let state = Box::new(AppState {
         hwnd,
@@ -5566,6 +7832,11 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         update_job: None,
         available_update: None,
         update_busy: false,
+        update_cancel: Arc::new(AtomicBool::new(false)),
+        update_status_line: "官方更新源：GitHub Releases".to_string(),
+        pending_post_update_from,
+        pending_onboarding,
+        onboarding_active: false,
         pinned: false,
         ui_mouse_captured: false,
         last_mouse: POINT::default(),
@@ -5597,6 +7868,8 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         pending_static_save: None,
         after_save_nav: None,
         compare: None,
+        default_apps_await_until_ms: 0,
+        default_apps_saw_other_focus: false,
         compare_seq: 0,
         compare_tx,
         compare_rx,
@@ -5614,6 +7887,12 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
         stitch_rx,
         stitch_add_tx,
         stitch_add_rx,
+        paste_overlay: None,
+        paste_stitch_seq: 0,
+        paste_stitch_tx,
+        paste_stitch_rx,
+        stitched_session: None,
+        context_menu_tile: None,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -5654,9 +7933,10 @@ pub fn run(initial_path: Option<PathBuf>, bench_mode: bool) -> Result<(), String
 
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        // Zero cold-start overhead: delay background silent update check by 3000ms after window is shown
-        if auto_check_updates && !bench_mode {
-            let _ = SetTimer(hwnd, UPDATE_DELAY_TIMER_ID, 3000, None);
+        // Zero cold-start overhead: delay first background silent update check by ~60 s
+        // (and defer completely while first-run onboarding is pending).
+        if auto_check_updates && !bench_mode && !pending_onboarding {
+            let _ = SetTimer(hwnd, UPDATE_DELAY_TIMER_ID, UPDATE_STARTUP_DELAY_MS, None);
         }
     }
 
@@ -6192,18 +8472,45 @@ fn save_file_dialog(hwnd: HWND, current: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-fn open_external_uri(hwnd: HWND, uri: &str) {
+fn current_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn default_apps_summary() -> String {
+    let mut glassview = 0usize;
+    for ext in [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"] {
+        if default_apps::current_handler_executable(ext)
+            .as_deref()
+            .is_some_and(default_apps::is_glassview_executable)
+        {
+            glassview += 1;
+        }
+    }
+    match glassview {
+        6 => "默认看图器：6/6 项常用格式已设为琉璃看图".to_string(),
+        0 => "默认看图器：当前仍为其他应用（0/6 项），可在 Ctrl+, 中重新打开系统设置".to_string(),
+        n => format!(
+            "默认看图器：{n}/6 项常用格式已设为琉璃看图，可在 Ctrl+, 中重新打开系统设置完成其余格式"
+        ),
+    }
+}
+
+fn open_external_uri(hwnd: HWND, uri: &str) -> bool {
     let h_uri = HSTRING::from(uri);
-    unsafe {
-        let _ = ShellExecuteW(
+    let result = unsafe {
+        ShellExecuteW(
             hwnd,
             w!("open"),
             PCWSTR(h_uri.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOW,
-        );
-    }
+        )
+    };
+    result.0 as isize > 32
 }
 
 /// P3-4 fix: whether a canvas / titlebar press may start the native caption drag
@@ -6373,6 +8680,12 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_PASTE_STITCH_DONE => {
+            while let Ok(msg) = state.paste_stitch_rx.try_recv() {
+                state.apply_paste_stitch_result(msg);
+            }
+            LRESULT(0)
+        }
         WM_APP_EXTERNAL_OPEN => {
             while let Ok(opt_path) = state.external_rx.try_recv() {
                 if IsIconic(hwnd).as_bool() {
@@ -6466,6 +8779,10 @@ unsafe extern "system" fn wnd_proc(
             } else if wparam.0 == SLIDESHOW_TIMER_ID {
                 // P3-2: auto-advance one picture when the stage is clear, else auto-pause.
                 state.on_slideshow_tick();
+            } else if wparam.0 == DEFAULT_APPS_RECHECK_TIMER_ID {
+                state.on_default_apps_focus_check();
+            } else if wparam.0 == PASTE_ANIM_TIMER_ID {
+                state.on_paste_anim_tick();
             }
             LRESULT(0)
         }
@@ -6477,6 +8794,23 @@ unsafe extern "system" fn wnd_proc(
                     let _ = renderer.resize(w, h);
                 }
                 state.webview.borrow().resize(w as i32, h as i32);
+                if let (Some(base), Some(ov)) =
+                    (state.current_asset.as_ref(), state.paste_overlay.as_ref())
+                {
+                    let bw = base.width as f32;
+                    let bh = base.height as f32;
+                    let ow = ov.asset.width as f32;
+                    let oh = ov.asset.height as f32;
+                    let edge = ov.commit.as_ref().map(|c| c.edge).or(ov.hovered_edge);
+                    let commit_fit = ov.commit.is_some();
+                    let cam = state.paste_overlay_target_camera(bw, bh, ow, oh, edge, commit_fit);
+                    if let Some(ov) = state.paste_overlay.as_mut() {
+                        ov.target_camera = cam;
+                        if let Some(c) = ov.commit.as_mut() {
+                            c.target_camera = cam;
+                        }
+                    }
+                }
                 state.render_now();
             }
             // Push maximize/restore state so the WebView can swap the maximize/restore glyph,
@@ -6618,7 +8952,7 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDBLCLK => {
             let x = loword(lparam.0 as usize);
             let y = hiword(lparam.0 as usize);
-            if !state.webview.borrow().is_point_in_ui(x, y) {
+            if !state.webview.borrow().is_point_in_ui(x, y) && state.paste_overlay.is_none() {
                 if state.mode == EditorMode::Annotate {
                     let Some(pt) = state.renderer.as_ref().map(|renderer| {
                         renderer.screen_to_image(
@@ -6673,6 +9007,9 @@ unsafe extern "system" fn wnd_proc(
                     x,
                     y,
                 );
+            } else if state.paste_overlay.is_some() {
+                let _ = SetFocus(hwnd);
+                state.cancel_paste_overlay(true);
             } else if state.eyedropper {
                 // P3-1: a canvas right click leaves the eyedropper first — it never opens
                 // the context menu (or anything else) from under the picker.
@@ -6690,10 +9027,22 @@ unsafe extern "system" fn wnd_proc(
                 let dpi = state.webview.borrow().dpi_scale();
                 let cx = (x as f32 / dpi).round() as i32;
                 let cy = (y as f32 / dpi).round() as i32;
+                state.context_menu_tile = state.hit_test_stitched_tile(x, y);
+                let has_restitch = state.context_menu_tile.is_some();
                 state.context_menu_open = true;
                 state.webview.borrow_mut().exec_script(&format!(
-                    "if(window.__glassview_context_menu)window.__glassview_context_menu({cx},{cy});"
+                    "if(window.__glassview_context_menu)window.__glassview_context_menu({cx},{cy},{has_restitch});"
                 ));
+            } else if state.mode == EditorMode::Annotate
+                && !state.ime_active
+                && state.pending_nav.is_none()
+                && state.pending_recycle.is_none()
+                && state.pending_static_save.is_none()
+            {
+                if let Some(tile_idx) = state.hit_test_stitched_tile(x, y) {
+                    let _ = SetFocus(hwnd);
+                    state.detach_stitched_tile(tile_idx, None);
+                }
             }
             LRESULT(0)
         }
@@ -6737,6 +9086,12 @@ unsafe extern "system" fn wnd_proc(
             } else {
                 let factor = if delta > 0 { 1.15 } else { 1.0 / 1.15 };
                 state.zoom_by(factor, Some((pt.x as f32, pt.y as f32)));
+                if let Some(ov) = state.paste_overlay.as_mut() {
+                    if ov.commit.is_none() {
+                        ov.target_camera = (state.view.zoom, state.view.pan_x, state.view.pan_y);
+                    }
+                }
+                state.refresh_cursor_at_pointer();
             }
             LRESULT(0)
         }
@@ -6765,6 +9120,10 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
             if vk == VK_ESCAPE.0 {
+                if state.paste_overlay.is_some() {
+                    state.cancel_paste_overlay(true);
+                    return LRESULT(0);
+                }
                 if state.stitch.is_some() {
                     state.close_stitch();
                     return LRESULT(0);
@@ -6932,41 +9291,26 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            // P3-3: over the split-wipe divider handle the cursor becomes ↔ so the handle
-            // reads as draggable (UI chrome keeps the normal arrow / WebView cursor).
-            if let Some(c) = state.compare.as_ref() {
-                if c.mode == CompareMode::Split {
-                    let mut pt = POINT::default();
-                    if GetCursorPos(&mut pt).is_ok() {
-                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
-                        if !state.webview.borrow().is_point_in_ui(pt.x, pt.y) {
-                            let (vw, _) = state.canvas_size();
-                            if compare::split_hit(
-                                pt.x as f32,
-                                vw,
-                                c.split,
-                                compare::SPLIT_HANDLE_HIT_RADIUS,
-                            ) {
-                                let cur = LoadCursorW(None, IDC_SIZEWE).unwrap_or_default();
-                                SetCursor(cur);
-                                return LRESULT(1);
-                            }
-                        }
-                    }
-                }
+            // Non-client window edges (HTLEFT / HTTOPLEFT / ...) must keep Windows' native
+            // resize cursors instead of being overridden by client-area canvas cursors.
+            let hit_code = (lparam.0 & 0xFFFF) as u32;
+            if hit_code != HTCLIENT {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
-            // P3-1: with the eyedropper armed the canvas shows a crosshair cursor; over the
-            // UI chrome (hit regions) the normal arrow / WebView cursor is left alone.
-            if state.eyedropper {
-                let mut pt = POINT::default();
-                if GetCursorPos(&mut pt).is_ok() {
-                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
-                    if !state.webview.borrow().is_point_in_ui(pt.x, pt.y) {
-                        let cur = LoadCursorW(None, IDC_CROSS).unwrap_or_default();
-                        SetCursor(cur);
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                if matches!(state.canvas_drag, CanvasDrag::None)
+                    && state.webview.borrow().is_point_in_ui(pt.x, pt.y)
+                {
+                    if let Some(hcur) = state.webview.borrow().cursor() {
+                        SetCursor(hcur);
                         return LRESULT(1);
                     }
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
+                state.apply_canvas_cursor(pt.x, pt.y);
+                return LRESULT(1);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -7018,7 +9362,12 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            state.update_cancel.store(true, AtomicOrdering::Relaxed);
             state.stop_anim_timer();
+            unsafe {
+                let _ = KillTimer(hwnd, UPDATE_DELAY_TIMER_ID);
+                let _ = KillTimer(hwnd, DEFAULT_APPS_RECHECK_TIMER_ID);
+            }
             if state.drop_target.take().is_some() {
                 unsafe {
                     let _ = RevokeDragDrop(hwnd);
@@ -7748,5 +10097,144 @@ mod tests {
         assert_eq!(hint.on_timer(6_420), HintTick::Show);
         assert!(hint.finish(8));
         assert!(!hint.is_visible());
+    }
+
+    #[test]
+    fn crop_handles_cover_all_corners_and_edges_with_rotation_aware_cursors() {
+        let crop = RectF {
+            x: 100.0,
+            y: 50.0,
+            w: 200.0,
+            h: 100.0,
+        };
+        assert_eq!(
+            hit_test_crop_handle(crop, PointF { x: 100.0, y: 50.0 }, 8.0),
+            Some(CropHandle::TopLeft)
+        );
+        assert_eq!(
+            hit_test_crop_handle(crop, PointF { x: 300.0, y: 50.0 }, 8.0),
+            Some(CropHandle::TopRight)
+        );
+        assert_eq!(
+            hit_test_crop_handle(crop, PointF { x: 200.0, y: 50.0 }, 8.0),
+            Some(CropHandle::Top)
+        );
+        assert_eq!(
+            hit_test_crop_handle(crop, PointF { x: 200.0, y: 150.0 }, 8.0),
+            Some(CropHandle::Bottom)
+        );
+        assert_eq!(
+            hit_test_crop_handle(crop, PointF { x: 100.0, y: 100.0 }, 8.0),
+            Some(CropHandle::Left)
+        );
+        assert_eq!(
+            hit_test_crop_handle(crop, PointF { x: 300.0, y: 100.0 }, 8.0),
+            Some(CropHandle::Right)
+        );
+        assert_eq!(
+            hit_test_crop_handle(crop, PointF { x: 200.0, y: 100.0 }, 8.0),
+            None
+        );
+
+        // Edge resize adjusts only the targeted edge in free aspect mode.
+        let grown = resize_crop_handle(
+            crop,
+            CropHandle::Bottom,
+            PointF { x: 200.0, y: 220.0 },
+            None,
+            400.0,
+            300.0,
+        );
+        assert_eq!(grown.x, 100.0);
+        assert_eq!(grown.y, 50.0);
+        assert_eq!(grown.w, 200.0);
+        assert_eq!(grown.h, 170.0);
+
+        // Cursor orientation respects rotation and horizontal flip.
+        assert_eq!(
+            crop_handle_cursor(CropHandle::TopLeft, 0, false),
+            CanvasCursor::SizeNWSE
+        );
+        assert_eq!(
+            crop_handle_cursor(CropHandle::TopLeft, 1, false),
+            CanvasCursor::SizeNESW
+        );
+        assert_eq!(
+            crop_handle_cursor(CropHandle::TopLeft, 0, true),
+            CanvasCursor::SizeNESW
+        );
+        assert_eq!(
+            crop_handle_cursor(CropHandle::TopLeft, 1, true),
+            CanvasCursor::SizeNWSE
+        );
+        assert_eq!(
+            crop_handle_cursor(CropHandle::Top, 0, false),
+            CanvasCursor::SizeNS
+        );
+        assert_eq!(
+            crop_handle_cursor(CropHandle::Top, 1, false),
+            CanvasCursor::SizeWE
+        );
+        assert_eq!(
+            handle_kind_cursor(HandleKind::Left, 0, false),
+            CanvasCursor::SizeWE
+        );
+        assert_eq!(
+            handle_kind_cursor(HandleKind::Left, 1, false),
+            CanvasCursor::SizeNS
+        );
+        assert_eq!(
+            handle_kind_cursor(HandleKind::ArrowEnd, 1, true),
+            CanvasCursor::Move
+        );
+    }
+
+    #[test]
+    fn rect_box_edge_handles_and_canvas_offset_shift_work_cleanly() {
+        let mut doc = AnnotationDocument::default();
+        let id = doc.add_item(AnnotationKind::RectBox {
+            rect: RectF {
+                x: 20.0,
+                y: 30.0,
+                w: 100.0,
+                h: 60.0,
+            },
+            shape: crate::editor::document::BoxShape::Rounded,
+            color_rgb: 0xF43F5E,
+            stroke_width: 4.0,
+        });
+        assert_eq!(
+            doc.hit_test_handle(PointF { x: 70.0, y: 90.0 }, 8.0),
+            Some((id, HandleKind::Bottom))
+        );
+        doc.items[0].apply_handle_drag(HandleKind::Right, PointF { x: 160.0, y: 60.0 });
+        assert_eq!(doc.items[0].bounding_box().w, 140.0);
+
+        // Stitching onto top/left shifts existing annotations with the base image.
+        doc.shift_for_canvas_offset(50.0, 80.0);
+        let bb = doc.items[0].bounding_box();
+        assert_eq!((bb.x, bb.y), (70.0, 110.0));
+        doc.unsaved_canvas = true;
+        assert!(doc.has_unsaved_edits());
+        doc.mark_saved();
+        assert!(!doc.has_unsaved_edits());
+
+        // Identical-size paste starts with a subtle cascade offset that reveals the base
+        // image underneath without triggering a premature edge snap.
+        let (px, py) = initial_paste_overlay_pos(1920.0, 1080.0, 1920.0, 1080.0);
+        assert!(px > 0.0 && py > 0.0);
+        assert_eq!(
+            stitch::detect_stitch_edge(1920.0, 1080.0, px, py, 1920.0, 1080.0, 0.45, None),
+            None
+        );
+
+        // Detaching bottom tile B (1920x1080) from a 1920x2160 vertical stitch preserves
+        // exact screen position of base tile A (1920x1080 at y=0) with zero jump.
+        let (new_pan_x, new_pan_y) =
+            restitch_zero_jump_pan(1920.0, 2160.0, 0.0, 0.0, 1920.0, 1080.0, 0.5, 0.0, 0.0);
+        assert_eq!((new_pan_x, new_pan_y), (0.0, -270.0));
+        // Screen Y of A's top-left (y=0) before: (0 - 1080)*0.5 + vh/2 + 0 = vh/2 - 540
+        // Screen Y of A's top-left (y=0) after : (0 - 540)*0.5 + vh/2 - 270 = vh/2 - 540
+        assert_eq!((0.0 - 540.0) * 0.5 + new_pan_y, (0.0 - 1080.0) * 0.5);
     }
 }

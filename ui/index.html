@@ -312,47 +312,180 @@
   .icon-btn:disabled { opacity: 0.30; pointer-events: none; }
 
   /* =========================================================================
-     SETTINGS POPOVER (Structured 3-Card macOS Tahoe Hierarchy)
+     TWO-COLUMN LIQUID GLASS SETTINGS WINDOW (680x490 centered; <=680px tabs)
      ========================================================================= */
-  .settings-popover {
+  .glass-modal-backdrop {
     position: fixed;
-    top: 56px; right: 12px;
-    width: 304px;
-    max-width: calc(100vw - 24px);
-    /* 124px leaves room for the bottom dock (14px inset + 44px capsule + gap)
-       so the popover never covers #dock-view at 400x600. */
-    max-height: calc(100vh - 124px);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 14px;
-    border-radius: 20px;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.22);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 56px 12px 68px;
     pointer-events: auto;
-    z-index: 40;
+    z-index: 46;
+  }
+  body.light .glass-modal-backdrop { background: rgba(15, 23, 42, 0.10); }
+  .settings-backdrop { background: rgba(0, 0, 0, 0.15); }
+  body.light .settings-backdrop { background: rgba(15, 23, 42, 0.07); }
+  body.filmstrip-shown .glass-modal-backdrop { padding-bottom: 130px; }
+
+  .settings-popover {
+    position: relative;
+    width: min(680px, calc(100vw - 24px));
+    height: min(492px, calc(100vh - 124px));
+    max-height: calc(100vh - 124px);
+    border-radius: 22px;
+    pointer-events: auto;
+    display: grid;
+    grid-template-columns: 168px minmax(0, 1fr);
+    overflow: hidden;
+  }
+  body.filmstrip-shown .settings-popover { max-height: calc(100vh - 188px); height: min(492px, calc(100vh - 188px)); }
+
+  .settings-nav {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    /* No standard scrollbar-width/scrollbar-color here: in Chromium 121+ setting
-       either one disables the ::-webkit-scrollbar rules below, which are the only
-       way to get the 6px rounded thumb. Keep the custom scrollbar exclusively. */
+    padding: 16px 10px 14px;
+    border-right: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.025);
+    min-height: 0;
   }
-  .settings-popover::-webkit-scrollbar { width: 6px; }
-  .settings-popover::-webkit-scrollbar-track { background: transparent; }
-  .settings-popover::-webkit-scrollbar-thumb {
+  body.light .settings-nav {
+    border-right-color: rgba(15, 23, 42, 0.08);
+    background: rgba(15, 23, 42, 0.02);
+  }
+  .settings-nav-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    padding: 2px 10px 12px;
+  }
+  .settings-nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1 1 auto;
+    overflow-y: auto;
+  }
+  .settings-nav-item {
+    border: 1px solid transparent;
+    background: transparent;
+    color: inherit;
+    font-family: var(--font-ui);
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 11px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    opacity: 0.78;
+    text-align: left;
+    transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease, border-color 140ms ease;
+    white-space: nowrap;
+  }
+  .settings-nav-item:hover { background: rgba(255, 255, 255, 0.08); opacity: 1; }
+  body.light .settings-nav-item:hover { background: rgba(15, 23, 42, 0.055); }
+  .settings-nav-item.active {
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.22) 0%, rgba(37, 99, 235, 0.16) 100%);
+    border-color: rgba(56, 189, 248, 0.30);
+    color: #e0f2fe;
+    opacity: 1;
+    box-shadow: inset 0 0.75px 0 rgba(255, 255, 255, 0.24);
+  }
+  body.light .settings-nav-item.active {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.16) 0%, rgba(37, 99, 235, 0.10) 100%);
+    border-color: rgba(14, 165, 233, 0.26);
+    color: #0369a1;
+  }
+  .settings-nav-item svg.ic { width: 15px; height: 15px; opacity: 0.88; }
+  .settings-nav-item.active svg.ic { color: #38bdf8; opacity: 1; }
+  body.light .settings-nav-item.active svg.ic { color: #0284c7; }
+  .nav-ready-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #34d399;
+    box-shadow: 0 0 7px rgba(52, 211, 153, 0.85);
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+  .settings-nav-foot {
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    margin-top: 6px;
+  }
+  body.light .settings-nav-foot { border-top-color: rgba(15, 23, 42, 0.07); }
+  .settings-reset-btn {
+    width: 100%;
+    height: 30px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    opacity: 0.66;
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    font-weight: 500;
+    border-radius: 9px;
+    cursor: pointer;
+    text-align: left;
+    padding: 0 10px;
+    transition: opacity 140ms ease, background-color 140ms ease;
+  }
+  .settings-reset-btn:hover { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+  body.light .settings-reset-btn:hover { background: rgba(15, 23, 42, 0.055); }
+
+  .settings-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .settings-main-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 15px 16px 10px 18px;
+    flex-shrink: 0;
+  }
+  .settings-title { font-size: 15px; font-weight: 600; letter-spacing: -0.015em; }
+  .settings-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 2px 18px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .settings-scroll::-webkit-scrollbar,
+  .upd-scroll::-webkit-scrollbar { width: 6px; }
+  .settings-scroll::-webkit-scrollbar-track,
+  .upd-scroll::-webkit-scrollbar-track { background: transparent; }
+  .settings-scroll::-webkit-scrollbar-thumb,
+  .upd-scroll::-webkit-scrollbar-thumb {
     background: rgba(255, 255, 255, 0.18);
     border-radius: 999px;
   }
-  .settings-popover::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.30); }
-  body.light .settings-popover::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.16); }
-  body.light .settings-popover::-webkit-scrollbar-thumb:hover { background: rgba(15, 23, 42, 0.26); }
-  /* Settings popover children must keep their natural height inside the scroller */
-  .settings-popover > * { flex-shrink: 0; }
+  .settings-scroll::-webkit-scrollbar-thumb:hover,
+  .upd-scroll::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.30); }
+  body.light .settings-scroll::-webkit-scrollbar-thumb,
+  body.light .upd-scroll::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.16); }
+  body.light .settings-scroll::-webkit-scrollbar-thumb:hover,
+  body.light .upd-scroll::-webkit-scrollbar-thumb:hover { background: rgba(15, 23, 42, 0.26); }
+  .settings-pane { display: flex; flex-direction: column; gap: 11px; flex-shrink: 0; min-width: 0; }
+  .settings-pane.hidden { display: none !important; }
+
   .settings-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 0 2px 2px;
   }
-  .settings-title { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; }
   .link-btn {
     border: none;
     background: transparent;
@@ -370,17 +503,125 @@
 
   .s-card {
     background: rgba(255, 255, 255, 0.055);
-    border: 1px solid rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
-    padding: 11px 12px;
+    padding: 12px 14px;
     display: flex;
     flex-direction: column;
     gap: 11px;
+    flex-shrink: 0;
+    min-width: 0;
   }
   body.light .s-card {
     background: rgba(15, 23, 42, 0.035);
-    border: 1px solid rgba(15, 23, 42, 0.06);
+    border: 1px solid rgba(15, 23, 42, 0.07);
   }
+  .upd-hero-card {
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.12) 0%, rgba(52, 211, 153, 0.07) 100%);
+    border-color: rgba(56, 189, 248, 0.24);
+  }
+  body.light .upd-hero-card {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.10) 0%, rgba(16, 185, 129, 0.06) 100%);
+    border-color: rgba(14, 165, 233, 0.22);
+  }
+  .upd-hero-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .upd-hero-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 180px; }
+  .upd-hero-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .upd-hero-ver { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+  .upd-hero-sub { font-size: 11.5px; opacity: 0.76; line-height: 1.45; }
+  .upd-hero-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .soft-pill-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.09);
+    color: inherit;
+    font-family: var(--font-ui);
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms ease;
+  }
+  .soft-pill-btn:hover { background: rgba(255, 255, 255, 0.16); }
+  body.light .soft-pill-btn {
+    border-color: rgba(15, 23, 42, 0.12);
+    background: rgba(15, 23, 42, 0.06);
+  }
+  body.light .soft-pill-btn:hover { background: rgba(15, 23, 42, 0.11); }
+  .status-pill {
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    background: rgba(56, 189, 248, 0.18);
+    color: #7dd3fc;
+  }
+  body.light .status-pill { background: rgba(14, 165, 233, 0.14); color: #0284c7; }
+  .status-pill.ok { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; }
+  body.light .status-pill.ok { background: rgba(16, 185, 129, 0.14); color: #047857; }
+  .status-pill.beta { background: rgba(251, 191, 36, 0.18); color: #fde68a; }
+  body.light .status-pill.beta { background: rgba(245, 158, 11, 0.16); color: #b45309; }
+  .status-pill.muted { background: rgba(255, 255, 255, 0.09); color: inherit; opacity: 0.78; }
+  body.light .status-pill.muted { background: rgba(15, 23, 42, 0.07); }
+
+  .assoc-list { display: flex; flex-direction: column; gap: 6px; }
+  .assoc-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    padding: 4px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .assoc-row:last-child { border-bottom: none; padding-bottom: 0; }
+  body.light .assoc-row { border-bottom-color: rgba(15, 23, 42, 0.06); }
+  .assoc-ext {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+  body.light .assoc-ext { background: rgba(15, 23, 42, 0.07); }
+  .assoc-ext.matched { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+  body.light .assoc-ext.matched { background: rgba(14, 165, 233, 0.14); color: #0284c7; }
+  .assoc-handler { font-size: 11.5px; opacity: 0.72; }
+  .assoc-handler.matched { color: #34d399; opacity: 1; font-weight: 600; }
+  body.light .assoc-handler.matched { color: #059669; }
+
+  .about-hero {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .about-logo {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    background: linear-gradient(145deg, #38bdf8 0%, #2563eb 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    flex-shrink: 0;
+    box-shadow: 0 10px 22px rgba(37, 99, 235, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.50);
+  }
+  .about-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .toggle-row.dimmed { opacity: 0.56; }
   .s-section-label {
     font-size: 10.5px;
     font-weight: 600;
@@ -528,7 +769,7 @@
     background: rgba(255, 255, 255, 0.85);
   }
 
-  /* Update Pill & Card */
+  /* Update Pill & Unified Structured Release Notes Modal */
   .update-pill {
     height: 36px;
     padding: 0 12px;
@@ -544,17 +785,249 @@
   }
   .update-dot { width: 7px; height: 7px; border-radius: 999px; background: #34d399; box-shadow: 0 0 8px #34d399; }
   .update-popover {
-    position: fixed;
-    top: 56px; right: 12px;
-    width: 296px;
-    padding: 16px;
-    border-radius: 20px;
+    position: relative;
+    width: min(580px, calc(100vw - 24px));
+    max-height: calc(100vh - 116px);
+    padding: 20px 22px 18px;
+    border-radius: 24px;
     pointer-events: auto;
-    z-index: 42;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
   }
-  .update-notes { font-size: 12px; opacity: 0.80; line-height: 1.6; white-space: pre-line; margin: 10px 0 14px; max-height: 120px; overflow-y: auto; }
-  .progress-track { width: 100%; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.16); overflow: hidden; margin-bottom: 8px; }
+  body.filmstrip-shown .update-popover { max-height: calc(100vh - 180px); }
+  .upd-head { display: flex; align-items: flex-start; gap: 13px; }
+  .upd-icon-wrap { position: relative; flex-shrink: 0; }
+  .upd-icon-tile {
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+    background: linear-gradient(145deg, #38bdf8 0%, #2563eb 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  }
+  .upd-check-badge {
+    position: absolute;
+    right: -4px;
+    bottom: -4px;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: #10b981;
+    color: #fff;
+    border: 2px solid rgba(18, 23, 35, 0.95);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+  }
+  body.light .upd-check-badge { border-color: #ffffff; }
+  .upd-head-info { flex: 1 1 auto; min-width: 0; }
+  .upd-head-title { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+  .upd-head-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .upd-summary-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 2px 0;
+  }
+  .upd-cat-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .cat-pill {
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 500;
+    background: rgba(255, 255, 255, 0.065);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  body.light .cat-pill { background: rgba(15, 23, 42, 0.045); border-color: rgba(15, 23, 42, 0.08); }
+  .cat-dot { width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; }
+  .cat-dot.feature { background: #38bdf8; }
+  .cat-dot.fix { background: #34d399; }
+  .cat-dot.perf { background: #a78bfa; }
+  .cat-dot.breaking { background: #f43f5e; }
+  .cat-dot.upgrade { background: #fbbf24; }
+  .cat-dot.other { background: #94a3b8; }
+
+  .upd-scroll {
+    flex: 1 1 auto;
+    min-height: 80px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-right: 4px;
+  }
+  .rel-block {
+    border-radius: 15px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  body.light .rel-block {
+    background: rgba(15, 23, 42, 0.025);
+    border-color: rgba(15, 23, 42, 0.07);
+  }
+  .rel-head {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: var(--font-ui);
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .rel-head:hover { background: rgba(255, 255, 255, 0.04); }
+  body.light .rel-head:hover { background: rgba(15, 23, 42, 0.035); }
+  .rel-ver { font-size: 13.5px; font-weight: 600; }
+  .rel-date { font-size: 11.5px; opacity: 0.58; }
+  .rel-chevron { margin-left: auto; opacity: 0.62; transition: transform 160ms ease; font-size: 12px; }
+  .rel-block.collapsed .rel-chevron { transform: rotate(-90deg); }
+  .rel-block.collapsed .rel-body { display: none; }
+  .rel-body { padding: 0 14px 13px; display: flex; flex-direction: column; gap: 10px; }
+  .rel-summary { font-size: 12px; opacity: 0.80; line-height: 1.55; }
+  .rel-sec-title { font-size: 11px; font-weight: 600; opacity: 0.68; margin-bottom: 6px; letter-spacing: 0.03em; }
+  .rel-feature-list { display: flex; flex-direction: column; gap: 7px; }
+  .rel-feature-card {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px;
+    padding: 9px 11px;
+  }
+  body.light .rel-feature-card {
+    background: rgba(255, 255, 255, 0.62);
+    border-color: rgba(15, 23, 42, 0.07);
+  }
+  .rel-feature-label { font-size: 12.5px; font-weight: 600; margin-bottom: 2px; }
+  .rel-feature-text { font-size: 12px; opacity: 0.80; line-height: 1.5; }
+  .rel-alert-card {
+    border-radius: 12px;
+    padding: 9px 12px;
+    border-left: 3px solid #f43f5e;
+    background: rgba(244, 63, 94, 0.10);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .rel-alert-card.upgrade { border-left-color: #fbbf24; background: rgba(251, 191, 36, 0.10); }
+  .rel-bullet-card {
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px;
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  body.light .rel-bullet-card {
+    background: rgba(255, 255, 255, 0.56);
+    border-color: rgba(15, 23, 42, 0.07);
+  }
+  .rel-bullet-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.5; }
+  .rel-bullet-row .cat-dot { margin-top: 6px; }
+  .rel-bullet-label { font-weight: 600; }
+
+  .upd-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  body.light .upd-foot { border-top-color: rgba(15, 23, 42, 0.08); }
+  .upd-foot-left, .upd-foot-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .upd-check-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    opacity: 0.82;
+    cursor: pointer;
+  }
+  .upd-check-row input { accent-color: #0ea5e9; cursor: pointer; }
+  .progress-track { width: 100%; height: 5px; border-radius: 999px; background: rgba(255,255,255,0.16); overflow: hidden; margin-bottom: 6px; }
+  body.light .progress-track { background: rgba(15, 23, 42, 0.12); }
   .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #38bdf8, #34d399); transition: width 140ms ease; }
+
+  /* =========================================================================
+     FIRST-RUN 3-STEP ONBOARDING MODAL (540px Liquid Glass)
+     ========================================================================= */
+  .onboarding-card {
+    position: relative;
+    width: min(540px, calc(100vw - 24px));
+    max-height: calc(100vh - 108px);
+    padding: 22px 24px 20px;
+    border-radius: 24px;
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-y: auto;
+  }
+  .ob-head { display: flex; align-items: center; gap: 12px; }
+  .ob-title { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+  .ob-sub { font-size: 11.5px; opacity: 0.68; margin-top: 2px; }
+  .ob-steps {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .ob-step-pill {
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.045);
+    color: inherit;
+    font-family: var(--font-ui);
+    height: 32px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+    opacity: 0.72;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: all 140ms ease;
+  }
+  body.light .ob-step-pill { border-color: rgba(15, 23, 42, 0.08); background: rgba(15, 23, 42, 0.035); }
+  .ob-step-pill.active {
+    opacity: 1;
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.24) 0%, rgba(37, 99, 235, 0.18) 100%);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #e0f2fe;
+  }
+  body.light .ob-step-pill.active {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.18) 0%, rgba(37, 99, 235, 0.10) 100%);
+    border-color: rgba(14, 165, 233, 0.40);
+    color: #0369a1;
+  }
+  .ob-step-pill.done { opacity: 0.92; color: #6ee7b7; border-color: rgba(52, 211, 153, 0.28); }
+  body.light .ob-step-pill.done { color: #059669; border-color: rgba(16, 185, 129, 0.28); }
+  .ob-body { display: flex; flex-direction: column; gap: 11px; }
+  .ob-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 6px;
+  }
 
   /* Missing Codec Banner (sits above the bottom dock so it never collides with the toast) */
   .codec-banner {
@@ -695,10 +1168,7 @@
      P2-5: the settings popover and the update card sit in the same top-right slot and must
      stop above the filmstrip as well — at 400x600 the settings panel (now with the export
      card) used to reach y=532 and let the sharp thumbnails show through its glass. */
-  body.filmstrip-shown .info-panel,
-  body.filmstrip-shown .settings-popover,
-  body.filmstrip-shown .update-popover { max-height: calc(100vh - 190px); }
-  .update-popover { overflow-y: auto; overscroll-behavior: contain; }
+  body.filmstrip-shown .info-panel { max-height: calc(100vh - 190px); }
   .info-panel::-webkit-scrollbar { width: 6px; }
   .info-panel::-webkit-scrollbar-track { background: transparent; }
   .info-panel::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 999px; }
@@ -1245,7 +1715,17 @@
   details.adv-update[open] > summary::before { transform: rotate(90deg); }
   details.adv-update > summary:hover { opacity: 1; }
   details.adv-update[open] > summary { padding-bottom: 6px; }
-  details.adv-update .update-url-input { margin-bottom: 10px; }
+  .update-url-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .update-url-row .update-url-input {
+    flex: 1;
+    min-width: 0;
+    margin-bottom: 0;
+  }
 
   /* Keyboard focus ring — visible on every interactive surface */
   :focus-visible {
@@ -1459,7 +1939,42 @@
   body.light .compare-tag-badge { color: #0284c7; }
   .compare-tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   body.popover-open .compare-bar,
-  body.popover-open .compare-tag { display: none; }
+  body.popover-open .compare-tag,
+  body.popover-open .paste-stitch-bar { display: none; }
+  /* Interactive floating paste-to-stitch status & action pill */
+  .paste-stitch-bar {
+    position: fixed;
+    top: 66px; left: 50%;
+    transform: translateX(-50%);
+    display: flex; align-items: center; gap: 4px;
+    height: 36px;
+    max-width: calc(100vw - 24px);
+    padding: 0 6px 0 13px;
+    border-radius: 999px;
+    white-space: nowrap;
+    pointer-events: auto;
+    z-index: 42;
+    animation: pastePillIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes pastePillIn {
+    from { opacity: 0; transform: translate(-50%, -8px) scale(0.96); }
+    to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  }
+  .paste-stitch-dot {
+    width: 7px; height: 7px; border-radius: 999px;
+    background: #38bdf8;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.72);
+    flex: 0 0 auto;
+    margin-right: 4px;
+  }
+  .paste-stitch-label {
+    font-size: 12px; font-weight: 500;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    margin-right: 4px;
+    transition: color 140ms ease;
+  }
+  .paste-stitch-bar.snapped .paste-stitch-label { color: #7dd3fc; font-weight: 600; }
+  body.light .paste-stitch-bar.snapped .paste-stitch-label { color: #0284c7; }
   /* 400px window: the control pill owns the 96px row; the A/B tags drop to the next row
      so a long file name can never collide with the buttons (single-line, ellipsised). */
   @media (max-width: 680px) {
@@ -1496,8 +2011,44 @@
       gap: 6px;
     }
     .meta-dim { font-size: 11px; }
-    .settings-popover { right: 8px; max-width: calc(100vw - 16px); }
-    .update-popover { right: 8px; max-width: calc(100vw - 16px); }
+    .glass-modal-backdrop { padding: 52px 8px 66px; }
+    .settings-popover {
+      width: calc(100vw - 16px);
+      height: min(500px, calc(100vh - 120px));
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .settings-nav {
+      flex-direction: row;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 10px 8px;
+      border-right: none;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+    body.light .settings-nav { border-bottom-color: rgba(15, 23, 42, 0.08); }
+    .settings-nav-title, .settings-nav-foot { display: none; }
+    .settings-nav-list {
+      flex: 1 1 auto;
+      min-width: 0;
+      width: 100%;
+      flex-direction: row;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      gap: 4px;
+    }
+    .settings-nav-list::-webkit-scrollbar { height: 0; }
+    .settings-nav-item { height: 30px; padding: 0 10px; flex-shrink: 0; font-size: 11.5px; }
+    .settings-main-head { padding: 10px 12px 6px 14px; }
+    .settings-scroll { padding: 2px 14px 14px; }
+    .update-popover { width: calc(100vw - 16px); padding: 16px 16px 14px; }
+    .onboarding-card { width: calc(100vw - 16px); padding: 18px 16px 16px; }
+    .ob-steps { gap: 4px; }
+    .ob-step-pill { font-size: 10.5px; height: 28px; }
     .codec-banner { flex-wrap: wrap; justify-content: center; row-gap: 6px; border-radius: 18px; }
 
     /* Bottom stacks: never overflow horizontally.
@@ -1624,6 +2175,10 @@
         <span id="update-pill-ver" class="num">v__APP_VERSION__</span>
       </button>
       <div class="glass-clear lensing win-capsule hit-region">
+        <button id="btn-theme-toggle" class="icon-btn" data-tip="切换到浅色琉璃" data-pos="bottom" onclick="toggleQuickTheme()">
+          <svg id="icon-theme-sun" class="ic" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.3"/><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1"/></svg>
+          <svg id="icon-theme-moon" class="ic hidden" viewBox="0 0 20 20"><path d="M15.2 12.6a5.8 5.8 0 1 1-7.8-7.8 4.6 4.6 0 0 0 7.8 7.8z"/></svg>
+        </button>
         <button id="btn-settings" class="icon-btn" data-tip="琉璃外观与设置 (Ctrl+,)" data-pos="bottom" onclick="toggleSettings()">
           <svg class="ic" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.15 1.15M13.65 13.65l1.15 1.15M14.8 5.2l-1.15 1.15M6.35 13.65L5.2 14.8"/><circle cx="10" cy="10" r="5.3" stroke-opacity="0.45"/></svg>
         </button>
@@ -1645,125 +2200,386 @@
     </div>
   </div>
 
-  <!-- Settings Popover (Structured 3-Card macOS Tahoe Hierarchy) -->
-  <div id="settings-popover" class="glass-regular lensing settings-popover hit-region hidden">
-    <div class="settings-head">
-      <span class="settings-title">琉璃外观与设置</span>
-      <button class="link-btn" onclick="send({type:'reset_settings'})">恢复默认</button>
-    </div>
+  <!-- Two-Column Liquid Glass Settings Window -->
+  <div id="settings-backdrop" class="glass-modal-backdrop settings-backdrop hit-region hidden" onclick="if(event.target===this)toggleSettings(false)">
+    <div id="settings-popover" class="glass-regular lensing settings-popover">
+      <nav class="settings-nav" aria-label="设置分类">
+        <div class="settings-nav-title">设置</div>
+        <div class="settings-nav-list">
+          <button id="snav-appearance" class="settings-nav-item active" onclick="selectSettingsTab('appearance')">
+            <svg class="ic" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5v13M10 10h6.5"/></svg>
+            <span>外观与玻璃</span>
+          </button>
+          <button id="snav-viewing" class="settings-nav-item" onclick="selectSettingsTab('viewing')">
+            <svg class="ic" viewBox="0 0 20 20"><rect x="3" y="4.2" width="14" height="11.6" rx="2.4"/><circle cx="12.5" cy="8" r="1.3"/><path d="M4.5 14l3.5-4 2.8 3 1.8-1.8 2.4 2.8"/></svg>
+            <span>看图与放映</span>
+          </button>
+          <button id="snav-export" class="settings-nav-item" onclick="selectSettingsTab('export')">
+            <svg class="ic" viewBox="0 0 20 20"><path d="M10 3.8v8.4M6.6 8.8L10 12.2l3.4-3.4"/><path d="M4 14v1.4a1.2 1.2 0 0 0 1.2 1.2h9.6a1.2 1.2 0 0 0 1.2-1.2V14"/></svg>
+            <span>导出与编辑</span>
+          </button>
+          <button id="snav-system" class="settings-nav-item" onclick="selectSettingsTab('system')">
+            <svg class="ic" viewBox="0 0 20 20"><rect x="3.2" y="3.8" width="13.6" height="9.6" rx="2"/><path d="M7.2 16.2h5.6M10 13.4v2.8"/></svg>
+            <span>系统集成</span>
+          </button>
+          <button id="snav-updates" class="settings-nav-item" onclick="selectSettingsTab('updates')">
+            <svg class="ic" viewBox="0 0 20 20"><path d="M16.2 10a6.2 6.2 0 1 1-1.9-4.5L16.2 7"/><polyline points="16.2 3.8 16.2 7 13 7"/></svg>
+            <span>更新</span>
+            <span id="nav-update-dot" class="nav-ready-dot hidden"></span>
+          </button>
+          <button id="snav-about" class="settings-nav-item" onclick="selectSettingsTab('about')">
+            <svg class="ic" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5"/><line x1="10" y1="9" x2="10" y2="13.5"/><circle cx="10" cy="6.4" r="0.6" fill="currentColor"/></svg>
+            <span>关于</span>
+          </button>
+        </div>
+        <div class="settings-nav-foot">
+          <button class="settings-reset-btn" onclick="send({type:'reset_settings'})">恢复默认设置</button>
+        </div>
+      </nav>
 
-    <div class="s-card">
-      <div class="s-section-label">材质与通透</div>
-      <div class="setting-item">
-        <div class="setting-row"><span>窗口背景透明度</span><span id="val-win-op" class="setting-val num">78%</span></div>
-        <input id="sl-win-op" class="glass-slider" type="range" min="5" max="100" value="78" oninput="onOpacityInput()" />
-      </div>
-      <div class="setting-item">
-        <div class="setting-row"><span>悬浮胶囊透明度</span><span id="val-pill-op" class="setting-val num">85%</span></div>
-        <input id="sl-pill-op" class="glass-slider" type="range" min="25" max="100" value="85" oninput="onOpacityInput()" />
-      </div>
-      <div id="row-blur" class="setting-item">
-        <div class="setting-row"><span>液态磨砂模糊度</span><span id="val-blur" class="setting-val num">22px</span></div>
-        <input id="sl-blur" class="glass-slider" type="range" min="8" max="36" value="22" oninput="onOpacityInput()" />
-      </div>
-      <div class="setting-item">
-        <div class="setting-row"><span>透明图底板</span></div>
-        <div id="bg-plate-control" class="seg-control">
-          <button id="plate-checker" class="seg-btn active" onclick="pickBgPlate('checker')">棋盘格</button>
-          <button id="plate-dark" class="seg-btn" onclick="pickBgPlate('dark')">深色</button>
-          <button id="plate-light" class="seg-btn" onclick="pickBgPlate('light')">浅色</button>
+      <div class="settings-main">
+        <div class="settings-main-head">
+          <span id="settings-pane-title" class="settings-title">外观与玻璃</span>
+          <button class="icon-btn" data-tip="关闭 (Esc)" onclick="toggleSettings(false)">
+            <svg class="ic ic-sm" viewBox="0 0 20 20"><line x1="5.5" y1="5.5" x2="14.5" y2="14.5"/><line x1="14.5" y1="5.5" x2="5.5" y2="14.5"/></svg>
+          </button>
+        </div>
+
+        <div class="settings-scroll">
+          <!-- Pane 1: Appearance & Glass -->
+          <div id="spane-appearance" class="settings-pane">
+            <div class="s-card">
+              <div class="s-section-label">主题模式</div>
+              <div class="seg-control">
+                <button id="thm-system" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'system'})">跟随系统</button>
+                <button id="thm-dark" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'dark'})">深色琉璃</button>
+                <button id="thm-light" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'light'})">浅色琉璃</button>
+              </div>
+              <div class="setting-note">也可随时点击右上角太阳/弯月图标一键切换深浅琉璃模式</div>
+            </div>
+            <div class="s-card">
+              <div class="s-section-label">材质与通透</div>
+              <div class="setting-item">
+                <div class="setting-row"><span>窗口背景透明度</span><span id="val-win-op" class="setting-val num">78%</span></div>
+                <input id="sl-win-op" class="glass-slider" type="range" min="5" max="100" value="78" oninput="onOpacityInput()" />
+              </div>
+              <div class="setting-item">
+                <div class="setting-row"><span>悬浮胶囊透明度</span><span id="val-pill-op" class="setting-val num">85%</span></div>
+                <input id="sl-pill-op" class="glass-slider" type="range" min="25" max="100" value="85" oninput="onOpacityInput()" />
+              </div>
+              <div id="row-blur" class="setting-item">
+                <div class="setting-row"><span>液态磨砂模糊度</span><span id="val-blur" class="setting-val num">22px</span></div>
+                <input id="sl-blur" class="glass-slider" type="range" min="8" max="36" value="22" oninput="onOpacityInput()" />
+              </div>
+              <div class="setting-item">
+                <div class="setting-row"><span>透明图底板</span></div>
+                <div id="bg-plate-control" class="seg-control">
+                  <button id="plate-checker" class="seg-btn active" onclick="pickBgPlate('checker')">棋盘格</button>
+                  <button id="plate-dark" class="seg-btn" onclick="pickBgPlate('dark')">深色</button>
+                  <button id="plate-light" class="seg-btn" onclick="pickBgPlate('light')">浅色</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pane 2: Viewing & Slideshow -->
+          <div id="spane-viewing" class="settings-pane hidden">
+            <div class="s-card">
+              <div class="s-section-label">查看辅助</div>
+              <div class="toggle-row"><span>高倍像素网格（≥800%）</span><button id="sw-pixelgrid" class="switch on" onclick="togglePixelGrid()"></button></div>
+              <div class="setting-note">放大到 800% 及以上时显示 1px 像素边界细线（G 键快速切换）</div>
+            </div>
+            <div class="s-card">
+              <div class="s-section-label">文件夹排序</div>
+              <div id="sort-mode-control" class="seg-control">
+                <button id="sort-name" class="seg-btn active" onclick="pickSortMode('name')">名称</button>
+                <button id="sort-modified" class="seg-btn" onclick="pickSortMode('modified')">修改时间</button>
+                <button id="sort-size" class="seg-btn" onclick="pickSortMode('size')">文件大小</button>
+              </div>
+              <div id="sort-dir-control" class="seg-control seg-control-2">
+                <button id="sort-asc" class="seg-btn active" onclick="pickSortDir(true)">升序 ↑</button>
+                <button id="sort-desc" class="seg-btn" onclick="pickSortDir(false)">降序 ↓</button>
+              </div>
+              <div class="setting-note">名称按自然序（img2 排在 img10 前）；切换后保持当前图选中，页码与胶片条同步刷新</div>
+            </div>
+            <div class="s-card">
+              <div class="s-section-label">幻灯片放映</div>
+              <div id="slideshow-interval-control" class="seg-control">
+                <button id="ss-2000" class="seg-btn" onclick="pickSlideshowInterval(2000)">2 秒</button>
+                <button id="ss-3000" class="seg-btn active" onclick="pickSlideshowInterval(3000)">3 秒</button>
+                <button id="ss-5000" class="seg-btn" onclick="pickSlideshowInterval(5000)">5 秒</button>
+              </div>
+              <div class="setting-note">F5 或右键菜单开始 / 停止 · Space 暂停与继续 · Esc 先退幻灯片再退全屏 · F11 无边框全屏</div>
+            </div>
+          </div>
+
+          <!-- Pane 3: Export & Edit -->
+          <div id="spane-export" class="settings-pane hidden">
+            <div class="s-card">
+              <div class="s-section-label">导出质量</div>
+              <div id="row-jpeg-quality" class="setting-item">
+                <div class="setting-row"><span>JPEG 导出质量</span><span id="val-jpeg-q" class="setting-val num">92%</span></div>
+                <input id="sl-jpeg-q" class="glass-slider" type="range" min="60" max="100" value="92" oninput="onJpegQualityInput()" />
+                <div class="setting-note">仅 JPEG 保存 / 另存生效；PNG 与 WebP 始终无损输出，原尺寸多图拼接保留原始像素</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pane 4: System Integration -->
+          <div id="spane-system" class="settings-pane hidden">
+            <div class="s-card">
+              <div class="s-section-label">窗口行为</div>
+              <div class="toggle-row"><span>纯享自动隐身</span><button id="sw-autohide" class="switch on" onclick="toggleAutoHide()"></button></div>
+              <div class="toggle-row"><span>单窗口复用打开</span><button id="sw-single" class="switch" onclick="toggleSingleInstance()"></button></div>
+            </div>
+            <div class="s-card">
+              <div class="setting-row">
+                <span class="s-section-label" style="margin:0;">Windows 默认看图器</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span id="settings-assoc-badge" class="status-pill muted">未检测</span>
+                  <button class="link-btn" onclick="send({type:'refresh_default_apps'})">刷新</button>
+                  <button class="soft-pill-btn" style="height:26px;padding:0 10px;" onclick="send({type:'open_default_apps'})">系统设置 ↗</button>
+                </div>
+              </div>
+              <div id="settings-assoc-list" class="assoc-list"></div>
+              <div class="setting-note">在 Windows 默认应用页选择琉璃看图并设为默认后，切回窗口会自动刷新状态</div>
+            </div>
+          </div>
+
+          <!-- Pane 5: Updates (Argus-inspired single GitHub feed + dual channel + structured notes) -->
+          <div id="spane-updates" class="settings-pane hidden">
+            <div class="s-card upd-hero-card">
+              <div class="upd-hero-row">
+                <div class="upd-hero-meta">
+                  <div class="upd-hero-top">
+                    <span id="app-ver-label" class="upd-hero-ver num">当前版本 v__APP_VERSION__</span>
+                    <span id="app-edition-badge" class="status-pill">稳定版</span>
+                  </div>
+                  <div id="upd-hero-sub" class="upd-hero-sub">官方更新源：GitHub Releases</div>
+                </div>
+                <div class="upd-hero-actions">
+                  <button class="soft-pill-btn" onclick="send({type:'open_current_release_notes'})">查看本版本</button>
+                  <button id="btn-settings-upd-primary" class="pill-save-btn" style="height:30px;padding:0 14px;" onclick="onSettingsUpdatePrimary()">立即检查</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="s-card">
+              <div class="s-section-label">更新偏好</div>
+              <div class="toggle-row">
+                <span>自动检查并后台下载更新</span>
+                <button id="sw-autoupdate" class="switch on" onclick="toggleAutoUpdate()"></button>
+              </div>
+              <div class="setting-note">启动约 1 分钟后静默检查，此后每 24 小时检查一次；安装版自动断点续传下载并校验签名</div>
+              <div class="toggle-row">
+                <span>更新后显示更新内容</span>
+                <button id="sw-shownotes" class="switch on" onclick="toggleShowNotesAfterUpdate()"></button>
+              </div>
+              <div class="setting-note">更新完成后首次打开自动展示本版本变化（仅弹出一次），随时可在上方「查看本版本」重读</div>
+            </div>
+
+            <div class="s-card">
+              <div class="s-section-label">更新通道与源</div>
+              <div class="setting-row">
+                <span>更新通道</span>
+                <div class="seg-control seg-control-2" style="width:168px;">
+                  <button id="ch-stable" class="seg-btn active" onclick="pickUpdateChannel('stable')">稳定版</button>
+                  <button id="ch-beta" class="seg-btn" onclick="pickUpdateChannel('beta')">测试版</button>
+                </div>
+              </div>
+              <div class="setting-note">稳定版仅接收正式发行；测试版同时接收预发布版本（如 v0.4.0-beta.1）</div>
+              <div class="setting-row">
+                <span>官方更新源</span>
+                <span class="status-pill muted">GitHub Releases</span>
+              </div>
+              <details class="adv-update">
+                <summary>高级自定义更新源</summary>
+                <div class="update-url-row">
+                  <input id="inp-update-url" class="update-url-input" type="text" placeholder="HTTPS 更新清单 latest.json 地址" onchange="onUpdateUrlChange()" />
+                  <button class="link-btn" type="button" onclick="resetUpdateUrl()">恢复默认</button>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <!-- Pane 6: About -->
+          <div id="spane-about" class="settings-pane hidden">
+            <div class="s-card">
+              <div class="about-hero">
+                <div class="about-logo">
+                  <svg class="ic" style="width:24px;height:24px;stroke-width:1.65" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.8"/><circle cx="13" cy="7.8" r="1.4"/><path d="M4.2 14.5l4-4.6 3.2 3.4 2-2 2.4 3.2"/></svg>
+                </div>
+                <div style="min-width:0;">
+                  <div style="font-size:15px;font-weight:600;">琉璃看图 · GlassView</div>
+                  <div id="about-ver-line" class="setting-note num" style="margin-top:2px;">版本 v__APP_VERSION__ · 原生 D2D 液态玻璃看图与矢量化编辑</div>
+                </div>
+              </div>
+              <div class="about-actions">
+                <button class="soft-pill-btn" onclick="send({type:'open_current_release_notes'})">查看本版本更新</button>
+                <button class="soft-pill-btn" onclick="send({type:'reopen_onboarding'})">重新打开首次引导</button>
+                <button class="soft-pill-btn" onclick="send({type:'open_data_dir'})">打开配置目录</button>
+                <button class="soft-pill-btn" onclick="send({type:'open_uri',uri:'https://github.com/lixiaotian1998/GlassView'})">GitHub 主页 ↗</button>
+              </div>
+            </div>
+            <div class="s-card">
+              <div class="s-section-label">安全与校验</div>
+              <div class="setting-note">应用内更新强制使用 HTTPS 传输，支持断点续传并校验安装包大小、SHA-256 摘要与 Ed25519（Minisign）更新签名。</div>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="seg-control">
-        <button id="thm-system" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'system'})">跟随系统</button>
-        <button id="thm-dark" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'dark'})">深色琉璃</button>
-        <button id="thm-light" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'light'})">浅色琉璃</button>
-      </div>
-    </div>
-
-    <!-- P2-3: export options. The JPEG quality slider is the only lossy knob: PNG and WebP
-         are always saved lossless, so the slider is labelled for JPEG only. -->
-    <div class="s-card">
-      <div class="s-section-label">导出</div>
-      <div id="row-jpeg-quality" class="setting-item">
-        <div class="setting-row"><span>JPEG 导出质量</span><span id="val-jpeg-q" class="setting-val num">92%</span></div>
-        <input id="sl-jpeg-q" class="glass-slider" type="range" min="60" max="100" value="92" oninput="onJpegQualityInput()" />
-        <div class="setting-note">仅 JPEG 保存/另存生效；PNG、WebP 始终无损</div>
-      </div>
-    </div>
-
-    <!-- P3-1: viewing aids — high-zoom pixel grid (≥800%), on by default. -->
-    <div class="s-card">
-      <div class="s-section-label">查看辅助</div>
-      <div class="toggle-row"><span>高倍像素网格（≥800%）</span><button id="sw-pixelgrid" class="switch on" onclick="togglePixelGrid()"></button></div>
-      <div class="setting-note">放大到 800% 及以上时显示 1px 像素边界细线（G 键快速切换）</div>
-    </div>
-
-    <!-- P3-2: folder order — natural name (img2 < img10) / modification time / size, plus
-         direction. Changing it keeps the open picture selected and refreshes page + strip. -->
-    <div class="s-card">
-      <div class="s-section-label">文件夹排序</div>
-      <div id="sort-mode-control" class="seg-control">
-        <button id="sort-name" class="seg-btn active" onclick="pickSortMode('name')">名称</button>
-        <button id="sort-modified" class="seg-btn" onclick="pickSortMode('modified')">修改时间</button>
-        <button id="sort-size" class="seg-btn" onclick="pickSortMode('size')">文件大小</button>
-      </div>
-      <div id="sort-dir-control" class="seg-control seg-control-2">
-        <button id="sort-asc" class="seg-btn active" onclick="pickSortDir(true)">升序 ↑</button>
-        <button id="sort-desc" class="seg-btn" onclick="pickSortDir(false)">降序 ↓</button>
-      </div>
-      <div class="setting-note">名称按自然序（img2 排在 img10 前）；切换后保持当前图选中，页码与胶片条同步刷新</div>
-    </div>
-
-    <!-- P3-2: slideshow interval (2s / 3s / 5s) — F5 or the context menu starts it. -->
-    <div class="s-card">
-      <div class="s-section-label">幻灯片放映</div>
-      <div id="slideshow-interval-control" class="seg-control">
-        <button id="ss-2000" class="seg-btn" onclick="pickSlideshowInterval(2000)">2 秒</button>
-        <button id="ss-3000" class="seg-btn active" onclick="pickSlideshowInterval(3000)">3 秒</button>
-        <button id="ss-5000" class="seg-btn" onclick="pickSlideshowInterval(5000)">5 秒</button>
-      </div>
-      <div class="setting-note">F5 或右键菜单开始 / 停止 · Space 暂停与继续 · Esc 先退幻灯片再退全屏 · F11 无边框全屏</div>
-    </div>
-
-    <div class="s-card">
-      <div class="s-section-label">窗口与系统集成</div>
-      <div class="toggle-row"><span>纯享自动隐身</span><button id="sw-autohide" class="switch on" onclick="toggleAutoHide()"></button></div>
-      <div class="toggle-row"><span>单窗口复用打开</span><button id="sw-single" class="switch" onclick="toggleSingleInstance()"></button></div>
-      <div class="toggle-row">
-        <span>Windows 默认看图器</span>
-        <button class="link-btn" onclick="send({type:'open_default_apps'})">前往一键设置</button>
-      </div>
-    </div>
-
-    <div class="s-card">
-      <div class="s-section-label">版本与更新</div>
-      <div class="toggle-row"><span>启动静默检查更新</span><button id="sw-autoupdate" class="switch on" onclick="toggleAutoUpdate()"></button></div>
-      <div class="setting-row">
-        <span id="app-ver-label" class="num" style="opacity:0.78">当前版本 v__APP_VERSION__</span>
-        <button class="link-btn" onclick="send({type:'check_update'})">立即检查</button>
-      </div>
-      <details class="adv-update">
-        <summary>高级更新源</summary>
-        <input id="inp-update-url" class="update-url-input" type="text" placeholder="HTTPS 更新清单 latest.json 地址" onchange="onUpdateUrlChange()" />
-      </details>
     </div>
   </div>
 
-  <!-- Update Popover -->
-  <div id="update-popover" class="glass-regular lensing update-popover hit-region hidden">
-    <div class="settings-head" style="margin-bottom:2px;">
-      <span id="upd-title" class="settings-title">发现新版本</span>
-      <span id="upd-size" class="setting-val num"></span>
+  <!-- Unified Structured Update / Post-Update Modal -->
+  <div id="update-backdrop" class="glass-modal-backdrop hit-region hidden" onclick="if(event.target===this&&!updateDownloadBusy)toggleUpdateCard(false)">
+    <div id="update-popover" class="glass-regular lensing update-popover" role="dialog" aria-label="版本更新">
+      <div class="upd-head">
+        <div class="upd-icon-wrap">
+          <div class="upd-icon-tile">
+            <svg class="ic" style="width:22px;height:22px;stroke-width:1.65" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.8"/><circle cx="13" cy="7.8" r="1.4"/><path d="M4.2 14.5l4-4.6 3.2 3.4 2-2 2.4 3.2"/></svg>
+          </div>
+          <span id="upd-check-badge" class="upd-check-badge hidden">✓</span>
+        </div>
+        <div class="upd-head-info">
+          <div id="upd-title" class="upd-head-title">发现新版本</div>
+          <div class="upd-head-pills">
+            <span id="upd-jump-pill" class="status-pill num hidden"></span>
+            <span id="upd-size" class="status-pill muted num hidden"></span>
+            <span id="upd-verify-pill" class="status-pill ok hidden">✓ 校验通过</span>
+          </div>
+        </div>
+        <button id="btn-close-upd" class="icon-btn" data-tip="关闭 (Esc)" onclick="toggleUpdateCard(false)">
+          <svg class="ic ic-sm" viewBox="0 0 20 20"><line x1="5.5" y1="5.5" x2="14.5" y2="14.5"/><line x1="14.5" y1="5.5" x2="5.5" y2="14.5"/></svg>
+        </button>
+      </div>
+
+      <div id="upd-summary-bar" class="upd-summary-bar hidden">
+        <div id="upd-cat-pills" class="upd-cat-pills"></div>
+        <button id="btn-upd-toggle-all" class="link-btn hidden" onclick="toggleAllReleaseBlocks()">全部展开</button>
+      </div>
+
+      <div id="upd-notes" class="upd-scroll"></div>
+
+      <div id="upd-prog-wrap" class="hidden">
+        <div class="progress-track"><div id="upd-prog-fill" class="progress-fill"></div></div>
+        <div id="upd-prog-text" class="setting-val num">正在下载...</div>
+      </div>
+
+      <div class="upd-foot">
+        <div class="upd-foot-left">
+          <button id="btn-upd-dismiss" class="link-btn hidden" onclick="dismissCurrentUpdate()">此版本不再提醒</button>
+          <label id="lbl-upd-post-toggle" class="upd-check-row hidden">
+            <input id="chk-upd-post-notes" type="checkbox" checked onchange="setShowNotesFromModal(this.checked)" />
+            <span>更新后显示更新内容</span>
+          </label>
+          <button class="link-btn" onclick="send({type:'open_uri',uri:'https://github.com/lixiaotian1998/GlassView/releases'})">全部更新日志 ↗</button>
+        </div>
+        <div class="upd-foot-right">
+          <button id="btn-upd-later" class="pill-text-btn" onclick="toggleUpdateCard(false)">稍后</button>
+          <button id="btn-install-upd" class="pill-save-btn" onclick="onUpdateModalPrimary()">重启并更新</button>
+        </div>
+      </div>
     </div>
-    <div id="upd-notes" class="update-notes"></div>
-    <div id="upd-prog-wrap" class="hidden">
-      <div class="progress-track"><div id="upd-prog-fill" class="progress-fill"></div></div>
-      <div id="upd-prog-text" class="setting-val num" style="margin-bottom:8px;">正在下载...</div>
-    </div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;">
-      <button class="pill-text-btn" onclick="toggleUpdateCard(false)">稍后</button>
-      <button id="btn-install-upd" class="pill-save-btn" onclick="send({type:'install_update'})">校验并一键覆盖</button>
+  </div>
+
+  <!-- First-Run 3-Step Liquid Glass Onboarding Modal -->
+  <div id="onboarding-backdrop" class="glass-modal-backdrop hit-region hidden" role="dialog" aria-label="欢迎使用琉璃看图">
+    <div id="onboarding-card" class="glass-regular lensing onboarding-card">
+      <div class="ob-head">
+        <div class="upd-icon-tile" style="width:40px;height:40px;border-radius:12px;">
+          <svg class="ic" style="width:21px;height:21px;stroke-width:1.65" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.8"/><circle cx="13" cy="7.8" r="1.4"/><path d="M4.2 14.5l4-4.6 3.2 3.4 2-2 2.4 3.2"/></svg>
+        </div>
+        <div style="flex:1;min-width:0;">
+          <div class="ob-title">欢迎使用琉璃看图</div>
+          <div class="ob-sub">3 步快速配置，设置即时生效，随时可在「设置 → 关于」重新打开</div>
+        </div>
+        <button class="soft-pill-btn" onclick="completeOnboarding()">跳过引导</button>
+      </div>
+
+      <div class="ob-steps">
+        <button id="ob-pill-0" class="ob-step-pill active" onclick="setOnboardingStep(0)">1. 外观与通透</button>
+        <button id="ob-pill-1" class="ob-step-pill" onclick="setOnboardingStep(1)">2. 默认看图器</button>
+        <button id="ob-pill-2" class="ob-step-pill" onclick="setOnboardingStep(2)">3. 更新与通道</button>
+      </div>
+
+      <!-- Step 1: Appearance -->
+      <div id="ob-step-0" class="ob-body">
+        <div class="s-card">
+          <div class="s-section-label">主题模式</div>
+          <div class="seg-control">
+            <button id="ob-thm-system" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'system'})">跟随系统</button>
+            <button id="ob-thm-dark" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'dark'})">深色琉璃</button>
+            <button id="ob-thm-light" class="seg-btn" onclick="send({type:'set_theme_mode',mode:'light'})">浅色琉璃</button>
+          </div>
+        </div>
+        <div class="s-card">
+          <div class="s-section-label">液态玻璃通透预设</div>
+          <div class="seg-control">
+            <button id="ob-glass-clear" class="seg-btn" onclick="applyGlassPreset(0.62, 0.78, 26)">清透</button>
+            <button id="ob-glass-balanced" class="seg-btn active" onclick="applyGlassPreset(0.78, 0.85, 22)">均衡（推荐）</button>
+            <button id="ob-glass-focus" class="seg-btn" onclick="applyGlassPreset(0.92, 0.94, 16)">专注</button>
+          </div>
+          <div class="setting-item" style="margin-top:2px;">
+            <div class="setting-row"><span>透明图底板</span></div>
+            <div class="seg-control">
+              <button id="ob-plate-checker" class="seg-btn active" onclick="pickBgPlate('checker')">棋盘格</button>
+              <button id="ob-plate-dark" class="seg-btn" onclick="pickBgPlate('dark')">深色</button>
+              <button id="ob-plate-light" class="seg-btn" onclick="pickBgPlate('light')">浅色</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 2: Default viewer & behavior -->
+      <div id="ob-step-1" class="ob-body hidden">
+        <div class="s-card">
+          <div class="setting-row">
+            <span class="s-section-label" style="margin:0;">Windows 默认看图器</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span id="ob-assoc-badge" class="status-pill muted">读取中</span>
+              <button class="link-btn" onclick="send({type:'refresh_default_apps'})">刷新</button>
+              <button id="ob-btn-default-apps" class="soft-pill-btn" style="height:26px;padding:0 10px;" onclick="send({type:'open_default_apps'})">前往设置 ↗</button>
+            </div>
+          </div>
+          <div id="ob-assoc-list" class="assoc-list"></div>
+          <div id="ob-assoc-note" class="setting-note">在系统默认应用页选择「琉璃看图」并设为默认后，返回本窗口即可自动更新</div>
+        </div>
+        <div class="s-card">
+          <div class="s-section-label">看图习惯</div>
+          <div class="toggle-row"><span>纯享自动隐身</span><button id="ob-sw-autohide" class="switch on" onclick="toggleAutoHide()"></button></div>
+          <div class="toggle-row"><span>单窗口复用打开</span><button id="ob-sw-single" class="switch" onclick="toggleSingleInstance()"></button></div>
+        </div>
+      </div>
+
+      <!-- Step 3: Updates & Channel -->
+      <div id="ob-step-2" class="ob-body hidden">
+        <div class="s-card">
+          <div class="toggle-row">
+            <span>自动检查并后台下载更新</span>
+            <button id="ob-sw-autoupdate" class="switch on" onclick="toggleAutoUpdate()"></button>
+          </div>
+          <div class="setting-note">引导完成前不会弹窗打扰；发现新版后后台断点续传并校验签名</div>
+        </div>
+        <div class="s-card">
+          <div class="s-section-label">更新通道与更新说明</div>
+          <div class="seg-control seg-control-2">
+            <button id="ob-ch-stable" class="seg-btn active" onclick="pickUpdateChannel('stable')">稳定版（推荐）</button>
+            <button id="ob-ch-beta" class="seg-btn" onclick="pickUpdateChannel('beta')">测试版 (Beta)</button>
+          </div>
+          <div class="toggle-row">
+            <span>更新后首次打开显示更新内容</span>
+            <button id="ob-sw-shownotes" class="switch on" onclick="toggleShowNotesAfterUpdate()"></button>
+          </div>
+          <div class="setting-note">更新源默认连接 GitHub Releases，后续可在「设置 → 更新」随时查看历史版本或调整配置</div>
+        </div>
+      </div>
+
+      <div class="ob-foot">
+        <button id="ob-btn-prev" class="soft-pill-btn hidden" onclick="stepOnboarding(-1)">← 上一步</button>
+        <div style="flex:1"></div>
+        <button id="ob-btn-next" class="pill-save-btn" style="height:36px;padding:0 20px;" onclick="stepOnboarding(1)">下一步 →</button>
+      </div>
     </div>
   </div>
 
@@ -1994,10 +2810,13 @@
     <symbol id="ctx-ic-fullscreen" viewBox="0 0 20 20"><path d="M7 3.5H3.5V7M13 3.5h3.5V7M7 16.5H3.5V13M13 16.5h3.5V13"/></symbol>
     <symbol id="ctx-ic-compare" viewBox="0 0 20 20"><rect x="3" y="4.5" width="14" height="11" rx="2"/><line x1="10" y1="4.5" x2="10" y2="15.5"/><path d="M6.6 8.2l-1.8 1.8 1.8 1.8M13.4 8.2l1.8 1.8-1.8 1.8"/></symbol>
     <symbol id="ctx-ic-print" viewBox="0 0 20 20"><path d="M6 7.5V4h8v3.5"/><rect x="3.5" y="7.5" width="13" height="6.5" rx="1.6"/><path d="M6 12h8v4H6z"/></symbol>
+    <symbol id="ctx-ic-restitch" viewBox="0 0 20 20"><rect x="3.2" y="3.5" width="6" height="6" rx="1.3"/><rect x="10.8" y="10.5" width="6" height="6" rx="1.3"/><path d="M12 5.2h4.2V9.4M8 14.8H3.8v-4.2"/></symbol>
   </svg>
 
   <!-- P2-1: Canvas Context Menu (View mode right-click) -->
   <div id="context-menu" class="glass-regular lensing context-menu hit-region hidden" role="menu">
+    <button class="ctx-item hidden" role="menuitem" id="ctx-restitch" onclick="ctxSend({type:'restitch_tile'})"><svg class="ic ctx-ic"><use href="#ctx-ic-restitch"/></svg><span class="ctx-label">重新拼接此图</span><span class="ctx-key">长按</span></button>
+    <span class="ctx-sep hidden" id="ctx-restitch-sep"></span>
     <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'open_file'})"><svg class="ic ctx-ic"><use href="#ctx-ic-open"/></svg><span class="ctx-label">打开…</span><span class="ctx-key">Ctrl+O</span></button>
     <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'open_stitch'})"><svg class="ic ctx-ic"><use href="#ctx-ic-open"/></svg><span class="ctx-label">拼接多张图片…</span></button>
     <button class="ctx-item" role="menuitem" onclick="ctxSend({type:'paste_image'})"><svg class="ic ctx-ic"><use href="#ctx-ic-paste"/></svg><span class="ctx-label">粘贴</span><span class="ctx-key">Ctrl+V</span></button>
@@ -2157,7 +2976,7 @@
       <div class="welcome-link-row">
         <button class="link-btn" onclick="send({type:'paste_image'})">Ctrl+V 粘贴图片</button>
         <span class="welcome-link-sep" aria-hidden="true">·</span>
-        <button class="link-btn" onclick="send({type:'open_default_apps'})">设为默认看图器</button>
+        <button class="link-btn" onclick="send({type:'open_default_apps'})">选择默认看图器</button>
       </div>
     </div>
   </div>
@@ -2213,6 +3032,14 @@
   <div id="compare-tag-b" class="glass-regular lensing compare-tag compare-tag-b hidden" aria-hidden="true">
     <span class="compare-tag-badge">B</span><span class="compare-tag-name" id="compare-name-b"></span>
   </div>
+  <!-- Interactive floating paste-to-stitch status bar -->
+  <div id="paste-stitch-bar" class="glass-regular lensing paste-stitch-bar hit-region hidden" role="toolbar" aria-label="拖动拼接新图">
+    <span class="paste-stitch-dot" aria-hidden="true"></span>
+    <span id="paste-stitch-label" class="paste-stitch-label">拖动新图到原图上下左右边缘拼接</span>
+    <span class="compare-sep" aria-hidden="true"></span>
+    <button class="compare-btn" id="btn-paste-replace" onclick="send({type:'paste_overlay_replace'})">替换为新图</button>
+    <button class="compare-btn exit" id="btn-paste-cancel" onclick="send({type:'paste_overlay_cancel'})">取消</button>
+  </div>
 
   <div id="toast" class="glass-regular toast"></div>
   <div id="glass-tooltip" class="glass-tooltip"></div>
@@ -2225,7 +3052,18 @@
   let hideTimer = null;
   let hoveringUi = false;
   let settingsOpen = false;
+  let settingsTab = 'appearance';
   let updateCardOpen = false;
+  let updateModalMode = 'available'; // 'available' | 'whats_new' | 'current'
+  let updateDownloadBusy = false;
+  let updateAvailableState = null;
+  let onboardingOpen = false;
+  let onboardingStep = 0;
+  let currentLightTheme = false;
+  let currentAppVersion = '__APP_VERSION__';
+  let updateChannel = 'stable';
+  let showNotesAfterUpdate = true;
+  let isPortableMode = false;
   // P2-1: filmstrip / info overlay / canvas context menu
   let filmstripTotal = 0;
   let folderToken = '';
@@ -2244,6 +3082,7 @@
   let stitchBusy = false;
   let stitchAdding = false;
   let stitchDraft = { sources: [], direction: 'vertical', background: 'white', output_width: 0, output_height: 0, error: '' };
+  let pasteOverlayActive = false;
   // P3-1: high-zoom pixel grid toggle, canvas colour eyedropper state and the
   // "正在解码…" shimmer pill hide timer.
   let pixelGrid = true;
@@ -2344,17 +3183,12 @@
   // with the settings / update cards: only one may be open, and body.popover-open hides
   // the left/right chevrons so they never ghost through the panel edge at 400px.
   function syncPopoverClass() {
-    document.body.classList.toggle('popover-open', settingsOpen || updateCardOpen || infoOpen || contextMenuOpen || recycleConfirmOpen || staticSaveOpen || stitchOpen);
+    document.body.classList.toggle('popover-open', settingsOpen || updateCardOpen || onboardingOpen || infoOpen || contextMenuOpen || recycleConfirmOpen || staticSaveOpen || stitchOpen);
     reportPopoverState();
   }
 
-  // P2-5: Esc layering, shared by the WebView keydown bridge and the native WM_KEYDOWN
-  // handler (through `__glassview_escape_popover`). The host cannot see the DOM, so every
-  // change of the dismissible popovers is mirrored to it as `popover_state`; while it is
-  // true a native Esc only closes the top-most surface and never closes the window.
-  // Order: custom color picker → canvas context menu → EXIF info → settings → update card.
   function anyPopoverOpen() {
-    return colorPickerOpen || contextMenuOpen || infoOpen || settingsOpen || updateCardOpen;
+    return colorPickerOpen || contextMenuOpen || infoOpen || onboardingOpen || settingsOpen || updateCardOpen;
   }
 
   function reportPopoverState() {
@@ -2369,35 +3203,227 @@
     if (colorPickerOpen) { closeColorPicker(); return true; }
     if (contextMenuOpen) { window.__glassview_close_context_menu(); return true; }
     if (infoOpen) { toggleInfo(false); return true; }
+    if (onboardingOpen) { completeOnboarding(); return true; }
+    if (updateCardOpen && !updateDownloadBusy) { toggleUpdateCard(false); return true; }
     if (settingsOpen) { toggleSettings(false); return true; }
-    if (updateCardOpen) { toggleUpdateCard(false); return true; }
     return false;
   }
   window.__glassview_escape_popover = function() { return dismissTopPopover(); };
 
-  function toggleSettings(force) {
+  const SETTINGS_TITLES = {
+    appearance: '外观与玻璃',
+    viewing: '看图与放映',
+    export: '导出与编辑',
+    system: '系统集成',
+    updates: '更新',
+    about: '关于'
+  };
+
+  function selectSettingsTab(tab) {
+    if (!SETTINGS_TITLES[tab]) tab = 'appearance';
+    settingsTab = tab;
+    Object.keys(SETTINGS_TITLES).forEach(k => {
+      const nav = document.getElementById('snav-' + k);
+      const pane = document.getElementById('spane-' + k);
+      if (nav) {
+        nav.classList.toggle('active', k === tab);
+        if (k === tab && typeof nav.scrollIntoView === 'function') {
+          nav.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      }
+      if (pane) pane.classList.toggle('hidden', k !== tab);
+    });
+    const titleEl = document.getElementById('settings-pane-title');
+    if (titleEl) titleEl.textContent = SETTINGS_TITLES[tab];
+    if (tab === 'system') send({ type: 'refresh_default_apps' });
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  function toggleSettings(force, tab) {
     settingsOpen = typeof force === 'boolean' ? force : !settingsOpen;
-    if (settingsOpen) { updateCardOpen = false; infoOpen = false; hideInfoPanel(); hideToastNow(); }
-    document.getElementById('update-popover').classList.toggle('hidden', !updateCardOpen);
-    document.getElementById('settings-popover').classList.toggle('hidden', !settingsOpen);
+    if (settingsOpen) {
+      updateCardOpen = false;
+      infoOpen = false;
+      hideInfoPanel();
+      hideToastNow();
+      if (tab) selectSettingsTab(tab);
+      else selectSettingsTab(settingsTab);
+    }
+    document.getElementById('update-backdrop').classList.toggle('hidden', !updateCardOpen);
+    document.getElementById('settings-backdrop').classList.toggle('hidden', !settingsOpen);
     document.getElementById('btn-settings').classList.toggle('active', settingsOpen);
     syncPopoverClass();
     if (settingsOpen) { document.body.classList.remove('chrome-hidden'); clearTimeout(hideTimer); }
     else wakeChrome();
     requestAnimationFrame(reportHitRegions);
+    trackGlass(220);
   }
 
   function toggleUpdateCard(force) {
-    updateCardOpen = typeof force === 'boolean' ? force : !updateCardOpen;
-    if (updateCardOpen) { settingsOpen = false; infoOpen = false; hideInfoPanel(); hideToastNow(); }
-    document.getElementById('settings-popover').classList.toggle('hidden', !settingsOpen);
+    const next = typeof force === 'boolean' ? force : !updateCardOpen;
+    if (!next && updateDownloadBusy) return;
+    updateCardOpen = next;
+    if (updateCardOpen) {
+      if (updateModalMode === 'available' && updateAvailableState) {
+        renderUpdateModal({
+          mode: 'available',
+          from_version: currentAppVersion,
+          version: updateAvailableState.version,
+          size_mb: updateAvailableState.size_mb,
+          cached_ready: updateAvailableState.cached_ready,
+          signature_verified: updateAvailableState.signature_verified,
+          notes_signature_ok: updateAvailableState.notes_signature_ok,
+          portable_mode: updateAvailableState.portable_mode,
+          has_portable: updateAvailableState.has_portable,
+          releases: updateAvailableState.releases,
+          fallback_notes: updateAvailableState.notes
+        });
+      }
+      settingsOpen = false;
+      infoOpen = false;
+      hideInfoPanel();
+      hideToastNow();
+    }
+    document.getElementById('settings-backdrop').classList.toggle('hidden', !settingsOpen);
     document.getElementById('btn-settings').classList.toggle('active', settingsOpen);
-    document.getElementById('update-popover').classList.toggle('hidden', !updateCardOpen);
+    document.getElementById('update-backdrop').classList.toggle('hidden', !updateCardOpen);
     syncPopoverClass();
     if (updateCardOpen) { document.body.classList.remove('chrome-hidden'); clearTimeout(hideTimer); }
     else wakeChrome();
     requestAnimationFrame(reportHitRegions);
+    trackGlass(220);
   }
+
+  function toggleQuickTheme() {
+    send({ type: 'set_theme_mode', mode: currentLightTheme ? 'dark' : 'light' });
+  }
+
+  function setOnboardingStep(step) {
+    onboardingStep = Math.max(0, Math.min(2, Number(step) || 0));
+    for (let i = 0; i < 3; i++) {
+      const body = document.getElementById('ob-step-' + i);
+      const pill = document.getElementById('ob-pill-' + i);
+      if (body) body.classList.toggle('hidden', i !== onboardingStep);
+      if (pill) {
+        pill.classList.toggle('active', i === onboardingStep);
+        pill.classList.toggle('done', i < onboardingStep);
+      }
+    }
+    const prev = document.getElementById('ob-btn-prev');
+    const next = document.getElementById('ob-btn-next');
+    if (prev) prev.classList.toggle('hidden', onboardingStep === 0);
+    if (next) next.textContent = onboardingStep === 2 ? '完成并开始使用 →' : '下一步 →';
+    if (onboardingStep === 1) send({ type: 'refresh_default_apps' });
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  function stepOnboarding(delta) {
+    if (onboardingStep + delta >= 3) {
+      completeOnboarding();
+      return;
+    }
+    setOnboardingStep(onboardingStep + delta);
+  }
+
+  function applyGlassPreset(winOp, pillOp, blurPx) {
+    document.documentElement.style.setProperty('--pill-alpha', pillOp.toFixed(3));
+    send({
+      type: 'set_opacity',
+      window_opacity: winOp,
+      pill_opacity: pillOp,
+      blur_radius: blurPx
+    });
+  }
+
+  function openOnboardingModal() {
+    if (settingsOpen) toggleSettings(false);
+    if (updateCardOpen && !updateDownloadBusy) toggleUpdateCard(false);
+    if (infoOpen) toggleInfo(false);
+    hideToastNow();
+    onboardingOpen = true;
+    setOnboardingStep(0);
+    document.getElementById('onboarding-backdrop').classList.remove('hidden');
+    document.body.classList.remove('chrome-hidden');
+    clearTimeout(hideTimer);
+    syncPopoverClass();
+    requestAnimationFrame(reportHitRegions);
+    trackGlass(220);
+  }
+
+  function completeOnboarding() {
+    if (!onboardingOpen) return;
+    onboardingOpen = false;
+    document.getElementById('onboarding-backdrop').classList.add('hidden');
+    syncPopoverClass();
+    send({ type: 'complete_onboarding' });
+    wakeChrome();
+    requestAnimationFrame(reportHitRegions);
+    trackGlass(220);
+  }
+
+  window.__glassview_onboarding = function(show) {
+    if (show) openOnboardingModal();
+    else if (onboardingOpen) {
+      onboardingOpen = false;
+      document.getElementById('onboarding-backdrop').classList.add('hidden');
+      syncPopoverClass();
+      requestAnimationFrame(reportHitRegions);
+    }
+  };
+
+  function renderAssocInto(listId, badgeId, rows, portable) {
+    const list = document.getElementById(listId);
+    const badge = document.getElementById(badgeId);
+    if (!list) return;
+    list.textContent = '';
+    if (portable) {
+      if (badge) {
+        badge.textContent = '便携模式';
+        badge.className = 'status-pill muted';
+      }
+      const p = document.createElement('div');
+      p.className = 'setting-note';
+      p.textContent = '便携版不写入系统注册表；如需设为 Windows 默认看图器，建议使用安装版。';
+      list.appendChild(p);
+      return;
+    }
+    const items = Array.isArray(rows) ? rows : [];
+    let matchedCount = 0;
+    items.forEach(r => { if (r && r.matched) matchedCount++; });
+    if (badge) {
+      if (!items.length) {
+        badge.textContent = '未检测';
+        badge.className = 'status-pill muted';
+      } else if (matchedCount === items.length) {
+        badge.textContent = '全部已设';
+        badge.className = 'status-pill ok';
+      } else {
+        badge.textContent = '已设 ' + matchedCount + '/' + items.length;
+        badge.className = matchedCount > 0 ? 'status-pill' : 'status-pill muted';
+      }
+    }
+    items.forEach(r => {
+      const row = document.createElement('div');
+      row.className = 'assoc-row';
+      const ext = document.createElement('span');
+      ext.className = 'assoc-ext' + (r.matched ? ' matched' : '');
+      ext.textContent = String(r.ext || '').toUpperCase();
+      const handler = document.createElement('span');
+      handler.className = 'assoc-handler' + (r.matched ? ' matched' : '');
+      handler.textContent = (r.matched ? '✓ ' : '') + (r.handler || '尚未指定');
+      row.append(ext, handler);
+      list.appendChild(row);
+    });
+  }
+
+  window.__glassview_default_apps = function(data) {
+    const rows = data && Array.isArray(data.rows) ? data.rows : [];
+    const portable = !!(data && data.portable);
+    renderAssocInto('settings-assoc-list', 'settings-assoc-badge', rows, portable);
+    renderAssocInto('ob-assoc-list', 'ob-assoc-badge', rows, portable);
+    const obBtn = document.getElementById('ob-btn-default-apps');
+    if (obBtn) obBtn.classList.toggle('hidden', portable);
+  };
 
   // ---------------------------------------------------------------------------
   // P2-1: filmstrip. Tiles are built once per (folder_token, folder_count) and the
@@ -2653,13 +3679,18 @@
     return { left, top };
   }
 
-  window.__glassview_context_menu = function (x, y) {
+  window.__glassview_context_menu = function (x, y, hasRestitch) {
     const menu = document.getElementById('context-menu');
     if (!menu) return;
     if (settingsOpen) toggleSettings(false);
     if (updateCardOpen) toggleUpdateCard(false);
     if (infoOpen) toggleInfo(false);
     hideToastNow();
+    const showRestitch = !!hasRestitch;
+    ['ctx-restitch', 'ctx-restitch-sep'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('hidden', !showRestitch);
+    });
     // A clipboard image has no file on disk: hide the file-system entries (and the folder
     // sort entry — there is no folder behind a pasted picture).
     ['ctx-reveal', 'ctx-recycle', 'ctx-sort'].forEach(id => {
@@ -3127,9 +4158,49 @@
   });
 
   function toggleAutoUpdate() { autoUpdateEnabled = !autoUpdateEnabled; send({ type: 'set_auto_check_updates', value: autoUpdateEnabled }); }
+  function toggleShowNotesAfterUpdate() {
+    showNotesAfterUpdate = !showNotesAfterUpdate;
+    send({ type: 'set_show_notes_after_update', value: showNotesAfterUpdate });
+  }
+  function setShowNotesFromModal(val) {
+    showNotesAfterUpdate = !!val;
+    send({ type: 'set_show_notes_after_update', value: showNotesAfterUpdate });
+  }
+  function pickUpdateChannel(ch) {
+    updateChannel = ch === 'beta' ? 'beta' : 'stable';
+    send({ type: 'set_update_channel', channel: updateChannel });
+  }
   function onUpdateUrlChange() {
-    const val = document.getElementById('inp-update-url').value.trim();
-    if (val) send({ type: 'set_update_url', url: val });
+    const el = document.getElementById('inp-update-url');
+    const val = el.value.trim();
+    el.blur();
+    send({ type: 'set_update_url', url: val });
+  }
+  function resetUpdateUrl() {
+    const el = document.getElementById('inp-update-url');
+    if (el) el.blur();
+    send({ type: 'reset_update_url' });
+  }
+  function onSettingsUpdatePrimary() {
+    if (updateAvailableState && updateAvailableState.available) {
+      updateModalMode = 'available';
+      toggleUpdateCard(true);
+    } else {
+      send({ type: 'check_update' });
+    }
+  }
+  function onUpdateModalPrimary() {
+    if (updateModalMode === 'available') {
+      send({ type: 'install_update' });
+    } else {
+      toggleUpdateCard(false);
+    }
+  }
+  function dismissCurrentUpdate() {
+    if (updateAvailableState && updateAvailableState.version) {
+      send({ type: 'dismiss_update_version', version: updateAvailableState.version });
+    }
+    toggleUpdateCard(false);
   }
 
   function onOpacityInput() {
@@ -3457,6 +4528,8 @@
     ['checker', 'dark', 'light'].forEach(m => {
       const btn = document.getElementById('plate-' + m);
       if (btn) btn.classList.toggle('active', bgPlate === m);
+      const obBtn = document.getElementById('ob-plate-' + m);
+      if (obBtn) obBtn.classList.toggle('active', bgPlate === m);
     });
   }
 
@@ -3689,32 +4762,353 @@
     requestAnimationFrame(reportHitRegions);
   };
 
-  window.__glassview_update_status = function(u) {
-    if (u.available) {
-      document.getElementById('update-pill-ver').textContent = 'v' + u.version;
-      document.getElementById('update-pill').classList.remove('hidden');
-      document.body.classList.add('has-update');
-      document.getElementById('upd-title').textContent = '琉璃看图 v' + u.version + ' 可用';
-      document.getElementById('upd-size').textContent = u.size_mb ? (u.size_mb + ' MB') : '';
-      document.getElementById('upd-notes').textContent = u.notes || '';
-      const btnInstall = document.getElementById('btn-install-upd');
-      if (btnInstall) {
-        if (u.portable_mode) {
-          btnInstall.textContent = u.has_portable ? '下载便携版 ZIP' : '前往 Releases';
+  window.__glassview_paste_overlay = function (d) {
+    const bar = document.getElementById('paste-stitch-bar');
+    const lbl = document.getElementById('paste-stitch-label');
+    if (!bar || !lbl) return;
+    pasteOverlayActive = !!(d && d.active);
+    bar.classList.toggle('hidden', !pasteOverlayActive);
+    if (pasteOverlayActive) {
+      document.body.classList.remove('chrome-hidden');
+      clearTimeout(hideTimer);
+      const snapped = !!(d.edge && d.edge.length);
+      bar.classList.toggle('snapped', snapped);
+      if (d.text) lbl.textContent = d.text;
+    } else {
+      bar.classList.remove('snapped');
+    }
+    requestAnimationFrame(reportHitRegions);
+    requestAnimationFrame(reportGlassRegions);
+  };
+
+  const CAT_LABELS = {
+    breaking: '破坏性变更',
+    upgrade: '升级提示',
+    feature: '新功能',
+    fix: '修复',
+    perf: '性能',
+    other: '其他'
+  };
+
+  function toggleAllReleaseBlocks() {
+    const blocks = Array.from(document.querySelectorAll('#upd-notes .rel-block'));
+    const anyCollapsed = blocks.some(b => b.classList.contains('collapsed'));
+    blocks.forEach(b => b.classList.toggle('collapsed', !anyCollapsed));
+    const btn = document.getElementById('btn-upd-toggle-all');
+    if (btn) btn.textContent = anyCollapsed ? '全部折叠' : '全部展开';
+    requestAnimationFrame(reportHitRegions);
+  }
+
+  function renderUpdateModal(opts) {
+    const mode = opts.mode || 'available';
+    updateModalMode = mode;
+
+    const titleEl = document.getElementById('upd-title');
+    const badgeEl = document.getElementById('upd-check-badge');
+    const jumpEl = document.getElementById('upd-jump-pill');
+    const sizeEl = document.getElementById('upd-size');
+    const verifyEl = document.getElementById('upd-verify-pill');
+    const dismissBtn = document.getElementById('btn-upd-dismiss');
+    const postLbl = document.getElementById('lbl-upd-post-toggle');
+    const postChk = document.getElementById('chk-upd-post-notes');
+    const laterBtn = document.getElementById('btn-upd-later');
+    const primaryBtn = document.getElementById('btn-install-upd');
+
+    const ver = opts.version || currentAppVersion;
+    const fromVer = opts.from_version || '';
+
+    if (mode === 'whats_new') {
+      titleEl.textContent = '已更新到 v' + ver;
+      badgeEl.classList.remove('hidden');
+      if (fromVer && fromVer !== ver) {
+        jumpEl.textContent = 'v' + fromVer + ' → v' + ver;
+        jumpEl.className = 'status-pill num';
+      } else {
+        jumpEl.className = 'status-pill num hidden';
+      }
+      sizeEl.classList.add('hidden');
+      verifyEl.textContent = '✓ 已成功升级';
+      verifyEl.className = 'status-pill ok';
+      dismissBtn.classList.add('hidden');
+      postLbl.classList.remove('hidden');
+      if (postChk) postChk.checked = !!showNotesAfterUpdate;
+      laterBtn.classList.add('hidden');
+      primaryBtn.textContent = '开始使用';
+    } else if (mode === 'current') {
+      titleEl.textContent = '琉璃看图 v' + ver + ' 更新内容';
+      badgeEl.classList.add('hidden');
+      jumpEl.textContent = '当前版本 v' + ver;
+      jumpEl.className = 'status-pill num';
+      sizeEl.classList.add('hidden');
+      verifyEl.className = 'status-pill ok hidden';
+      dismissBtn.classList.add('hidden');
+      postLbl.classList.add('hidden');
+      laterBtn.classList.add('hidden');
+      primaryBtn.textContent = '关闭';
+    } else {
+      titleEl.textContent = '发现新版本 v' + ver;
+      badgeEl.classList.add('hidden');
+      jumpEl.textContent = 'v' + (fromVer || currentAppVersion) + ' → v' + ver;
+      jumpEl.className = 'status-pill num';
+      if (opts.size_mb) {
+        sizeEl.textContent = opts.size_mb + ' MB';
+        sizeEl.classList.remove('hidden');
+      } else {
+        sizeEl.classList.add('hidden');
+      }
+      if (opts.cached_ready) {
+        verifyEl.textContent = opts.signature_verified ? '✓ 签名与 SHA-256 已校验' : '✓ 已下载并校验就绪';
+        verifyEl.className = 'status-pill ok';
+      } else if (opts.signature_verified || opts.notes_signature_ok) {
+        verifyEl.textContent = '✓ Ed25519 签名已校验';
+        verifyEl.className = 'status-pill ok';
+      } else {
+        verifyEl.textContent = 'HTTPS + SHA-256 校验';
+        verifyEl.className = 'status-pill muted';
+      }
+      dismissBtn.classList.remove('hidden');
+      postLbl.classList.add('hidden');
+      laterBtn.classList.remove('hidden');
+      if (opts.portable_mode) {
+        primaryBtn.textContent = opts.has_portable ? '前往下载便携版 ZIP ↗' : '前往 Releases ↗';
+      } else {
+        primaryBtn.textContent = opts.cached_ready ? '重启并更新' : '下载并更新';
+      }
+    }
+
+    const releases = Array.isArray(opts.releases) ? opts.releases : [];
+    const counts = { breaking: 0, upgrade: 0, feature: 0, fix: 0, perf: 0, other: 0 };
+    releases.forEach(r => {
+      (r.sections || []).forEach(sec => {
+        const k = CAT_LABELS[sec.kind] ? sec.kind : 'other';
+        counts[k] += (sec.items || []).length;
+      });
+    });
+
+    const catPills = document.getElementById('upd-cat-pills');
+    const summaryBar = document.getElementById('upd-summary-bar');
+    const toggleAllBtn = document.getElementById('btn-upd-toggle-all');
+    catPills.textContent = '';
+    let totalCount = 0;
+    ['breaking', 'upgrade', 'feature', 'fix', 'perf', 'other'].forEach(k => {
+      if (!counts[k]) return;
+      totalCount += counts[k];
+      const p = document.createElement('span');
+      p.className = 'cat-pill num';
+      const dot = document.createElement('span');
+      dot.className = 'cat-dot ' + k;
+      const txt = document.createElement('span');
+      txt.textContent = CAT_LABELS[k] + ' ' + counts[k];
+      p.append(dot, txt);
+      catPills.appendChild(p);
+    });
+    summaryBar.classList.toggle('hidden', totalCount === 0 && releases.length <= 1);
+    if (toggleAllBtn) {
+      toggleAllBtn.classList.toggle('hidden', releases.length <= 1);
+      toggleAllBtn.textContent = mode === 'whats_new' ? '全部折叠' : '全部展开';
+    }
+
+    const container = document.getElementById('upd-notes');
+    container.textContent = '';
+    if (!releases.length) {
+      const empty = document.createElement('div');
+      empty.className = 'rel-bullet-card';
+      empty.style.whiteSpace = 'pre-line';
+      empty.textContent = opts.fallback_notes || '包含性能优化与体验改进。';
+      container.appendChild(empty);
+      return;
+    }
+
+    releases.forEach((rel, idx) => {
+      const block = document.createElement('div');
+      const startCollapsed = mode === 'available' && idx > 0;
+      block.className = 'rel-block' + (startCollapsed ? ' collapsed' : '');
+
+      const head = document.createElement('button');
+      head.className = 'rel-head';
+      head.type = 'button';
+      head.onclick = () => {
+        block.classList.toggle('collapsed');
+        const allBlocks = Array.from(document.querySelectorAll('#upd-notes .rel-block'));
+        const anyCol = allBlocks.some(b => b.classList.contains('collapsed'));
+        if (toggleAllBtn) toggleAllBtn.textContent = anyCol ? '全部展开' : '全部折叠';
+      };
+      const vSpan = document.createElement('span');
+      vSpan.className = 'rel-ver num';
+      vSpan.textContent = 'v' + (rel.version || ver);
+      head.appendChild(vSpan);
+      if (rel.date) {
+        const dSpan = document.createElement('span');
+        dSpan.className = 'rel-date num';
+        dSpan.textContent = rel.date;
+        head.appendChild(dSpan);
+      }
+      const chev = document.createElement('span');
+      chev.className = 'rel-chevron';
+      chev.textContent = '▾';
+      head.appendChild(chev);
+      block.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'rel-body';
+      if (rel.summary) {
+        const s = document.createElement('div');
+        s.className = 'rel-summary';
+        s.textContent = rel.summary;
+        body.appendChild(s);
+      }
+
+      (rel.sections || []).forEach(sec => {
+        const items = sec.items || [];
+        if (!items.length) return;
+        const secWrap = document.createElement('div');
+        const secTitle = document.createElement('div');
+        secTitle.className = 'rel-sec-title';
+        secTitle.textContent = sec.title || CAT_LABELS[sec.kind] || '更新';
+        secWrap.appendChild(secTitle);
+
+        if (sec.kind === 'breaking' || sec.kind === 'upgrade') {
+          const list = document.createElement('div');
+          list.className = 'rel-feature-list';
+          items.forEach(it => {
+            const card = document.createElement('div');
+            card.className = 'rel-alert-card' + (sec.kind === 'upgrade' ? ' upgrade' : '');
+            if (it.label) {
+              const lbl = document.createElement('strong');
+              lbl.textContent = it.label + '：';
+              card.appendChild(lbl);
+            }
+            card.appendChild(document.createTextNode(it.text || ''));
+            list.appendChild(card);
+          });
+          secWrap.appendChild(list);
+        } else if (sec.kind === 'feature') {
+          const list = document.createElement('div');
+          list.className = 'rel-feature-list';
+          items.forEach(it => {
+            const card = document.createElement('div');
+            card.className = 'rel-feature-card';
+            if (it.label) {
+              const lbl = document.createElement('div');
+              lbl.className = 'rel-feature-label';
+              lbl.textContent = it.label;
+              card.appendChild(lbl);
+            }
+            const txt = document.createElement('div');
+            txt.className = 'rel-feature-text';
+            txt.textContent = it.text || '';
+            card.appendChild(txt);
+            list.appendChild(card);
+          });
+          secWrap.appendChild(list);
         } else {
-          btnInstall.textContent = '校验并一键覆盖';
+          const card = document.createElement('div');
+          card.className = 'rel-bullet-card';
+          items.forEach(it => {
+            const row = document.createElement('div');
+            row.className = 'rel-bullet-row';
+            const dot = document.createElement('span');
+            dot.className = 'cat-dot ' + (CAT_LABELS[sec.kind] ? sec.kind : 'other');
+            const content = document.createElement('span');
+            if (it.label) {
+              const lbl = document.createElement('span');
+              lbl.className = 'rel-bullet-label';
+              lbl.textContent = it.label + '：';
+              content.appendChild(lbl);
+            }
+            content.appendChild(document.createTextNode(it.text || ''));
+            row.append(dot, content);
+            card.appendChild(row);
+          });
+          secWrap.appendChild(card);
+        }
+        body.appendChild(secWrap);
+      });
+
+      block.appendChild(body);
+      container.appendChild(block);
+    });
+  }
+
+  window.__glassview_release_notes_modal = function(payload) {
+    if (!payload) return;
+    renderUpdateModal({
+      mode: payload.mode || 'current',
+      from_version: payload.from_version || '',
+      version: payload.version || currentAppVersion,
+      releases: payload.releases || [],
+      fallback_notes: payload.fallback_notes || ''
+    });
+    const pw = document.getElementById('upd-prog-wrap');
+    if (pw) pw.classList.add('hidden');
+    updateDownloadBusy = false;
+    toggleUpdateCard(true);
+  };
+
+  window.__glassview_update_status = function(u) {
+    updateAvailableState = u && u.available ? u : null;
+    const pill = document.getElementById('update-pill');
+    const navDot = document.getElementById('nav-update-dot');
+    const heroSub = document.getElementById('upd-hero-sub');
+    const heroBtn = document.getElementById('btn-settings-upd-primary');
+
+    if (u.available) {
+      const showPill = !u.dismissed;
+      document.getElementById('update-pill-ver').textContent = 'v' + u.version;
+      if (pill) pill.classList.toggle('hidden', !showPill);
+      if (navDot) navDot.classList.toggle('hidden', false);
+      document.body.classList.toggle('has-update', showPill);
+      if (heroSub) {
+        if (u.bg_downloading) {
+          heroSub.textContent = '发现新版本 v' + u.version + ' · ' + (u.status_text || '正在后台下载...');
+        } else if (u.cached_ready) {
+          heroSub.textContent = '发现新版本 v' + u.version + '（已后台校验就绪）';
+        } else if (u.portable_mode) {
+          heroSub.textContent = '发现新版本 v' + u.version + '（便携版请前往下载替换）';
+        } else {
+          heroSub.textContent = '发现新版本 v' + u.version + '（GitHub Releases）';
         }
       }
+      if (heroBtn) {
+        heroBtn.textContent = u.portable_mode ? '查看更新' : (u.cached_ready ? '查看更新并重启' : '查看更新');
+      }
+      if (u.open_card || (updateCardOpen && updateModalMode === 'available')) {
+        renderUpdateModal({
+          mode: 'available',
+          from_version: currentAppVersion,
+          version: u.version,
+          size_mb: u.size_mb,
+          cached_ready: u.cached_ready,
+          signature_verified: u.signature_verified,
+          notes_signature_ok: u.notes_signature_ok,
+          portable_mode: u.portable_mode,
+          has_portable: u.has_portable,
+          releases: u.releases,
+          fallback_notes: u.notes
+        });
+      }
       if (u.open_card) toggleUpdateCard(true);
+    } else {
+      if (pill) pill.classList.add('hidden');
+      if (navDot) navDot.classList.add('hidden');
+      document.body.classList.remove('has-update');
+      if (heroSub) heroSub.textContent = u.status_line || '官方更新源：GitHub Releases';
+      if (heroBtn) heroBtn.textContent = '立即检查';
     }
+
     const pw = document.getElementById('upd-prog-wrap');
     const btn = document.getElementById('btn-install-upd');
-    if (u.busy) {
+    updateDownloadBusy = !!(u.busy && !u.bg_downloading);
+    if (u.busy && updateModalMode === 'available') {
       pw.classList.remove('hidden');
       document.getElementById('upd-prog-fill').style.width = Math.min(100, Math.max(0, u.progress || 0)) + '%';
       document.getElementById('upd-prog-text').textContent = u.status_text || '处理中...';
-      btn.disabled = true; btn.style.opacity = '0.55';
-    } else {
+      if (updateDownloadBusy) {
+        btn.disabled = true; btn.style.opacity = '0.55';
+      } else {
+        btn.disabled = false; btn.style.opacity = '1';
+      }
+    } else if (updateModalMode === 'available') {
       pw.classList.add('hidden');
       btn.disabled = false; btn.style.opacity = '1';
     }
@@ -3826,9 +5220,9 @@
     // P3-4 fix: in borderless fullscreen the floating chrome always auto-hides after the
     // idle delay — even when the windowed 「纯享自动隐身」 switch is off — so the picture
     // is never permanently covered in fullscreen.
-    if (editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen && !stitchOpen) {
+    if (editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !onboardingOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen && !stitchOpen) {
       hideTimer = setTimeout(() => {
-        if (hasImage && editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen && !stitchOpen) {
+        if (hasImage && editorMode === 'view' && (autoHideEnabled || fullscreenActive) && !hoveringUi && !settingsOpen && !updateCardOpen && !onboardingOpen && !infoOpen && !contextMenuOpen && !recycleConfirmOpen && !staticSaveOpen && !stitchOpen) {
           document.body.classList.add('chrome-hidden');
           hideTooltip();
           reportHitRegions();
@@ -3839,7 +5233,7 @@
 
   window.__glassview_dismiss_popovers = function() {
     if (settingsOpen) toggleSettings(false);
-    if (updateCardOpen) toggleUpdateCard(false);
+    if (updateCardOpen && !updateDownloadBusy) toggleUpdateCard(false);
     if (infoOpen) toggleInfo(false);
     if (contextMenuOpen) hideContextMenu();
     closeColorPicker();
@@ -3902,6 +5296,7 @@
     }
     if (k === 'Escape') {
       e.preventDefault();
+      if (pasteOverlayActive) { send({ type: 'paste_overlay_cancel' }); return; }
       // P3-1: the canvas colour eyedropper is the first Esc layer — it disarms the picker
       // and never closes the window.
       if (eyedropperActive) { send({ type: 'toggle_eyedropper' }); return; }
@@ -4083,11 +5478,34 @@
     document.getElementById('static-save-modal').classList.toggle('hidden', !staticSaveNow);
     syncPopoverClass();
 
-    if (state.app_version) document.getElementById('app-ver-label').textContent = '当前版本 v' + state.app_version;
+    if (state.app_version) {
+      currentAppVersion = state.app_version;
+      document.getElementById('app-ver-label').textContent = '当前版本 v' + state.app_version;
+      const aboutVer = document.getElementById('about-ver-line');
+      if (aboutVer) {
+        const ed = state.edition_label || '稳定版';
+        aboutVer.textContent = '版本 v' + state.app_version + '（' + ed + '）· 原生 D2D 液态玻璃看图与矢量化编辑';
+      }
+    }
+    const edBadge = document.getElementById('app-edition-badge');
+    if (edBadge && state.edition_label) {
+      edBadge.textContent = state.edition_label;
+      edBadge.className = 'status-pill' + (state.edition_label === '测试版' ? ' beta' : (state.edition_label === '便携版' ? ' muted' : ''));
+    }
+    isPortableMode = !!state.portable_mode;
+    updateChannel = state.update_channel === 'beta' ? 'beta' : 'stable';
+    showNotesAfterUpdate = state.show_notes_after_update !== false;
     const urlInp = document.getElementById('inp-update-url');
     if (state.update_url && document.activeElement !== urlInp) urlInp.value = state.update_url;
 
-    document.body.classList.toggle('light', !!state.light_theme);
+    currentLightTheme = !!state.light_theme;
+    document.body.classList.toggle('light', currentLightTheme);
+    const sunIc = document.getElementById('icon-theme-sun');
+    const moonIc = document.getElementById('icon-theme-moon');
+    const themeBtn = document.getElementById('btn-theme-toggle');
+    if (sunIc) sunIc.classList.toggle('hidden', currentLightTheme);
+    if (moonIc) moonIc.classList.toggle('hidden', !currentLightTheme);
+    if (themeBtn) themeBtn.setAttribute('data-tip', currentLightTheme ? '切换到深色琉璃' : '切换到浅色琉璃');
     document.getElementById('btn-pin').classList.toggle('active', !!state.pinned);
     document.getElementById('dirty-dot').classList.toggle('hidden', !state.dirty);
     // P1-1: a clipboard image has no backing file yet — Ctrl+S / 保存 goes through Save-As,
@@ -4123,10 +5541,40 @@
 
     ['system', 'dark', 'light'].forEach(m => {
       document.getElementById('thm-' + m).classList.toggle('active', state.theme_mode === m);
+      const obThm = document.getElementById('ob-thm-' + m);
+      if (obThm) obThm.classList.toggle('active', state.theme_mode === m);
     });
+    const obClear = document.getElementById('ob-glass-clear');
+    const obBal = document.getElementById('ob-glass-balanced');
+    const obFocus = document.getElementById('ob-glass-focus');
+    if (obClear && obBal && obFocus) {
+      obClear.classList.toggle('active', winPct <= 68);
+      obBal.classList.toggle('active', winPct > 68 && winPct < 88);
+      obFocus.classList.toggle('active', winPct >= 88);
+    }
     document.getElementById('sw-autohide').classList.toggle('on', autoHideEnabled);
     document.getElementById('sw-single').classList.toggle('on', singleInstanceEnabled);
     document.getElementById('sw-autoupdate').classList.toggle('on', autoUpdateEnabled);
+    const swShowNotes = document.getElementById('sw-shownotes');
+    if (swShowNotes) swShowNotes.classList.toggle('on', showNotesAfterUpdate);
+    const obAutoHide = document.getElementById('ob-sw-autohide');
+    const obSingle = document.getElementById('ob-sw-single');
+    const obAutoUpd = document.getElementById('ob-sw-autoupdate');
+    const obShowNotes = document.getElementById('ob-sw-shownotes');
+    if (obAutoHide) obAutoHide.classList.toggle('on', autoHideEnabled);
+    if (obSingle) obSingle.classList.toggle('on', singleInstanceEnabled);
+    if (obAutoUpd) obAutoUpd.classList.toggle('on', autoUpdateEnabled);
+    if (obShowNotes) obShowNotes.classList.toggle('on', showNotesAfterUpdate);
+    const chStable = document.getElementById('ch-stable');
+    const chBeta = document.getElementById('ch-beta');
+    if (chStable) chStable.classList.toggle('active', updateChannel !== 'beta');
+    if (chBeta) chBeta.classList.toggle('active', updateChannel === 'beta');
+    const obChStable = document.getElementById('ob-ch-stable');
+    const obChBeta = document.getElementById('ob-ch-beta');
+    if (obChStable) obChStable.classList.toggle('active', updateChannel !== 'beta');
+    if (obChBeta) obChBeta.classList.toggle('active', updateChannel === 'beta');
+    const chkPost = document.getElementById('chk-upd-post-notes');
+    if (chkPost) chkPost.checked = showNotesAfterUpdate;
 
     document.getElementById('welcome-wrap').classList.toggle('hidden', hasImage);
     document.getElementById('dock-view').classList.toggle('hidden', !(hasImage && editorMode === 'view'));

@@ -1,9 +1,17 @@
-use std::path::Path;
+use std::fs::{self, File};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use windows::core::w;
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Storage::FileSystem::{
+    GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, VOLUME_NAME_DOS,
+};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, SendMessageTimeoutW,
@@ -18,6 +26,105 @@ pub const WM_APP_UPDATE_PROBE: u32 = WM_APP + 13;
 /// unsaved document edit and no prompt still waiting for the user.
 pub fn update_probe_safe(dirty: bool, pending_prompt: bool) -> bool {
     !dirty && !pending_prompt
+}
+
+/// Holds an open read handle on the verified installer and confirms that neither the file
+/// nor any ancestor directory is a reparse point / symlink (Argus `held.rs` defense against
+/// TOCTOU path swaps between verification and execution).
+pub struct HeldInstaller {
+    _handle: File,
+    pub launch_path: PathBuf,
+}
+
+impl HeldInstaller {
+    pub fn open_verified(path: &Path) -> Result<Self, String> {
+        let file = File::open(path).map_err(|e| format!("无法打开已校验的安装包: {e}"))?;
+        let real = final_path(&file)?;
+        if is_reparse_point(&file)? {
+            return Err("更新安装包路径包含符号链接或重解析点，已拒绝执行".to_string());
+        }
+        ensure_no_reparse_ancestors(&real)?;
+        let expected_name = path
+            .file_name()
+            .ok_or_else(|| "更新安装包文件名无效".to_string())?;
+        let launch_path = strip_verbatim_prefix(&real, expected_name)
+            .ok_or_else(|| "更新安装包真实路径解析失败".to_string())?;
+        // Double check immediately before handing back.
+        if final_path(&file)? != real || is_reparse_point(&file)? {
+            return Err("更新安装包在校验期间路径发生变化，已中止更新".to_string());
+        }
+        Ok(Self {
+            _handle: file,
+            launch_path,
+        })
+    }
+}
+
+fn final_path(file: &File) -> Result<PathBuf, String> {
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                HANDLE(file.as_raw_handle()),
+                &mut buffer,
+                GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0),
+            )
+        } as usize;
+        if len == 0 {
+            return Err("无法解析安装包真实路径".to_string());
+        }
+        if len < buffer.len() {
+            buffer.truncate(len);
+            return Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer)));
+        }
+        buffer.resize(len + 1, 0);
+    }
+}
+
+fn is_reparse_point(file: &File) -> Result<bool, String> {
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("读取安装包文件属性失败: {e}"))?;
+    Ok(meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
+}
+
+fn ensure_no_reparse_ancestors(real: &Path) -> Result<(), String> {
+    for dir in real.ancestors().skip(1) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(dir) else {
+            continue;
+        };
+        let attrs = meta.file_attributes();
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 || attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+            return Err("更新缓存目录包含符号链接或重解析点，已拒绝执行".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn strip_verbatim_prefix(real: &Path, expected_name: &std::ffi::OsStr) -> Option<PathBuf> {
+    let mut parts = real.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return None;
+    };
+    let mut path = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:", char::from(drive))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut unc = std::ffi::OsString::from(r"\\");
+            unc.push(server);
+            unc.push(r"\");
+            unc.push(share);
+            PathBuf::from(unc)
+        }
+        _ => return None,
+    };
+    path.extend(parts);
+    let named = path
+        .file_name()
+        .is_some_and(|own| own.eq_ignore_ascii_case(expected_name));
+    named.then_some(path)
 }
 
 struct ProbeContext {
@@ -137,11 +244,14 @@ pub fn spawn_graceful_shutdown_listener(hwnd: HWND, msg_id: u32) {
 }
 
 /// Signals all running GlassView instances to exit gracefully and launches the verified
-/// Per-User Inno Setup installer in silent overwrite mode, restoring `restore_image` on relaunch.
+/// installer in passive Liquid Glass progress mode (`/PASSIVE_UPDATE`), restoring
+/// `restore_image` on relaunch and showing file-lock retry prompts if needed.
 pub fn launch_silent_overwrite(
     installer_path: &Path,
     restore_image: Option<&Path>,
 ) -> Result<(), String> {
+    let held = HeldInstaller::open_verified(installer_path)?;
+
     if !probe_sibling_instances(1500) {
         return Err("检测到其他窗口有未保存修改或未响应，已中止更新".to_string());
     }
@@ -151,28 +261,24 @@ pub fn launch_silent_overwrite(
         };
         let _ = SetEvent(ev);
         let siblings_closed = wait_for_siblings_to_close(4000);
-        // Keep the shutdown event signalled through the installer launch. If an
-        // instance starts between the sibling wait and the installer's own window
-        // enumeration, its listener still receives the event and exits cleanly.
         let _ = CloseHandle(ev);
         if !siblings_closed {
             return Err("其他窗口未能安全关闭，已中止更新".to_string());
         }
     }
 
-    let mut cmd = Command::new(installer_path);
+    let mut cmd = Command::new(&held.launch_path);
     cmd.args([
-        "/VERYSILENT",
-        "/SUPPRESSMSGBOXES",
-        "/NORESTART",
-        "/CLOSEAPPLICATIONS",
+        "/PASSIVE_UPDATE",
+        &format!("/FROM_VERSION={}", super::APP_VERSION),
     ]);
     if let Some(img) = restore_image {
         cmd.arg(format!("/RESTORE_IMAGE={}", img.display()));
     }
 
     cmd.spawn()
-        .map_err(|e| format!("拉起静默覆盖安装包失败: {e}"))?;
+        .map_err(|e| format!("拉起覆盖更新程序失败: {e}"))?;
+    drop(held);
     Ok(())
 }
 

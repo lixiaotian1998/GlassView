@@ -9,14 +9,14 @@
 [![Stars](https://img.shields.io/github/stars/lixiaotian1998/GlassView?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/lixiaotian1998/GlassView/total?color=0284c7&logo=github&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases)
 [![License](https://img.shields.io/badge/license-MIT-0284c7)](LICENSE)
-![version](https://img.shields.io/badge/version-0.3.0-0284c7)
+![version](https://img.shields.io/badge/version-0.3.2-0284c7)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2B%20x64-0284c7)
 ![built with](https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-0284c7)
 
-[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.3.0%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.0/GlassViewSetup-0.3.0-x64.exe)
-[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.3.0%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.0/GlassView-0.3.0-win64-portable.zip)
+[![下载安装版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E7%89%88-v0.3.2%20%C2%B7%20exe-0284c7?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.2/GlassViewSetup-0.3.2-x64.exe)
+[![下载便携版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E4%BE%BF%E6%90%BA%E7%89%88-v0.3.2%20%C2%B7%20zip-0f172a?style=for-the-badge)](https://github.com/lixiaotian1998/GlassView/releases/download/v0.3.2/GlassView-0.3.2-win64-portable.zip)
 
-最新版 **v0.3.0** · 安装包约 3.8 MB · 便携版约 1.3 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
+最新版 **v0.3.2** · 安装包约 3.3 MB · 便携版约 1.4 MB · [全部版本与更新说明](https://github.com/lixiaotian1998/GlassView/releases)
 
 </div>
 
@@ -29,8 +29,8 @@
 5. **原尺寸拼接**：欢迎页、右键菜单、多选打开或拖入多张图片进入拼接弹窗；支持纵向/横向、白底/透明、排序与删除，支持拖放和 `Ctrl+V` 追加。最多 20 张，保持原始像素尺寸，动图仅取首帧并明确提示；后台合成后直接进入标注模式，不修改来源文件。
 6. **沉浸放映**：`F11` 无边框全屏（鼠标静置自动隐藏控件，退出精确还原窗口位置与最大化状态）；`F5` 幻灯片放映（2 / 3 / 5 秒间隔，`Space` 暂停继续，遇到弹窗、编辑或对比自动暂停）。
 7. **格式够全**：PNG / JPEG / WebP / GIF / SVG / PSD / TGA / QOI 等内置解码，HEIC / AVIF / RAW 借助系统 WIC 扩展；ICC 色彩管理与超大图分块加载。
-8. **液态玻璃界面**：Direct2D 画布内实时毛玻璃合成，深色 / 浅色双主题，窗口透明度可调，顶栏、工具栏、浮层与右键菜单统一通透质感。
-9. **轻巧省心**：安装包约 3.8 MB，按用户安装、不需要管理员权限；Win10 亚克力回退、D3D11 WARP 软渲染兜底，内置 HTTPS 校验的自动更新；便携版点击更新会下载对应版本的便携 ZIP。
+8. **液态玻璃界面**：Direct2D 画布内实时毛玻璃合成，深色 / 浅色双主题（右上角一键切换），双栏设置页与 3 步首次引导，窗口透明度可调，顶栏、工具栏、浮层与右键菜单统一通透质感。
+9. **轻巧省心**：安装包约 3.3 MB，原生液态玻璃单窗口向导按用户安装、不需要管理员权限、支持智能覆盖升级；Win10 亚克力回退、D3D11 WARP 软渲染兜底，内置稳定/测试双通道、断点续传与 Ed25519 + SHA-256 校验的自动更新；便携版点击更新会下载对应版本的便携 ZIP。
 
 ## 截图
 

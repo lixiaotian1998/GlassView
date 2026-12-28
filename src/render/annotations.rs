@@ -464,22 +464,33 @@ pub unsafe fn draw_selection_handles(rt: &ID2D1RenderTarget, item: &AnnotationIt
                     None,
                 )
                 .ok();
-            for (_, pt) in item.handles() {
+            for (hk, pt) in item.handles() {
+                let r = if matches!(
+                    hk,
+                    crate::editor::document::HandleKind::Top
+                        | crate::editor::document::HandleKind::Bottom
+                        | crate::editor::document::HandleKind::Left
+                        | crate::editor::document::HandleKind::Right
+                ) {
+                    handle_r * 0.78
+                } else {
+                    handle_r
+                };
                 if let Some(sh) = &shadow {
                     let sh_ell = D2D1_ELLIPSE {
                         point: D2D_POINT_2F {
                             x: pt.x,
                             y: pt.y + 1.0 * inv_zoom,
                         },
-                        radiusX: handle_r + 1.2 * inv_zoom,
-                        radiusY: handle_r + 1.2 * inv_zoom,
+                        radiusX: r + 1.2 * inv_zoom,
+                        radiusY: r + 1.2 * inv_zoom,
                     };
                     rt.FillEllipse(&sh_ell, sh);
                 }
                 let ell = D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: pt.x, y: pt.y },
-                    radiusX: handle_r,
-                    radiusY: handle_r,
+                    radiusX: r,
+                    radiusY: r,
                 };
                 rt.FillEllipse(&ell, &white);
                 rt.DrawEllipse(&ell, &accent, 1.8 * inv_zoom, None);
@@ -634,6 +645,64 @@ pub unsafe fn draw_crop_overlay(
                 D2D_POINT_2F {
                     x: p.x,
                     y: p.y + sy * arm,
+                },
+                &corner,
+                cw,
+                None,
+            );
+        }
+        // Mid-edge luminous grab bars for 4-edge crop resizing (top / bottom / left / right)
+        let edge_arm = (14.0 * inv_zoom).min(c.w * 0.22).min(c.h * 0.22);
+        if edge_arm >= 2.0 * inv_zoom {
+            let mx = c.x + c.w * 0.5;
+            let my = c.y + c.h * 0.5;
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: mx - edge_arm,
+                    y: c.y,
+                },
+                D2D_POINT_2F {
+                    x: mx + edge_arm,
+                    y: c.y,
+                },
+                &corner,
+                cw,
+                None,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: mx - edge_arm,
+                    y: c.bottom(),
+                },
+                D2D_POINT_2F {
+                    x: mx + edge_arm,
+                    y: c.bottom(),
+                },
+                &corner,
+                cw,
+                None,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: c.x,
+                    y: my - edge_arm,
+                },
+                D2D_POINT_2F {
+                    x: c.x,
+                    y: my + edge_arm,
+                },
+                &corner,
+                cw,
+                None,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: c.right(),
+                    y: my - edge_arm,
+                },
+                D2D_POINT_2F {
+                    x: c.right(),
+                    y: my + edge_arm,
                 },
                 &corner,
                 cw,

@@ -14,20 +14,28 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Verify latest manifest and assets
+      - name: Verify latest v1/v2 manifests, split notes and assets
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $manifestUrl = 'https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest.json'
-          $manifest = Invoke-RestMethod -Uri $manifestUrl -Headers @{ 'User-Agent' = 'GlassView-release-check' }
-          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/lixiaotian1998/GlassView/releases/latest' -Headers @{ 'User-Agent' = 'GlassView-release-check' }
+          $headers = @{ 'User-Agent' = 'GlassView-release-check' }
+          $manifest = Invoke-RestMethod -Uri 'https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest.json' -Headers $headers
+          $manifestV2 = Invoke-RestMethod -Uri 'https://github.com/lixiaotian1998/GlassView/releases/latest/download/latest-v2.json' -Headers $headers
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/lixiaotian1998/GlassView/releases/latest' -Headers $headers
           if ($release.tag_name -ne "v$($manifest.version)") {
-            throw "Latest release tag $($release.tag_name) does not match manifest version $($manifest.version)"
+            throw "Latest release tag $($release.tag_name) does not match latest.json version $($manifest.version)"
+          }
+          if ($manifestV2.version -ne $manifest.version) {
+            throw "latest-v2.json version $($manifestV2.version) does not match latest.json version $($manifest.version)"
           }
           $required = @(
             "GlassViewSetup-$($manifest.version)-x64.exe",
             "GlassView-$($manifest.version)-win64-portable.zip",
             'latest.json',
+            'latest-v2.json',
+            'beta.json',
+            'beta-v2.json',
+            'release-notes.zh-CN.json',
             'RELEASE_NOTES.md',
             'SHA256SUMS.txt'
           )
@@ -43,7 +51,7 @@ jobs:
           )
           foreach ($check in $checks) {
             $path = Join-Path $temp $check.Name
-            Invoke-WebRequest -Uri $check.Url -OutFile $path -Headers @{ 'User-Agent' = 'GlassView-release-check' }
+            Invoke-WebRequest -Uri $check.Url -OutFile $path -Headers $headers
             $actualSize = (Get-Item $path).Length
             if ($actualSize -ne $check.Size) {
               throw "$($check.Name) size mismatch: manifest $($check.Size), actual $actualSize"

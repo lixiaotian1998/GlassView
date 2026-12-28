@@ -20,13 +20,13 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, MessageBoxW, IDYES, MB_DEFBUTTON1, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
-    SW_SHOW,
+    GetClientRect, MessageBoxW, HCURSOR, IDYES, MB_DEFBUTTON1, MB_ICONWARNING, MB_SETFOREGROUND,
+    MB_YESNO, SW_SHOW,
 };
 
 use crate::app::compare::CompareMode;
 use crate::app::config::{
-    BgPlate, ThemeMode, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
+    BgPlate, ThemeMode, UpdateChannel, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
 };
 use crate::app::folder_nav::SortMode;
 use crate::editor::document::{
@@ -103,6 +103,12 @@ pub enum UiAction {
     CopyImage,
     /// P1-1: Ctrl+V — paste the clipboard image (PNG / CF_DIBV5 / CF_DIB / CF_HDROP).
     PasteImage,
+    /// Interactive floating paste overlay: replace the base image instead of stitching.
+    PasteOverlayReplace,
+    /// Interactive floating paste overlay: dismiss the floating pasted image.
+    PasteOverlayCancel,
+    /// Detach the clicked/right-clicked tile from a stitched canvas to re-stitch it.
+    RestitchTile,
     ToggleAnim,
     OpenUri(String),
     // Phase 3: Vector Editor & Save Actions
@@ -133,12 +139,21 @@ pub enum UiAction {
     Save,
     SaveAs,
     UnsavedChoice(String),
-    // Phase 4: Native Updater Actions
+    // Phase 4: Native Updater, Release Notes & Onboarding Actions
     CheckUpdate,
     InstallUpdate,
     SetAutoCheckUpdates(bool),
+    SetUpdateChannel(UpdateChannel),
+    SetShowNotesAfterUpdate(bool),
+    DismissUpdateVersion(String),
+    OpenCurrentReleaseNotes,
     SetUpdateUrl(String),
+    ResetUpdateUrl,
     OpenDefaultApps,
+    RefreshDefaultApps,
+    CompleteOnboarding,
+    ReopenOnboarding,
+    OpenDataDir,
     // P2-1: Filmstrip, info overlay, Recycle Bin & canvas context menu
     /// Toggles the bottom thumbnail filmstrip (persisted in `AppConfig`).
     ToggleFilmstrip,
@@ -427,6 +442,20 @@ impl WebViewHost {
         let css_x = (phys_x as f32 / self.dpi_scale).round() as i32;
         let css_y = (phys_y as f32 / self.dpi_scale).round() as i32;
         self.hit_regions.iter().any(|r| r.contains(css_x, css_y))
+    }
+
+    /// Returns the live cursor requested by the WebView2 composition controller (for
+    /// hovering over HTML buttons, links, sliders, grab pills, etc.).
+    pub fn cursor(&self) -> Option<HCURSOR> {
+        let comp = self.comp_controller.as_ref()?;
+        let mut hcur = HCURSOR::default();
+        unsafe {
+            if comp.Cursor(&mut hcur).is_ok() && !hcur.0.is_null() {
+                Some(hcur)
+            } else {
+                None
+            }
+        }
     }
 
     pub fn send_mouse_input(
@@ -773,10 +802,25 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
         "set_auto_check_updates" => Some(UiAction::SetAutoCheckUpdates(
             extract_json_bool(raw, "value").unwrap_or(true),
         )),
+        "set_update_channel" => Some(UiAction::SetUpdateChannel(UpdateChannel::from_str(
+            &extract_json_str(raw, "channel").unwrap_or_default(),
+        ))),
+        "set_show_notes_after_update" => Some(UiAction::SetShowNotesAfterUpdate(
+            extract_json_bool(raw, "value").unwrap_or(true),
+        )),
+        "dismiss_update_version" => Some(UiAction::DismissUpdateVersion(
+            extract_json_str(raw, "version").unwrap_or_default(),
+        )),
+        "open_current_release_notes" => Some(UiAction::OpenCurrentReleaseNotes),
         "set_update_url" => Some(UiAction::SetUpdateUrl(
             extract_json_str_unescaped(raw, "url").unwrap_or_default(),
         )),
+        "reset_update_url" => Some(UiAction::ResetUpdateUrl),
         "open_default_apps" => Some(UiAction::OpenDefaultApps),
+        "refresh_default_apps" => Some(UiAction::RefreshDefaultApps),
+        "complete_onboarding" => Some(UiAction::CompleteOnboarding),
+        "reopen_onboarding" => Some(UiAction::ReopenOnboarding),
+        "open_data_dir" => Some(UiAction::OpenDataDir),
         // P2-1
         "toggle_filmstrip" => Some(UiAction::ToggleFilmstrip),
         "open_folder_index" => Some(UiAction::OpenFolderIndex(
@@ -837,6 +881,9 @@ fn parse_ui_action(raw: &str) -> Option<UiAction> {
         "exit_compare" => Some(UiAction::ExitCompare),
         "toggle_compare" => Some(UiAction::ToggleCompare),
         "print" => Some(UiAction::Print),
+        "paste_overlay_replace" => Some(UiAction::PasteOverlayReplace),
+        "paste_overlay_cancel" => Some(UiAction::PasteOverlayCancel),
+        "restitch_tile" => Some(UiAction::RestitchTile),
         _ => None,
     }
 }
@@ -1059,6 +1106,16 @@ mod tests {
         assert!(matches!(
             parse_ui_action(r#"{"type":"request_info"}"#),
             Some(UiAction::RequestInfo)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"reset_update_url"}"#),
+            Some(UiAction::ResetUpdateUrl)
+        ));
+        assert!(matches!(
+            parse_ui_action(
+                r#"{"type":"set_update_url","url":"https://cdn.example.com/latest.json"}"#
+            ),
+            Some(UiAction::SetUpdateUrl(url)) if url == "https://cdn.example.com/latest.json"
         ));
         assert!(matches!(
             parse_ui_action(r#"{"type":"recycle_current"}"#),
@@ -1445,6 +1502,38 @@ mod tests {
         assert!(matches!(
             parse_ui_action(r#"{"type":"print"}"#),
             Some(UiAction::Print)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_update_channel","channel":"beta"}"#),
+            Some(UiAction::SetUpdateChannel(UpdateChannel::Beta))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"set_show_notes_after_update","value":false}"#),
+            Some(UiAction::SetShowNotesAfterUpdate(false))
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"dismiss_update_version","version":"0.4.0"}"#),
+            Some(UiAction::DismissUpdateVersion(v)) if v == "0.4.0"
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"open_current_release_notes"}"#),
+            Some(UiAction::OpenCurrentReleaseNotes)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"complete_onboarding"}"#),
+            Some(UiAction::CompleteOnboarding)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"reopen_onboarding"}"#),
+            Some(UiAction::ReopenOnboarding)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"refresh_default_apps"}"#),
+            Some(UiAction::RefreshDefaultApps)
+        ));
+        assert!(matches!(
+            parse_ui_action(r#"{"type":"open_data_dir"}"#),
+            Some(UiAction::OpenDataDir)
         ));
         assert!(parse_ui_action(r#"{"type":"print_preview"}"#).is_none());
     }
