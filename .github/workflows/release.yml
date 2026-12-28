@@ -142,37 +142,61 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:VERSION"
-          $baseAssets = @(
+          $assets = [System.Collections.Generic.List[string]]::new()
+          foreach ($f in @(
             "dist/GlassViewSetup-$env:VERSION-x64.exe",
             "dist/GlassView-$env:VERSION-win64-portable.zip",
             "dist/release-notes.zh-CN.json",
             "dist/RELEASE_NOTES.md",
             "dist/SHA256SUMS.txt"
-          )
-          $draftFlag = if ($env:AUTO_PUBLISH -eq 'true') { @() } else { @('--draft') }
+          )) { $assets.Add($f) }
 
-          if ($env:IS_PRE -eq 'true') {
-            if (gh release view $tag 2>$null) {
-              gh release upload $tag @baseAssets --clobber
-            } else {
-              gh release create $tag @baseAssets @draftFlag --prerelease --title "琉璃看图 v$env:VERSION" --notes-file "dist/RELEASE_NOTES.md"
-            }
-            if ($env:AUTO_PUBLISH -eq 'true') {
-              pwsh -NoProfile -File ./scripts/publish_beta.ps1 -ManifestPath "dist/latest.json" -AssetName "beta.json"
-              pwsh -NoProfile -File ./scripts/publish_beta.ps1 -ManifestPath "dist/latest-v2.json" -AssetName "beta-v2.json"
-            }
-          } else {
+          if ($env:IS_PRE -ne 'true') {
             Copy-Item "dist/latest.json" "dist/beta.json" -Force
             Copy-Item "dist/latest-v2.json" "dist/beta-v2.json" -Force
-            $stableAssets = $baseAssets + @(
+            foreach ($f in @(
               "dist/latest.json",
               "dist/beta.json",
               "dist/latest-v2.json",
               "dist/beta-v2.json"
-            )
-            if (gh release view $tag 2>$null) {
-              gh release upload $tag @stableAssets --clobber
-            } else {
-              gh release create $tag @stableAssets @draftFlag --title "琉璃看图 v$env:VERSION" --notes-file "dist/RELEASE_NOTES.md"
-            }
+            )) { $assets.Add($f) }
+          }
+
+          $ghArgs = [System.Collections.Generic.List[string]]::new()
+          $ghArgs.Add('release')
+          $ghArgs.Add('create')
+          $ghArgs.Add($tag)
+          if ($env:AUTO_PUBLISH -ne 'true') { $ghArgs.Add('--draft') }
+          if ($env:IS_PRE -eq 'true') { $ghArgs.Add('--prerelease') }
+          $ghArgs.Add('--title')
+          $ghArgs.Add("琉璃看图 v$env:VERSION")
+          $ghArgs.Add('--notes-file')
+          $ghArgs.Add('dist/RELEASE_NOTES.md')
+          foreach ($f in $assets) { $ghArgs.Add($f) }
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & gh release view $tag 2>$null | Out-Null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+
+          if ($exists) {
+            $uploadArgs = [System.Collections.Generic.List[string]]::new()
+            $uploadArgs.Add('release')
+            $uploadArgs.Add('upload')
+            $uploadArgs.Add($tag)
+            foreach ($f in $assets) { $uploadArgs.Add($f) }
+            $uploadArgs.Add('--clobber')
+            & gh @uploadArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            & gh @ghArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          if ($env:IS_PRE -eq 'true' -and $env:AUTO_PUBLISH -eq 'true') {
+            pwsh -NoProfile -File ./scripts/publish_beta.ps1 -ManifestPath "dist/latest.json" -AssetName "beta.json"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            pwsh -NoProfile -File ./scripts/publish_beta.ps1 -ManifestPath "dist/latest-v2.json" -AssetName "beta-v2.json"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
