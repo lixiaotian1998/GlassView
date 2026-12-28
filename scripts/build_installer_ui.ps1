@@ -32,10 +32,10 @@ $text = [regex]::Replace($text, 'AssemblyFileVersion\("[^"]+"\)', 'AssemblyFileV
 $text = [regex]::Replace($text, 'AssemblyInformationalVersion\("[^"]+"\)', 'AssemblyInformationalVersion("' + $Version + '")')
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $stage = Join-Path $OutputDir 'versioned-InstallerUi.cs'
-[IO.File]::WriteAllText($stage, $text, [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($stage, $text, [Text.UTF8Encoding]::new($true))
 $outExe = Join-Path $OutputDir 'InstallerUi.exe'
 $icon = Join-Path $root 'assets\icons\glassview.ico'
-$compilerArgs = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/utf8output',
+$compilerArgs = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/utf8output', '/codepage:65001',
     "/out:$outExe", "/win32icon:$icon", "/resource:$EnginePath,GlassViewEngine.exe")
 foreach ($ref in $refs) { $compilerArgs += "/reference:$ref" }
 $compilerArgs += $stage

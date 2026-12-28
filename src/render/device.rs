@@ -2978,120 +2978,125 @@ mod tests {
         };
 
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let wic: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                    .expect("WIC factory");
-            let factory: ID2D1Factory1 =
-                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).expect("D2D factory");
-            let pixel_format = D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            };
-            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                pixelFormat: pixel_format,
-                dpiX: 96.0,
-                dpiY: 96.0,
-                ..Default::default()
-            };
-            let bmp_props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
-                pixelFormat: pixel_format,
-                dpiX: 96.0,
-                dpiY: 96.0,
-            };
+            let com_initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            {
+                let wic: IWICImagingFactory =
+                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                        .expect("WIC factory");
+                let factory: ID2D1Factory1 =
+                    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                        .expect("D2D factory");
+                let pixel_format = D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                };
+                let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                    pixelFormat: pixel_format,
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    ..Default::default()
+                };
+                let bmp_props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: pixel_format,
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                };
 
-            let tile_size = CHECKER_CELL_PX * 2;
-            let tile_pixels = build_checker_tile_pixels(false);
-            let (col_a, col_b) = checker_colors(false);
-            let bgra = |rgb: u32| [rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8, 0xff];
-            let view = 64u32;
+                let tile_size = CHECKER_CELL_PX * 2;
+                let tile_pixels = build_checker_tile_pixels(false);
+                let (col_a, col_b) = checker_colors(false);
+                let bgra = |rgb: u32| [rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8, 0xff];
+                let view = 64u32;
 
-            let wic_bmp = wic
-                .CreateBitmap(
-                    view,
-                    view,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapCacheOnLoad,
-                )
-                .expect("wic bitmap");
-            let rt = factory
-                .CreateWicBitmapRenderTarget(&wic_bmp, &rt_props)
-                .expect("wic render target");
-
-            for zoom in [0.5f32, 1.0, 2.0, 4.0, 16.0] {
-                rt.BeginDraw();
-                rt.SetTransform(&Matrix3x2::identity());
-                rt.Clear(Some(&D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                }));
-                let tile = rt
+                let wic_bmp = wic
                     .CreateBitmap(
-                        D2D_SIZE_U {
-                            width: tile_size,
-                            height: tile_size,
-                        },
-                        Some(tile_pixels.as_ptr() as *const _),
-                        tile_size * 4,
-                        &bmp_props,
+                        view,
+                        view,
+                        &GUID_WICPixelFormat32bppPBGRA,
+                        WICBitmapCacheOnLoad,
                     )
-                    .expect("tile bitmap");
-                let brush = rt
-                    .CreateBitmapBrush(
-                        &tile,
-                        Some(&D2D1_BITMAP_BRUSH_PROPERTIES {
-                            extendModeX: D2D1_EXTEND_MODE_WRAP,
-                            extendModeY: D2D1_EXTEND_MODE_WRAP,
-                            interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                        }),
-                        None,
-                    )
-                    .expect("bitmap brush");
-                rt.SetTransform(&Matrix3x2 {
-                    M11: zoom,
-                    M22: zoom,
-                    ..Matrix3x2::identity()
-                });
-                brush.SetTransform(&Matrix3x2 {
-                    M11: 1.0 / zoom,
-                    M22: 1.0 / zoom,
-                    ..Matrix3x2::identity()
-                });
-                let extent = view as f32 / zoom;
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 0.0,
-                        top: 0.0,
-                        right: extent,
-                        bottom: extent,
-                    },
-                    &brush,
-                );
-                rt.EndDraw(None, None).expect("EndDraw");
+                    .expect("wic bitmap");
+                let rt = factory
+                    .CreateWicBitmapRenderTarget(&wic_bmp, &rt_props)
+                    .expect("wic render target");
 
-                let stride = view * 4;
-                let mut out = vec![0u8; (stride * view) as usize];
-                wic_bmp
-                    .CopyPixels(std::ptr::null(), stride, &mut out)
-                    .expect("CopyPixels");
-                for y in 0..view {
-                    for x in 0..view {
-                        let cell = CHECKER_CELL_PX;
-                        let odd = ((x / cell) + (y / cell)) % 2 == 1;
-                        let expect = bgra(if odd { col_b } else { col_a });
-                        let off = ((y * view + x) * 4) as usize;
-                        assert_eq!(
-                            &out[off..off + 4],
-                            &expect[..],
-                            "zoom {zoom}: device pixel ({x},{y}) should keep 8px checker cells"
-                        );
+                for zoom in [0.5f32, 1.0, 2.0, 4.0, 16.0] {
+                    rt.BeginDraw();
+                    rt.SetTransform(&Matrix3x2::identity());
+                    rt.Clear(Some(&D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 1.0,
+                    }));
+                    let tile = rt
+                        .CreateBitmap(
+                            D2D_SIZE_U {
+                                width: tile_size,
+                                height: tile_size,
+                            },
+                            Some(tile_pixels.as_ptr() as *const _),
+                            tile_size * 4,
+                            &bmp_props,
+                        )
+                        .expect("tile bitmap");
+                    let brush = rt
+                        .CreateBitmapBrush(
+                            &tile,
+                            Some(&D2D1_BITMAP_BRUSH_PROPERTIES {
+                                extendModeX: D2D1_EXTEND_MODE_WRAP,
+                                extendModeY: D2D1_EXTEND_MODE_WRAP,
+                                interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                            }),
+                            None,
+                        )
+                        .expect("bitmap brush");
+                    rt.SetTransform(&Matrix3x2 {
+                        M11: zoom,
+                        M22: zoom,
+                        ..Matrix3x2::identity()
+                    });
+                    brush.SetTransform(&Matrix3x2 {
+                        M11: 1.0 / zoom,
+                        M22: 1.0 / zoom,
+                        ..Matrix3x2::identity()
+                    });
+                    let extent = view as f32 / zoom;
+                    rt.FillRectangle(
+                        &D2D_RECT_F {
+                            left: 0.0,
+                            top: 0.0,
+                            right: extent,
+                            bottom: extent,
+                        },
+                        &brush,
+                    );
+                    rt.EndDraw(None, None).expect("EndDraw");
+
+                    let stride = view * 4;
+                    let mut out = vec![0u8; (stride * view) as usize];
+                    wic_bmp
+                        .CopyPixels(std::ptr::null(), stride, &mut out)
+                        .expect("CopyPixels");
+                    for y in 0..view {
+                        for x in 0..view {
+                            let cell = CHECKER_CELL_PX;
+                            let odd = ((x / cell) + (y / cell)) % 2 == 1;
+                            let expect = bgra(if odd { col_b } else { col_a });
+                            let off = ((y * view + x) * 4) as usize;
+                            assert_eq!(
+                                &out[off..off + 4],
+                                &expect[..],
+                                "zoom {zoom}: device pixel ({x},{y}) should keep 8px checker cells"
+                            );
+                        }
                     }
                 }
             }
-            CoUninitialize();
+            if com_initialized {
+                CoUninitialize();
+            }
         }
     }
 
